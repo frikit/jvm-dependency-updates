@@ -242,11 +242,16 @@ func TestEncryptedPasswordInEffectiveSettings(t *testing.T) {
 }
 
 // isolateMaven hides the Maven installation and MAVEN_ARGS, so that only the
-// test's files are read.
+// test's files are read: also Maven 4's %PROGRAMDATA%\mavenrc.cmd, which the
+// mvn.cmd of a Maven 4 on PATH would name (#188).
 func isolateMaven(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{"MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME"} {
 		unsetenv(t, k)
 	}
 	t.Setenv("PATH", "")
+	t.Setenv("PROGRAMDATA", t.TempDir())
+	old := mavenrcBatchFiles
+	t.Cleanup(func() { mavenrcBatchFiles = old })
+	mavenrcBatchFiles = func(string) [][2]string { return slices.Clone(mavenrcBatchDefault) }
 }

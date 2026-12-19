@@ -53,8 +53,7 @@ func RegisterSecrets(opts Options) {
 			// A password-like -D value jvmup can read in a line of the rc
 			// files that it does not read (#177).
 			for _, s := range env.rc.sets {
-				defs, _ := env.rcOptions(s)
-				for _, d := range defs {
+				for _, d := range env.rcMaskDefs(s) {
 					redact.Property(d[0], d[1])
 				}
 			}
@@ -175,6 +174,9 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		return out
 	}
 	for _, s := range e.rc.sets {
+		if s.unreached {
+			continue
+		}
 		// The -D options the line names: when the eval's own warnings name
 		// each of them in the variable, they say it all; a line that names
 		// none (eval, MAVEN_OPTS=$(cat f)) is said by a warning of the eval
@@ -201,7 +203,7 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		}
 		advice := "give the value to a variable with a plain assignment jvmup reads, or export it before running jvmup, and name that variable in the option"
 		if s.batch {
-			advice = "give the value to a variable with a plain set outside blocks that jvmup reads, or set it in the environment before running jvmup, and name that variable in the option"
+			advice = "set the option with a plain set (set \"MAVEN_OPTS=...\") after the last line jvmup does not read for certain, or give the value to a variable in the environment before running jvmup and name that variable in the option"
 		}
 		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives a -D option there a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, %s", s.where, orList(names, "or"), s.why, advice))
 	}
@@ -215,9 +217,10 @@ const rcFromUnknown = "from a variable jvmup does not know"
 // rcSetRisky reports whether the rc line s may give a launcher variable a
 // password jvmup does not know: one that sets it from what jvmup does not
 // read (a command, read, a sourced file, a variable it does not know), or
-// one whose password-like -D options jvmup cannot read (rcOptions).
+// one whose password-like -D options jvmup cannot read (rcOptions); every
+// batch file with a line jvmup does not read for certain (#188).
 func (e mavenEnv) rcSetRisky(s rcSet) bool {
-	if s.why != "a line jvmup does not read" {
+	if s.batch || s.why != "a line jvmup does not read" {
 		return true
 	}
 	_, risky := e.rcOptions(s)
@@ -230,20 +233,21 @@ var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAV
 
 // rcOptions reads the values the rc line s, which jvmup does not read as a
 // whole (a line in a condition, say), assigns to launcher variables, each as
-// one shell word with the variables jvmup reads expanded, and returns their
-// password-like -D options (-Dname=value, -D name=value, --define
-// name=value, --define=name=value), name and value. risky is set when one
-// may hold a password jvmup does not know: a word it cannot evaluate, one
-// that reads a variable a line jvmup does not read may set, or a
+// one shell word with the variables expanded to the values they have where
+// the line runs (#188), and returns their password-like -D options
+// (-Dname=value, -D name=value, --define name=value, --define=name=value),
+// name and value. risky is set when one may hold a password jvmup does not
+// know: a word it cannot evaluate, one that reads a variable a line jvmup
+// does not read may set, or, in a loop or a function body, one the files
+// set (the line may run after a later line sets it again), or a
 // password-like value the launcher may read otherwise: one that is not
 // plain (plainWord) where the mvn script's eval reads it again, or holds a
-// file name pattern where the script splits it (#177).
+// file name pattern where the script splits it (#177). For a batch file,
+// the values rcBatchDefs reads, always risky.
 func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 	if s.batch {
-		return e.rcBatchOptions(s)
+		return e.rcBatchDefs(s), true
 	}
-	// The values the variables have where the line runs, not at the end
-	// of the files (#188).
 	lookup := func(name string) string {
 		if v, ok := s.at[name]; ok {
 			if v.set {
@@ -252,10 +256,7 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 		} else if v, ok := e.rc.vars[name]; ok {
 			return v
 		}
-		if e.base != nil {
-			return e.base(name)
-		}
-		return e.getenv(name)
+		return e.baseValue(name)
 	}
 	doubtful := func(name string) bool {
 		if v, ok := s.at[name]; ok {
@@ -270,34 +271,15 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 			risky = true
 			continue
 		}
-		// In a loop or a function body the line may run after a later line
-		// sets the variable again: its value there is not known, unless the
-		// files never set it (#188).
 		if slices.ContainsFunc(shellExpandedNames(rest[:n]), func(v string) bool {
 			return !slices.Contains(launcherVariables, v) && (doubtful(v) || s.again && e.rc.setsVariable(v, s.at[v]))
 		}) {
 			risky = true
 		}
 		evals := name == "MAVEN_ARGS" && e.evals() || (name == "MAVEN_OPTS" || name == "MAVEN_DEBUG_OPTS") && e.evalsOpts()
-		args := strings.Fields(value)
-		for i := 0; i < len(args); i++ {
-			def, inline, ok := mavenOption(args[i], "D", "define")
-			if !ok {
-				continue
-			}
-			if !inline {
-				if i+1 >= len(args) {
-					continue
-				}
-				i++
-				def = args[i]
-			}
-			k, v, _ := strings.Cut(def, "=")
-			if !redact.SecretName(k) {
-				continue
-			}
-			defs = append(defs, [2]string{k, v})
-			if evals && !plainWord(v) || !evals && strings.ContainsAny(v, "*?[") {
+		for _, d := range passwordDefines(strings.Fields(value)) {
+			defs = append(defs, d)
+			if evals && !plainWord(d[1]) || !evals && strings.ContainsAny(d[1], "*?[") {
 				risky = true
 			}
 		}
@@ -305,171 +287,102 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 	return defs, risky
 }
 
-// batchAssigned finds where a batch line sets a launcher variable: set
-// NAME=, set "NAME=, set /p NAME= and the like; the option, the quote and
-// the name.
-var batchAssigned = regexp.MustCompile(`(?i)(?:^|[\s&|(@])set\s+(/[a-z]\s*)?("?)(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)=`)
-
-// rcBatchOptions is rcOptions for a line of a Windows batch rc file: the
-// value of each set of a launcher variable, up to the end of its command,
-// with %NAME% expanded as cmd expands it there (s.at, else the
-// environment), split as mvn.cmd's java command line splits it (#188).
-// risky is set when a value may hold a password jvmup does not know: set
-// /p or /a, a for variable (%%i), a parameter (%1), !NAME! or %NAME:...%,
-// a variable a line jvmup does not read may set, or a password-like value
-// with what the command line of mvn.cmd reads again (^, quotes, &).
-func (e mavenEnv) rcBatchOptions(s rcSet) (defs [][2]string, risky bool) {
-	get := func(name string) (string, bool) {
-		name = strings.ToUpper(name)
-		a, ok := s.at[name]
-		switch {
-		case ok && a.doubt && !slices.Contains(launcherVariables, name):
-			// A launcher variable's own line gets its warning.
-			return "", false
-		case ok && a.set:
-			return a.value, true
-		case e.base != nil:
-			return e.base(name), true
-		}
-		return e.getenv(name), true
+// rcMaskDefs returns every password-like -D option jvmup can read in the
+// rc line s, name and value, to mask: those of rcOptions, at the line, and
+// those with each value the variables it reads held in the files, at the
+// end of them, or in the environment (rcLookups). Masking more than Maven
+// gets does no harm; a line in a function body, say, may run after a later
+// line sets the variable (#188).
+func (e mavenEnv) rcMaskDefs(s rcSet) [][2]string {
+	defs, _ := e.rcOptions(s)
+	if s.batch {
+		return defs
 	}
-	for _, m := range batchAssigned.FindAllStringSubmatchIndex(s.text, -1) {
-		if m[2] >= 0 {
-			// set /p reads its input, set /a computes.
-			risky = true
-			continue
+	var names []string
+	for _, m := range shellReadName.FindAllStringSubmatch(s.text, -1) {
+		names = append(names, m[1])
+	}
+	for _, lookup := range e.rc.lookups(names, s.at, e.baseValue) {
+		for _, m := range rcAssigned.FindAllStringSubmatchIndex(s.text, -1) {
+			if value, _, ok := shellWord(s.text[m[1]:], lookup); ok {
+				defs = append(defs, passwordDefines(strings.Fields(value))...)
+			}
 		}
-		quoted := m[5] > m[4]
-		value := batchCommandText(s.text[m[1]:], quoted)
-		value, ok := batchExpandKnown(value, get)
+	}
+	return defs
+}
+
+// baseValue is the value of the environment variable name before the rc
+// files run.
+func (e mavenEnv) baseValue(name string) string {
+	if e.base != nil {
+		return e.base(name)
+	}
+	return e.getenv(name)
+}
+
+// passwordDefines returns the password-like -D options of args, name and
+// value: -Dname=value, -D name=value, --define name=value and
+// --define=name=value.
+func passwordDefines(args []string) [][2]string {
+	var defs [][2]string
+	for i := 0; i < len(args); i++ {
+		def, inline, ok := mavenOption(args[i], "D", "define")
 		if !ok {
-			risky = true
 			continue
 		}
-		args, plain := windowsArgs(value)
-		for i := 0; i < len(args); i++ {
-			def, inline, ok := mavenOption(args[i], "D", "define")
-			if !ok {
+		if !inline {
+			if i+1 >= len(args) {
 				continue
 			}
-			if !inline {
-				if i+1 >= len(args) {
-					continue
-				}
-				i++
-				def = args[i]
-			}
-			k, v, _ := strings.Cut(def, "=")
-			if !redact.SecretName(k) {
-				continue
-			}
+			i++
+			def = args[i]
+		}
+		if k, v, _ := strings.Cut(def, "="); redact.SecretName(k) {
 			defs = append(defs, [2]string{k, v})
-			if !plain || !plainWord(v) || strings.Contains(v, "^") {
-				risky = true
-			}
 		}
 	}
-	return defs, risky
+	return defs
 }
 
-// batchCommandText is the value of a set command whose text after NAME=
-// is s, up to the end of its command (an & or | outside quotes, or a ) that
-// closes a block): for set "NAME=value", quoted, up to its last quote.
-func batchCommandText(s string, quoted bool) string {
-	inQuote, last, depth := quoted, -1, 0
-	end := len(s)
-loop:
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '"':
-			inQuote, last = !inQuote, i
-		case c == '^' && !inQuote:
-			i++
-		case (c == '&' || c == '|') && !inQuote:
-			end = i
-			break loop
-		case c == '(' && !inQuote:
-			depth++
-		case c == ')' && !inQuote:
-			if depth == 0 {
-				end = i
-				break loop
-			}
-			depth--
-		}
-	}
-	if quoted && last >= 0 && last < end {
-		return s[:last]
-	}
-	return strings.TrimRight(s[:end], " \t")
-}
+// batchDefine finds the -D options written in a batch file: the name, and
+// the value, in double quotes or up to what ends a word of cmd.
+var batchDefine = regexp.MustCompile(`(?i)(?:-D|--define[= ]\s*)([A-Za-z0-9_.-]+)=("[^"\r\n]*"?|[^\s"&|<>)]*)`)
 
-// batchExpandKnown expands the %NAME% of a batch file's text s with get;
-// ok is false for what jvmup cannot tell there: a for variable (%%i), a
-// parameter (%1, %*), %NAME:...%, !NAME!, a lone %, or a variable get does
-// not know. %% is %.
-func batchExpandKnown(s string, get func(string) (string, bool)) (string, bool) {
-	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case c == '!':
-			return "", false
-		case c != '%':
-			b.WriteByte(c)
-		case i+1 < len(s) && s[i+1] == '%':
-			if i+2 < len(s) && (s[i+2] == '~' || s[i+2] >= 'a' && s[i+2] <= 'z' || s[i+2] >= 'A' && s[i+2] <= 'Z') {
-				return "", false
-			}
-			b.WriteByte('%')
-			i++
-		default:
-			end := strings.IndexByte(s[i+1:], '%')
-			if end < 0 {
-				return "", false
-			}
-			name := s[i+1 : i+1+end]
-			if strings.ContainsAny(name, ":~ *") || name[0] >= '0' && name[0] <= '9' {
-				return "", false
-			}
-			v, ok := get(name)
-			if !ok {
-				return "", false
-			}
-			b.WriteString(v)
-			i += end + 1
-		}
-	}
-	return b.String(), true
-}
+// batchQuotedDefine finds a -D option written in double quotes in a batch
+// file, whose value runs up to the closing quote.
+var batchQuotedDefine = regexp.MustCompile(`(?i)"(?:-D|--define=)([A-Za-z0-9_.-]+)=([^"\r\n]*)"`)
 
-// windowsArgs splits s as a Windows program splits its command line: at
-// spaces and tabs outside double quotes, which it removes. plain is false
-// when s holds what mvn.cmd's command line reads in its own way: quotes,
-// ^, &, |, <, > or parentheses.
-func windowsArgs(s string) (args []string, plain bool) {
-	plain = !strings.ContainsAny(s, "\"^&|<>()")
-	var b strings.Builder
-	inQuote, started := false, false
-	for i := 0; i < len(s); i++ {
-		switch c := s[i]; {
-		case c == '"':
-			inQuote, started = !inQuote, true
-		case (c == ' ' || c == '\t') && !inQuote:
-			if started {
-				args = append(args, b.String())
-				b.Reset()
-				started = false
-			}
-		default:
-			b.WriteByte(c)
-			started = true
+// batchReadName finds the variables a batch value expands: %NAME% (also
+// %NAME:~0,4% and the like) and !NAME!.
+var batchReadName = regexp.MustCompile(`%([A-Za-z_][^%\s:=]*)(?::[^%]*)?%|!([A-Za-z_][^!\s:=]*)(?::[^!]*)?!`)
+
+// rcBatchDefs returns the password-like -D options written anywhere in the
+// batch file of s (its text), to mask: each value as written, without its
+// quotes and ^, and with %NAME% expanded to each value the variable held
+// in the files, at the end of them, or in the environment (#188).
+func (e mavenEnv) rcBatchDefs(s rcSet) [][2]string {
+	var defs [][2]string
+	// A whole option in double quotes: "-Dname=value with spaces".
+	matches := batchDefine.FindAllStringSubmatch(s.text, -1)
+	for _, m := range batchQuotedDefine.FindAllStringSubmatch(s.text, -1) {
+		matches = append(matches, []string{m[0], m[1], m[2]})
+	}
+	for _, m := range matches {
+		if !redact.SecretName(m[1]) {
+			continue
+		}
+		raw := strings.Trim(m[2], `"`)
+		defs = append(defs, [2]string{m[1], raw}, [2]string{m[1], strings.ReplaceAll(raw, "^", "")})
+		var names []string
+		for _, r := range batchReadName.FindAllStringSubmatch(raw, -1) {
+			names = append(names, strings.ToUpper(r[1]+r[2]))
+		}
+		for _, lookup := range e.rc.lookups(names, nil, func(n string) string { return e.baseValue(strings.ToUpper(n)) }) {
+			defs = append(defs, [2]string{m[1], batchExpand(raw, func(n string) string { return lookup(strings.ToUpper(n)) })})
 		}
 	}
-	if started {
-		args = append(args, b.String())
-	}
-	return args, plain
+	return defs
 }
 
 // rcOptionName finds the names of the -D options a line of an rc file

@@ -88,67 +88,75 @@ func batchEnvOf(t *testing.T, profile, home string, vars map[string]string) (env
 	return env.forBuild(project, MavenLauncher{Home: home}), project
 }
 
-// The lines of the Windows batch rc files that jvmup does not read get the
-// same warnings as those of ~/.mavenrc, and their plain values are masked:
-// cmd expands %NAME% where a line, or the parenthesised block that holds
-// it, starts, so a set earlier in the block is not seen; endlocal & set
-// "NAME=%NAME%" takes the value of the scope it ends; a line after a goto
-// may run at a label. From the batch language's rules and the text of
-// mvn.cmd of Maven 3.9.9, 4.0.0-rc-5 and rc-7 (call "%USERPROFILE%\
+// jvmup reads a Windows batch rc file only where it is certain of it:
+// blank lines, rem, ::, echo off, plain top-level set NAME=value and set
+// "NAME=value" with %NAME% only, and setlocal and endlocal alone. Any other
+// line gives every launcher variable that no later line sets for certain
+// the cannot-mask warning, naming that line, and every password-like value
+// written in the file is masked, with %NAME% expanded to each value the
+// variable held. From the batch language's rules and the text of mvn.cmd
+// of Maven 3.9.9, 4.0.0-rc-5 and rc-7 (call "%USERPROFILE%\
 // mavenrc_pre.bat" %*, then %MAVEN_OPTS% on java's command line); not run
 // on Windows (#188).
 func TestMavenUnmaskedSecretsBatchLines(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	const file = `%USERPROFILE%\mavenrc_pre.bat`
+	const all = " may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read"
 	for _, tc := range []struct {
 		name, bat string
 		// warn is the start of the one warning, "" for none.
 		warn string
 	}{
-		{name: "a plain value in a condition", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=bat-plain-188\"\r\n"},
-		{name: "set /p", bat: "set /p MAVEN_OPTS=<pw.txt\r\n", warn: file + " line 1 may set MAVEN_OPTS in a way jvmup does not read (set /p)"},
-		{name: "a variable from set /p", bat: "set /p PW=<pw.txt\r\nset \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 2 may set MAVEN_OPTS in a way jvmup does not read (from a variable jvmup does not know)"},
-		{name: "for /f", bat: "for /f %%i in (pw.txt) do set \"MAVEN_OPTS=-Drepo.password=%%i\"\r\n", warn: file + " line 1 may set MAVEN_OPTS in a way jvmup does not read (for /f)"},
-		{name: "call", bat: "call other.cmd\r\n", warn: file + " line 1 may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read (call)"},
-		{name: "a call in a condition", bat: "if exist other.cmd call other.cmd\r\n", warn: file + " line 1 may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read (call)"},
+		{name: "plain lines only", bat: "@echo off\r\nrem x\r\n:: y\r\n\r\nset \"MAVEN_OPTS=-Drepo.password=plain-188\"\r\nsetlocal\r\nset A=%B%\r\nendlocal\r\n"},
+		{name: "a plain value in a condition", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=bat-plain-188\"\r\n", warn: file + " line 1" + all + " (if)"},
+		{name: "set /p", bat: "set /p MAVEN_OPTS=<pw.txt\r\n", warn: file + " line 1" + all + " (set /p)"},
+		{name: "set/p without a space", bat: "set/p MAVEN_OPTS=<pw.txt\r\n", warn: file + " line 1" + all + " (set /p)"},
+		{name: "set/a without a space", bat: "set/a N=1\r\n", warn: file + " line 1" + all + " (set /a)"},
+		{name: "a variable from set /p", bat: "set /p PW=<pw.txt\r\nset \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 1" + all + " (set /p)"},
+		{name: "for /f", bat: "for /f %%i in (pw.txt) do set \"MAVEN_OPTS=-Drepo.password=%%i\"\r\n", warn: file + " line 1" + all + " (for)"},
+		{name: "call", bat: "call other.cmd\r\n", warn: file + " line 1" + all + " (call)"},
 		{name: "set again after a call", bat: "call other.cmd\r\nset MAVEN_OPTS=-Xmx1g\r\nset MAVEN_ARGS=-B\r\nset MAVEN_DEBUG_OPTS=\r\n"},
-		{name: "a block expands where it starts", bat: "set PW=block-188\r\nif defined CI (\r\n  set PW=other\r\n  set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n)\r\n"},
-		{name: "set again after the block", bat: "set PW=again-188\r\nif defined CI set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\nset PW=other\r\n"},
-		{name: "delayed expansion", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=!PW!\"\r\n", warn: file + " line 1 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
-		{name: "a variable a block may set", bat: "if defined CI set PW=x\r\nif defined CI set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 2 may set MAVEN_OPTS"},
-		{name: "endlocal & set", bat: "setlocal\r\nset PW=local-188\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n"},
-		// cmd drops what changes inside setlocal when the file ends.
-		{name: "inside setlocal", bat: "setlocal\r\nset /p MAVEN_OPTS=<pw.txt\r\ncall other.cmd\r\nendlocal\r\n"},
-		{name: "set again after setlocal", bat: "setlocal\r\nset /p MAVEN_OPTS=<pw.txt\r\nendlocal\r\nset \"MAVEN_OPTS=%MAVEN_OPTS% -Dx=1\"\r\n"},
-		{name: "endlocal & set of what set /p read", bat: "setlocal\r\nset /p PW=<pw.txt\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 3 may set MAVEN_OPTS in a way jvmup does not read (a line jvmup does not read)"},
-		{name: "endlocal & set after a call", bat: "setlocal\r\ncall other.cmd\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 3 may set MAVEN_OPTS"},
-		{name: "more than one command", bat: "set A=1 & set MAVEN_ARGS=-Drepo.password=amp-188\r\n"},
-		{name: "after a goto", bat: "goto :next\r\n:next\r\nset \"MAVEN_OPTS=-Drepo.password=goto-188\"\r\n"},
-		{name: "a value cmd reads again", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=a^b\"\r\n", warn: file + " line 1 may set MAVEN_OPTS"},
-		{name: "a parameter", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=%1\"\r\n", warn: file + " line 1 may set MAVEN_OPTS"},
-		// Nothing after an exit runs.
-		{name: "after an exit", bat: "exit /b\r\nset /p MAVEN_OPTS=<pw.txt\r\n"},
-		// The environment's value, for a variable the file sets later.
-		{name: "the environment", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=%ENVVALUE%\"\r\nset ENVVALUE=later\r\n"},
+		{name: "one set again after a call", bat: "call other.cmd\r\nset MAVEN_OPTS=-Xmx1g\r\n", warn: file + " line 1 may set MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read (call)"},
+		{name: "a block", bat: "set PW=block-188\r\nif defined CI (\r\n  set PW=other\r\n  set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n)\r\n", warn: file + " line 2" + all + " (if)"},
+		{name: "endlocal & set", bat: "setlocal\r\nset PW=local-188\r\nendlocal & set \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\n", warn: file + " line 3" + all + " (endlocal)"},
+		{name: "endlocal&set", bat: "endlocal&set \"MAVEN_OPTS=-Drepo.password=amp2-188\"\r\n", warn: file + " line 1" + all},
+		{name: "endlocal in a block", bat: "setlocal\r\nif defined CI (endlocal)\r\nset \"MAVEN_OPTS=-Xmx1g\"\r\n", warn: file + " line 2" + all + " (if)"},
+		{name: "more than one command", bat: "set A=1 & set MAVEN_ARGS=-Drepo.password=amp-188\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "after a goto", bat: "goto :next\r\n:next\r\nset \"MAVEN_OPTS=-Drepo.password=goto-188\"\r\nset MAVEN_ARGS=-B\r\nset MAVEN_DEBUG_OPTS=\r\n", warn: file + " line 1" + all + " (goto)"},
+		// A goto or exit in a condition may skip every later line.
+		{name: "if with goto", bat: "if defined CI goto skip\r\nset MAVEN_OPTS=-Xmx1g\r\nset MAVEN_ARGS=-B\r\nset MAVEN_DEBUG_OPTS=\r\n:skip\r\n", warn: file + " line 1" + all + " (if)"},
+		{name: "if with exit", bat: "if defined CI exit /b\r\nset MAVEN_OPTS=-Xmx1g\r\nset MAVEN_ARGS=-B\r\nset MAVEN_DEBUG_OPTS=\r\n", warn: file + " line 1" + all + " (if)"},
+		{name: "a goto loop", bat: ":top\r\nset \"MAVEN_OPTS=-Drepo.password=%PW%\"\r\nset PW=loop-188\r\nif not defined DONE (set DONE=1& goto top)\r\n", warn: file + " line 1" + all},
+		{name: "a substring", bat: "set \"MAVEN_OPTS=-Drepo.password=%PW:~0,4%\"\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "a replacement", bat: "set \"MAVEN_OPTS=-Drepo.password=%PW:a=b%\"\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "a caret continuation", bat: "set \"MAVEN_OPTS=-Xmx1g\" ^\r\n& set MAVEN_ARGS=-Drepo.password=caret-188\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "delayed expansion", bat: "set \"MAVEN_OPTS=-Drepo.password=!PW!\"\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "a parameter", bat: "set \"MAVEN_OPTS=-Drepo.password=%1\"\r\n", warn: file + " line 1" + all + " (set)"},
+		{name: "inside setlocal", bat: "setlocal\r\nset /p MAVEN_OPTS=<pw.txt\r\nendlocal\r\n", warn: file + " line 2" + all + " (set /p)"},
+		{name: "after an exit", bat: "exit /b\r\nset /p MAVEN_OPTS=<pw.txt\r\n", warn: file + " line 1" + all + " (exit)"},
+		{name: "the environment", bat: "if defined CI set \"MAVEN_OPTS=-Drepo.password=%ENVVALUE%\"\r\nset ENVVALUE=later-188\r\n", warn: file + " line 1" + all + " (if)"},
+		{name: "a quoted value", bat: "if defined CI set MAVEN_OPTS=\"-Drepo.password=quoted 188\"\r\n", warn: file + " line 1" + all + " (if)"},
 	} {
-		env, profile, project := batchEnv(t, tc.bat, map[string]string{"ENVVALUE": "env-win-188"})
+		env, _, project := batchEnv(t, tc.bat, map[string]string{"ENVVALUE": "env-win-188"})
 		got := env.unmaskedSecrets(project)
-		if tc.warn == "" && len(got) != 0 || tc.warn != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tc.warn)) {
+		if tc.warn == "" && len(got) != 0 || tc.warn != "" && (len(got) != 1 || !strings.HasPrefix(got[0], tc.warn) || !strings.Contains(got[0], "after the last line jvmup does not read for certain")) {
 			t.Errorf("%s: %q, want %s", tc.name, got, tc.warn)
 		}
-		if tc.warn != "" && !strings.Contains(got[0], "set it in the environment") {
-			t.Errorf("%s: %q", tc.name, got)
-		}
 		for _, d := range env.rc.sets {
-			defs, _ := env.rcOptions(d)
-			for _, def := range defs {
+			for _, def := range env.rcMaskDefs(d) {
 				redact.Property(def[0], def[1])
 			}
 		}
-		_ = profile
+		for _, v := range []string{"MAVEN_OPTS", "MAVEN_ARGS"} {
+			redact.JVMOptions(env.getenv(v))
+		}
 	}
-	if got := redact.Text("x bat-plain-188 block-188 again-188 local-188 amp-188 goto-188 env-win-188 y"); got != "x *** *** *** *** *** *** *** y" {
+	const values = "plain-188 bat-plain-188 block-188 local-188 amp2-188 amp-188 goto-188 loop-188 caret-188 env-win-188 later-188"
+	if got := redact.Text("x " + values + " y"); got != "x "+strings.Repeat("*** ", len(strings.Fields(values)))+"y" {
+		t.Errorf("%q", got)
+	}
+	if got := redact.Text("quoted 188"); got != "***" {
 		t.Errorf("%q", got)
 	}
 }
@@ -190,55 +198,8 @@ func TestMavenrcBatchFilesOfMaven4(t *testing.T) {
 			t.Errorf("%s: MAVEN_OPTS %q, want %q", tc.name, got, tc.opts)
 		}
 		got := env.unmaskedSecrets(project)
-		if warned := len(got) == 1 && strings.HasPrefix(got[0], `%USERPROFILE%\mavenrc.cmd line 2 may set MAVEN_ARGS in a way jvmup does not read (set /p)`); warned != tc.warn || !tc.warn && len(got) != 0 {
+		if warned := len(got) == 1 && strings.HasPrefix(got[0], `%USERPROFILE%\mavenrc.cmd line 2 may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read (set /p)`); warned != tc.warn || !tc.warn && len(got) != 0 {
 			t.Errorf("%s: %q", tc.name, got)
-		}
-	}
-}
-
-// The pieces of a batch line jvmup reads: the variables a line may set,
-// the value of a set up to the end of its command, and the arguments
-// java gets from mvn.cmd's command line (#188).
-func TestBatchLineParts(t *testing.T) {
-	for line, want := range map[string][]string{
-		`set /a "N=1, M+=2" & set /p pw=<f`:      {"PW", "N", "M"},
-		`if defined CI (set "A=1") else set B=2`: {"A", "B"},
-		`setx C 1`:                               nil,
-	} {
-		if got := batchMaybeSet(line); !slices.Equal(got, want) {
-			t.Errorf("%s: %q, want %q", line, got, want)
-		}
-	}
-	for _, tc := range []struct {
-		text   string
-		quoted bool
-		want   string
-	}{
-		{text: `-Da=1 -Db=2  & echo x`, want: `-Da=1 -Db=2`},
-		{text: `-Da="x & y" | more`, want: `-Da="x & y"`},
-		{text: `-Da=1" & echo "x`, quoted: true, want: `-Da=1`},
-		{text: `-Da=(1))`, want: `-Da=(1)`},
-		{text: `-Da=a^&b`, want: `-Da=a^&b`},
-		{text: `-Da=1`, quoted: true, want: `-Da=1`},
-	} {
-		if got := batchCommandText(tc.text, tc.quoted); got != tc.want {
-			t.Errorf("%s: %q, want %q", tc.text, got, tc.want)
-		}
-	}
-	for s, want := range map[string][]string{
-		`-Da=1  -Db="x y"`: {"-Da=1", "-Db=x y"},
-		`"" -Dc=2	-Dd`:     {"", "-Dc=2", "-Dd"},
-	} {
-		if got, plain := windowsArgs(s); !slices.Equal(got, want) || plain {
-			t.Errorf("%s: %q %v, want %q", s, got, plain, want)
-		}
-	}
-	if _, plain := windowsArgs("-Da=1 -Db=2"); !plain {
-		t.Error("plain")
-	}
-	for s, want := range map[string]bool{"a%%-b": true, "a%%b": false, "%~1": false, "%A:~0,2%": false, "50%": false, "%1": false} {
-		if _, ok := batchExpandKnown(s, func(string) (string, bool) { return "", true }); ok != want {
-			t.Errorf("%s: %v", s, ok)
 		}
 	}
 }
@@ -295,6 +256,18 @@ func TestMavenrcExitAndExec(t *testing.T) {
 			t.Errorf("%s: %q", tc.name, got)
 		}
 	}
+	// What follows an exit never runs: no warning, but its values are
+	// masked all the same.
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	env1, home1, project1 := rcEvalEnv(t, "3.9.9", "exit 0\nPW=dead-188\nMAVEN_OPTS=\"-Drepo.password=$PW\"\n", nil)
+	if got := env1.unmaskedSecrets(project1); len(got) != 0 {
+		t.Errorf("after exit: %q", got)
+	}
+	RegisterSecrets(Options{HomeDir: home1, ProjectDir: project1, Tool: "maven", ToolVersion: "3.9.9"})
+	if got := redact.Text("dead-188"); got != "***" {
+		t.Errorf("after exit: %q", got)
+	}
 	// exit in a system file: ~/.mavenrc is not read.
 	_, home, _ := rcEvalEnv(t, "3.9.9", "MAVEN_ARGS=-B\n", nil)
 	sys := filepath.Join(t.TempDir(), "mavenrc")
@@ -304,9 +277,87 @@ func TestMavenrcExitAndExec(t *testing.T) {
 	if _, ok := rc.vars["MAVEN_ARGS"]; ok || !rc.ended {
 		t.Errorf("%q", rc.vars)
 	}
-	for line, want := range map[string]bool{"exec": true, "exec 3>/dev/null": true, "exec 2> log >&1": true, "exec <&-": true, "exec java": false, "exec 2>": false, "exit": false} {
-		if got := shellRedirectsOnly(line); got != want {
+	for line, want := range map[string][2]bool{
+		"exec":                        {true, false},
+		"exec 3>/dev/null":            {true, false},
+		"exec 2> log >&1":             {true, false},
+		"exec <&-":                    {true, false},
+		"exec 2>&1":                   {true, false},
+		`exec 2>> "$HOME/mvn rc.log"`: {true, false},
+		"exec 2>>'a b' 3<> x # c":     {true, false},
+		"exec java -version":          {false, true},
+		"exec 2>/dev/null java":       {false, true},
+		`exec "$JAVA"`:                {false, false},
+		"exec 2>":                     {false, false},
+		"exec <<EOF":                  {false, false},
+		"exec >x; MAVEN_OPTS=1":       {false, false},
+		`exec 2> "open`:               {false, false},
+		"exit":                        {false, false},
+		"execx":                       {false, false},
+	} {
+		if r, c := shellExecKind(line); r != want[0] || c != want[1] {
+			t.Errorf("%s: %v %v, want %v", line, r, c, want)
+		}
+	}
+}
+
+// A line that looks like a top-level exit or exec but may not run, or does
+// not end the script, does not end the rc files: jvmup reads on, masks the
+// later value and warns that the file may end there. The scripts of Maven
+// 3.9.9 and 4.0.0-rc-7 under sh and dash, with these lines in ~/.mavenrc
+// and X unset, gave java -Drepo.password=after-188 from the if line that
+// follows (#188).
+func TestMavenrcExitThatMayNotRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const after = "if true; then MAVEN_OPTS=\"-Drepo.password=after-188\"; fi\n"
+	for name, rc := range map[string]string{
+		"a continued test":         "[ -n \"$X\" ] && \\\nexit 0\n",
+		"&& at the end":            "false &&\nexit\n",
+		"a backslash continuation": "echo a \\\nexit 0\n",
+		"in double quotes":         "X=\"a\nexit 0\nb\"\n",
+		"in a substitution":        "X=$(\nexit 0\n)\n",
+		"in backquotes":            "X=`\nexit 0\n`\n",
+		"exec of a quoted target":  "exec 2>> \"$HOME/mvn rc.log\"\n",
+		"exec 2>&1":                "exec 2>&1\n",
+		"a continued . of a file":  "[ -n \"$X\" ] && \\\n. ~/.s\n",
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc+after, map[string]string{".s": "exit 0\n"})
+		if env.rc.ended {
+			t.Errorf("%s: ended", name)
+		}
+		if got := env.unmaskedSecrets(project); len(got) != 0 {
+			t.Errorf("%s: %q", name, got)
+		}
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("after-188"); got != "***" {
+			t.Errorf("%s: %q", name, got)
+		}
+		redact.ForgetSecrets()
+	}
+	for line, want := range map[string]bool{"a \\": true, "a && ": true, "a | # c": true, "x='a": true, "x=\"$(a": true, "x=`a": true,
+		"a # 'b": false, "x='a\\' b": false, "x=\"$(a)\"": false, "x=$((1+2))": false, "a || b": false} {
+		if got := shellOpenAtEnd(line); got != want {
 			t.Errorf("%s: %v", line, got)
 		}
+	}
+}
+
+// A line that runs at another time, as a function body, may read any value
+// its variables held: jvmup masks each, also the one a later line gives
+// (fix-177 masked the value at the end of the files) (#188).
+func TestMavenrcFunctionBodyMasked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	_, home, project := rcEvalEnv(t, "3.9.9", "PW=early-188\nsetopts() { MAVEN_OPTS=\"-Drepo.password=$PW\"; }\nPW=S3cr3tValue-188\nsetopts\nPW=late-188\n", nil)
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+	if got := redact.Text("early-188 S3cr3tValue-188 late-188"); got != "*** *** ***" {
+		t.Errorf("%q", got)
 	}
 }

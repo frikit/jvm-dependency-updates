@@ -2319,20 +2319,34 @@ so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block; in the batch files, `set NAME=value` and
-`set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
-block, and on a line of their own (`set A=1 & set B=2` and
-`endlocal & set "NAME=%NAME%"` are not read). Everything else is skipped: conditions and loops, on one line or
+outside any block. In the batch files jvmup reads only what it is
+certain of: blank lines, `rem`, `::`, `@echo off`, a plain
+`set NAME=value` or `set "NAME=value"` whose value expands `%NAME%` only
+(no `%NAME:~0,4%`, `%1`, `!NAME!` or `^`), outside any parenthesised
+block, on a line of its own that no `^` continues, and `setlocal` or
+`endlocal` alone on its line; any other line (`if`, `for`, `call`,
+`goto`, `exit`, `set /p`, `set/a`, `endlocal & set ...`, `set A=1 & set B=2`)
+makes jvmup unsure of the whole file. Everything else is skipped: conditions and loops, on one line or
 several, with the assignments inside them, subshells and `{ }` groups,
 functions, command substitution, other commands, the lines
 of here-documents (`<<WORD`, `<<-WORD`), and
-everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
-file). `exec` with only redirections (`exec 2>/dev/null`) changes the
-shell's files and goes on, so jvmup reads on; `exit`, and `exec` of a
-command, end the `mvn` script, also in a file another sources or in a
-system file, so Maven never starts and jvmup reads nothing after it, the
-files after it included; `return` ends only its own file (observed with
-the scripts of Maven 3.9.9 and 4.0.0-rc-7 under `sh` and `dash`). In a batch file, what `set` changes after `setlocal` (until
+everything after `return`, `exit` or `exec` (a line with `goto` or `exit`
+in a batch file). `exec` with only redirections (`exec 2>/dev/null`,
+`exec 2>&1`, `exec 2>> "$HOME/mvn rc.log"`) changes the shell's files and
+goes on, so jvmup reads on; `exit`, and `exec` of a command, end the `mvn`
+script, also in a file another sources or in a system file, so Maven never
+starts and jvmup reads nothing after it for options, the files after it
+included (it still masks the values they give); `return` ends only its
+own file (observed with the scripts of Maven 3.9.9 and 4.0.0-rc-7 under
+`sh` and `dash`). jvmup takes a line for such an end only when it is
+certain the line runs on its own: alone on its line, outside any block,
+and not after a line that goes on (a `\` at its end, `&&`, `||` or `|`
+at its end, or an open quote, `$(` or backquote); else, and for `exec`
+with anything it cannot read (`exec "$JAVA"`), it reads on and says the
+file may end there (the scripts of 3.9.9 and rc-7 under `sh` and `dash`
+ran the lines after `[ -n "$X" ] && \` and `exit 0`, `false &&` and
+`exit`, and an `exit` inside a quoted string or `$(...)` that spans
+lines). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
 ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
@@ -2355,9 +2369,8 @@ Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 When jvmup cannot tell what a file sets (it calls a function it defines,
 uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
 assigns inside a condition, loop or subshell, or has a `return`, `exit`
-or `exec` that may not run; in a batch file `call`, `goto`, `set /a` or
-`set /p`, a `set` inside an `if` or `for`, or one on a line with another
-command), it takes the safe side for
+or `exec` that may not run; in a batch file any line it is not certain
+of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -2584,25 +2597,27 @@ finds its password-like options in every form: `-Dname=value`,
 `-D name=value`, `--define name=value` and `--define=name=value`, also
 from a variable that holds one (`CRED=-Drepo.password=...` and then
 `MAVEN_OPTS="$MAVEN_OPTS $CRED"`). It masks each value it can read, the
-whole word (`a;b` in quotes too), and warns when it cannot read it (a
+whole word (`a;b` in quotes too), with the variables' values where the
+line runs, at the end of the files, and every value a line it reads gave
+them before or after (a function that sets `MAVEN_OPTS` from `$PW` and is
+called after a later `PW=...`): masking more than Maven gets does no harm.
+It warns when it cannot read it (a
 variable such a line may set) or when the `eval` of rc-4 to rc-7 would read
 it again and it is not plain text (there `-Drepo.password="a;b"` gives `a`,
 and runs `b`).
 
-The Windows batch rc files get the same warnings: a line jvmup does not
-read that may set `MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS`
-(`MAVEN_CONFIG` for a JAR-based wrapper's `mvnw.cmd`): `call` (which may
-set any variable), `set /p`, `set /a`, `for /f`, a `set` from a variable
-such a line may set, or a password-like value inside an `if`, a `for`, a
-parenthesised block, a line with more than one command or after a `goto`
-that jvmup cannot read or that `mvn.cmd`'s command line would read again
-(`%%i`, `%1`, `!NAME!`, `%NAME:~0,4%`, `^`, quotes, `&`). jvmup reads such
-a value with `%NAME%` replaced as cmd replaces it: where the line, or the
-parenthesised block that holds it, starts (a `set` earlier in the same
-block is not seen), and `endlocal & set "NAME=%NAME%"` with the value of
-the scope it ends; it masks each plain value. A line inside `setlocal`
-gets no warning, as cmd drops what it sets when the file ends. Nothing after an `exit` runs,
-unless a `goto` or `call` before it may jump there. These rules come from
+The Windows batch rc files get warnings too, and when in doubt jvmup
+warns: a file with any line jvmup is not certain of (see above: an `if`,
+`for`, `call`, `goto`, `exit`, `set /p`, `set /a`, `endlocal & set`, a
+`%NAME:~0,4%` or `%NAME:a=b%`, a `^` continuation, a line with more than
+one command) gets one warning, naming that line, for each of
+`MAVEN_OPTS`, `MAVEN_ARGS` and `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
+JAR-based wrapper's `mvnw.cmd`) that no later line sets with a plain
+`set`. jvmup then masks every password-like `-D` value written anywhere
+in the file: as written, without its quotes and `^`, and with `%NAME%`
+replaced by each value the file or the environment gives the variable. A
+file of only the lines it is certain of gets no warning, and its values
+are masked as they end up. These rules come from
 the batch language and the text of `mvn.cmd` of Maven 3.9.9, 4.0.0-rc-5
 and rc-7 (which put `%MAVEN_OPTS%` on `java`'s command line); they were not
 run on Windows.

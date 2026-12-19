@@ -184,6 +184,10 @@ type mavenrc struct {
 	// ended is set once a line ends the mvn script (exit, exec of a
 	// command): nothing after it runs, Maven included (#188).
 	ended bool
+	// history holds every value the lines jvmup reads gave each variable,
+	// in order: a line that runs at another time (a function body, a
+	// loop) may read any of them, and jvmup masks each (#188).
+	history map[string][]string
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -199,7 +203,12 @@ type rcSet struct {
 	// after lines that follow it: the values in at may not be those it
 	// reads (#188).
 	again bool
-	// batch is set for a line of a Windows batch file (readBatchRC).
+	// unreached is set for a line after the mvn script ends (exit): it
+	// never runs, so it gets no warning, but jvmup masks the values it
+	// may give (#188).
+	unreached bool
+	// batch is set for a Windows batch file that holds a line jvmup does
+	// not read for certain (readBatchRC): text is then the whole file.
 	batch bool
 }
 
@@ -219,21 +228,91 @@ func (rc *mavenrc) setsVariable(name string, at rcValue) bool {
 	return set || at.set || at.doubt || rc.maybe[name] || rc.doubtful(name)
 }
 
-// rcValues returns the variables text expands ($NAME, ${NAME...}; in a
-// batch file %NAME% and !NAME!) as rc holds them now (rcValue).
-func (rc *mavenrc) rcValues(text string, batch bool) map[string]rcValue {
-	out := map[string]rcValue{}
-	var names []string
-	if batch {
-		for _, m := range batchReadName.FindAllStringSubmatch(text, -1) {
-			names = append(names, strings.ToUpper(m[1]+m[2]))
+// lookups returns lookups that give each of names one value it may hold:
+// one a line jvmup reads gave it (history), its value at a line (at), its
+// value at the end of the files, or base's; other variables have their
+// value at the end of the files. Every combination when there are at most
+// 64, else as many lookups as a name has values, the i-th giving each name
+// its i-th value (wrapping round), so that each value is in one (#188).
+func (rc *mavenrc) lookups(names []string, at map[string]rcValue, base func(string) string) []func(string) string {
+	var order []string
+	values := map[string][]string{}
+	for _, n := range names {
+		if _, ok := values[n]; ok {
+			continue
 		}
-	} else {
-		for _, m := range shellReadName.FindAllStringSubmatch(text, -1) {
-			names = append(names, m[1])
+		var vs []string
+		add := func(v string) {
+			if !slices.Contains(vs, v) {
+				vs = append(vs, v)
+			}
+		}
+		for _, v := range rc.history[n] {
+			add(v)
+		}
+		if v, ok := rc.vars[n]; ok {
+			add(v)
+		}
+		if a, ok := at[n]; ok && a.set {
+			add(a.value)
+		}
+		add(base(n))
+		order, values[n] = append(order, n), vs
+	}
+	total, widest := 1, 1
+	for _, n := range order {
+		total *= len(values[n])
+		widest = max(widest, len(values[n]))
+		if total > 64 {
+			total = 65
 		}
 	}
-	for _, n := range names {
+	var combos []map[string]string
+	if total <= 64 {
+		combos = []map[string]string{{}}
+		for _, n := range order {
+			var next []map[string]string
+			for _, c := range combos {
+				for _, v := range values[n] {
+					m := map[string]string{n: v}
+					for k, x := range c {
+						m[k] = x
+					}
+					next = append(next, m)
+				}
+			}
+			combos = next
+		}
+	} else {
+		for i := range widest {
+			m := map[string]string{}
+			for _, n := range order {
+				m[n] = values[n][i%len(values[n])]
+			}
+			combos = append(combos, m)
+		}
+	}
+	out := make([]func(string) string, 0, len(combos))
+	for _, c := range combos {
+		out = append(out, func(n string) string {
+			if v, ok := c[n]; ok {
+				return v
+			}
+			if v, ok := rc.vars[n]; ok {
+				return v
+			}
+			return base(n)
+		})
+	}
+	return out
+}
+
+// rcValues returns the variables text expands ($NAME, ${NAME...}) as rc
+// holds them now (rcValue).
+func (rc *mavenrc) rcValues(text string) map[string]rcValue {
+	out := map[string]rcValue{}
+	for _, m := range shellReadName.FindAllStringSubmatch(text, -1) {
+		n := m[1]
 		v, set := rc.vars[n]
 		out[n] = rcValue{value: v, set: set, doubt: rc.maybe[n] || rc.doubtful(n)}
 	}
@@ -371,10 +450,23 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 		if home := getenv("HOME"); home != "" && file == filepath.Join(home, ".mavenrc") {
 			name = "~/.mavenrc"
 		}
-		readShellRC(&rc, name, string(data), lookup)
-		if rc.ended {
-			// The mvn script ends there: it sources no later file (#188).
-			break
+		if !rc.ended {
+			readShellRC(&rc, name, string(data), lookup)
+			continue
+		}
+		// The mvn script ended before: it sources no later file (#188).
+		// jvmup still masks the values the file gives the launcher
+		// variables, as it did before; masking more does no harm.
+		dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, history: rc.history, functions: maps.Clone(rc.functions)}
+		readShellRC(&dead, name, string(data), lookup)
+		for _, s := range dead.sets {
+			s.unreached = true
+			rc.sets = append(rc.sets, s)
+		}
+		for _, n := range launcherVariables {
+			if v, ok := dead.vars[n]; ok && v != rc.vars[n] {
+				rc.sets = append(rc.sets, rcSet{where: name, text: n + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'", unreached: true})
+			}
 		}
 	}
 	return rc
@@ -549,12 +641,19 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	if rc.functions == nil {
 		rc.functions = map[string]bool{}
 	}
+	if rc.history == nil {
+		rc.history = map[string][]string{}
+	}
 	// The opening words of the blocks still open, and whether each is a
 	// function's body.
 	var blocks []string
 	var bodies []bool
 	inBody := func() bool { return slices.Contains(bodies, true) }
 	stopped, unknown := false, ""
+	// open is set once a line goes on on the next (shellOpenAtEnd): jvmup
+	// then cannot be sure a later exit or exec runs on its own, nor that a
+	// later line that sources a file runs (#188).
+	open := false
 	// The lines that name MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME and are not
 	// read: warned about one by one unless the whole file is unknown.
 	var unread []int
@@ -578,12 +677,22 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		heredocs = shellHeredocs(line)
+		wasOpen := open
+		open = open || shellOpenAtEnd(line)
 		if rc.tool == "" && len(blocks) == 0 && !stopped && len(heredocs) == 0 {
 			if file, display, ok := shellSourced(rc, line, lookup); ok {
 				// . file, which runs the file's lines in this shell: jvmup
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
+				ended := rc.ended
 				if file == "" || readSourced(rc, display, file, lookup) {
+					if wasOpen {
+						// The line may not run, or not on its own: an exit
+						// in the file may not end this one (#188).
+						rc.ended = ended
+						rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
+						rc.any, rc.certain = true, map[string]bool{}
+					}
 					// An exit there ends this file too (#188).
 					stopped = rc.ended
 					continue
@@ -594,15 +703,17 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		// again is whether the line is in a loop or a function body, which
 		// may run after the lines that follow it.
 		again := inLoop(blocks, bodies)
-		before := rc.rcValues(line, false)
+		before := rc.rcValues(line)
 		words := shellCommandWords(line)
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
 			functions[m[1]+m[2]] = true
 		}
+		redirects, command := shellExecKind(line)
 		function := false
 		var doubts []string
 		// anySet is whether the line may set any variable.
 		anySet := false
+	words:
 		for k, w := range words {
 			again = again || inLoop(blocks, bodies)
 			body := inBody()
@@ -635,12 +746,17 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			switch {
 			case w == "\x00":
 				doubts = append(doubts, "an unbalanced quote")
-			case w == "exec" && len(words) == 1 && shellRedirectsOnly(line):
+			case w == "exec" && k == 0 && redirects:
 				// exec with redirections only, or none, changes the shell's
 				// files and goes on (the scripts of 3.9.9 and rc-7 under sh
-				// and dash, after exec 3>/dev/null) (#188).
+				// and dash, after exec 3>/dev/null); the words after it are
+				// its targets (2>&1) (#188).
+				break words
 			case shellStop[w]:
-				if len(blocks) > 0 || len(words) > 1 {
+				// Only a top-level exit, return or exec of a command alone
+				// on a line that no earlier line continues, quotes or
+				// substitutes surely runs (#188).
+				if len(blocks) > 0 || len(words) > 1 || open || w == "exec" && !command {
 					doubts = append(doubts, "a "+w+" that may not run")
 				} else {
 					stopped = true
@@ -689,7 +805,18 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				for _, n := range set {
 					rc.maybe[n] = true
 				}
-				rc.recordSet(rcSet{where: where, text: line, at: rc.rcValues(line, false), again: again}, set, anySet, words)
+				rc.recordSet(rcSet{where: where, text: line, at: rc.rcValues(line), again: again}, set, anySet, words)
+				continue
+			}
+			// After an exit or a return the line does not run: jvmup masks
+			// the values it may give all the same (#188).
+			if a, ok := shellAssignments(line, lookup); ok {
+				for _, v := range a {
+					rc.history[v[0]] = append(rc.history[v[0]], v[1])
+				}
+			}
+			if rcAssigned.MatchString(line) {
+				rc.sets = append(rc.sets, rcSet{where: where, text: line, at: rc.rcValues(line), unreached: true})
 			}
 			continue
 		}
@@ -703,6 +830,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		var fromUnknown []string
 		for _, a := range assigns {
 			rc.vars[a[0]] = a[1]
+			rc.history[a[0]] = append(rc.history[a[0]], a[1])
 			rc.maybe[a[0]] = fromMaybe
 			rc.certain[a[0]] = !fromAny
 			if fromMaybe && slices.Contains(launcherVariables, a[0]) {
@@ -713,7 +841,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			// The line's own assignments are read by what follows them on
 			// it: the values after it, but the launcher variables' before
 			// it, which it extends ("$MAVEN_OPTS ...").
-			at := rc.rcValues(line, false)
+			at := rc.rcValues(line)
 			for _, n := range launcherVariables {
 				if v, ok := before[n]; ok {
 					at[n] = v
@@ -731,36 +859,133 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	}
 }
 
-// shellRedirection is a word of redirections: [n]>, >>, >|, <, <>, >&,
-// <& and the like, with or without its target.
-var shellRedirection = regexp.MustCompile(`^[0-9]*(?:>>|>\||>&|<&|<>|>|<)(.*)$`)
-
-// shellRedirectsOnly reports whether line is exec with nothing but
-// redirections after it (or nothing at all), which does not replace the
-// shell; a # word ends the line.
-func shellRedirectsOnly(line string) bool {
-	fields := strings.Fields(line)
-	if len(fields) == 0 || fields[0] != "exec" {
-		return false
+// shellExecKind tells what the line exec ... does: redirects when only
+// redirections follow exec, or nothing ([n]>file, >>, >|, <, <>, 2>&1,
+// <&-, a target in quotes too), so that the shell goes on; command when a
+// plain word follows (exec java ...), a command that replaces the shell;
+// neither when jvmup cannot tell (a here-document, a separator, a word it
+// cannot read, a command made from an expansion) (#188).
+func shellExecKind(line string) (redirects, command bool) {
+	rest, ok := strings.CutPrefix(line, "exec")
+	if !ok || rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return false, false
 	}
-	for i := 1; i < len(fields); i++ {
-		f := fields[i]
-		if strings.HasPrefix(f, "#") {
-			break
-		}
-		m := shellRedirection.FindStringSubmatch(f)
-		if m == nil {
-			return false
-		}
-		if m[1] == "" {
-			// The target is the next word.
+	target := false
+	for i := 0; ; {
+		for i < len(rest) && (rest[i] == ' ' || rest[i] == '\t') {
 			i++
-			if i >= len(fields) {
-				return false
+		}
+		if i >= len(rest) || rest[i] == '#' && !target {
+			return !target, false
+		}
+		j := i
+		for j < len(rest) && rest[j] >= '0' && rest[j] <= '9' {
+			j++
+		}
+		if !target && j < len(rest) && (rest[j] == '>' || rest[j] == '<') {
+			op := rest[j:]
+			switch {
+			case strings.HasPrefix(op, "<<"):
+				return false, false
+			case strings.HasPrefix(op, ">&"), strings.HasPrefix(op, "<&"), strings.HasPrefix(op, ">>"), strings.HasPrefix(op, ">|"), strings.HasPrefix(op, "<>"):
+				j += 2
+			default:
+				j++
 			}
+			i, target = j, true
+			continue
+		}
+		n, ok := shellWordEnd(rest[i:])
+		if !ok {
+			return false, false
+		}
+		if target {
+			i, target = i+n, false
+			continue
+		}
+		return false, shellPlainCommand.MatchString(rest[i : i+n])
+	}
+}
+
+// shellPlainCommand is a command word that names a command as written.
+var shellPlainCommand = regexp.MustCompile(`^[A-Za-z0-9_./+-]+$`)
+
+// shellWordEnd returns the length of the shell word at the start of s, up
+// to unquoted white space; ok is false at an unbalanced quote or what ends
+// a command or starts a substitution outside quotes (; & | ( ) < > `).
+func shellWordEnd(s string) (int, bool) {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case c == ' ' || c == '\t':
+			return i, true
+		case c == '\\':
+			i++
+		case c == '\'':
+			j := strings.IndexByte(s[i+1:], '\'')
+			if j < 0 {
+				return 0, false
+			}
+			i += j + 1
+		case c == '"':
+			j := i + 1
+			for j < len(s) && s[j] != '"' {
+				if s[j] == '\\' || s[j] == '`' || s[j] == '$' && j+1 < len(s) && s[j+1] == '(' {
+					return 0, false
+				}
+				j++
+			}
+			if j >= len(s) {
+				return 0, false
+			}
+			i = j
+		case strings.IndexByte(";&|()<>`", c) >= 0:
+			return 0, false
 		}
 	}
-	return true
+	return len(s), true
+}
+
+// shellOpenAtEnd reports whether a line of a shell file goes on on the
+// next line: it ends inside quotes, a command substitution or backquotes,
+// after a backslash, or after &&, || or | (#188).
+func shellOpenAtEnd(line string) bool {
+	single, double, back, depth := false, false, false, 0
+	end := len(line)
+scan:
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case single:
+			single = c != '\''
+		case c == '\\':
+			if i+1 == len(line) {
+				return true
+			}
+			i++
+		case double && c == '"':
+			double = false
+		case c == '`':
+			back = !back
+		case c == '$' && i+1 < len(line) && line[i+1] == '(':
+			depth++
+			i++
+		case c == ')' && depth > 0:
+			depth--
+		case double:
+		case c == '\'':
+			single = true
+		case c == '"':
+			double = true
+		case c == '#' && !back && depth == 0 && (i == 0 || line[i-1] == ' ' || line[i-1] == '\t'):
+			end = i
+			break scan
+		}
+	}
+	if single || double || back || depth > 0 {
+		return true
+	}
+	t := strings.TrimRight(line[:end], " \t")
+	return strings.HasSuffix(t, "&&") || strings.HasSuffix(t, "||") || strings.HasSuffix(t, "|")
 }
 
 // heredoc is a here-document a line opens: its delimiter, and whether
@@ -1013,32 +1238,35 @@ func shellExpand(s string, get func(string) string) (string, int, bool) {
 	return get(s[1:n]), n, true
 }
 
-// readBatchRC reads the set commands of a batch rc file into rc: those
-// outside any if, for or parenthesised block, before any goto or exit.
-// Those after setlocal (until endlocal) are read for the file's own
-// expansions only: cmd drops them when the called file ends. A set that is
-// not read and names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning.
-// A line with more than one command (set A=1 & set B=2, endlocal & set
-// "MAVEN_OPTS=%MAVEN_OPTS%") is not read either. The lines it does not
-// read that may set a launcher's variable are kept in rc.sets, with the
-// variables as cmd expands %NAME% there: where the line, or the
-// parenthesised block that holds it, starts (#188). From the batch
-// language's rules; not run on Windows.
+// readBatchRC reads a batch rc file into rc. jvmup reads only the lines it
+// is certain of (#188):
+//
+//   - blank lines, rem, :: and echo off;
+//   - set NAME=value and set "NAME=value" outside any parenthesised block,
+//     whose value expands %NAME% only (no %NAME:~0,4%, %1, !NAME! or ^);
+//   - setlocal and endlocal alone on their line, outside any block: what
+//     set changes in between is used only within the file, as cmd drops it
+//     when the called file ends; nested scopes end one at a time.
+//
+// Any other line (if, for, call, goto, exit, set /p, a line of more than
+// one command, one continued with ^, ...) is one jvmup does not read for
+// certain: what the file sets is then not known (rc.unknown, one warning
+// naming the first such line), any variable may be set from there on
+// (rc.any), and the file gets one entry in rc.sets for every launcher
+// variable, so that each that no later line sets for certain gets the
+// cannot-mask warning; every password-like -D value written in the file is
+// masked (rcBatchDefs). After a line with goto or exit, no later line is
+// read: it may not run, or run after a jump. From the batch language's
+// rules and the text of mvn.cmd; not run on Windows.
 func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	if rc.maybe == nil {
 		rc.maybe, rc.certain = map[string]bool{}, map[string]bool{}
 	}
-	// The scopes setlocal opens, innermost last: endlocal ends the
-	// innermost, and those still open end with the file. saved holds,
-	// for each, which variables were doubtful when it opened: what may
-	// change in it is dropped with it.
-	var locals []map[string]string
-	var saved []*mavenrc
-	restore := func() {
-		last := saved[len(saved)-1]
-		saved = saved[:len(saved)-1]
-		rc.maybe, rc.certain, rc.any = last.maybe, last.certain, last.any
+	if rc.history == nil {
+		rc.history = map[string][]string{}
 	}
+	// The scopes setlocal opens, innermost last.
+	var locals []map[string]string
 	get := func(n string) string {
 		for i := len(locals) - 1; i >= -1; i-- {
 			vars := rc.vars
@@ -1053,252 +1281,156 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 		return lookup(strings.ToUpper(n))
 	}
-	// frozen is rc as cmd expands %NAME% on a line: with the variables of
-	// the setlocal scopes still open.
-	frozen := func() *mavenrc {
-		f := &mavenrc{vars: maps.Clone(rc.vars), maybe: maps.Clone(rc.maybe), certain: maps.Clone(rc.certain), any: rc.any}
-		for _, l := range locals {
-			maps.Copy(f.vars, l)
-		}
-		return f
-	}
-	// blockState is rc where the parenthesised block still open starts.
-	var blockState *mavenrc
 	depth := 0
-	stopped := false
-	// jumped is set after a goto or a call: the lines after a goto or an
-	// exit may run then, at a label.
-	jumped := false
-	// unknown says where the file does what jvmup cannot follow (a call,
-	// a goto, a set in a condition or loop, ...); unread are the lines
-	// warned about one by one when it is known.
-	unknown := ""
-	var unread []int
-	doubt := func(line int, why string) {
-		if unknown == "" {
-			unknown = fmt.Sprintf("%s line %d (%s)", name, line, why)
-		}
-	}
-	defer func() {
-		// cmd ends the scopes still open when the file ends.
-		for len(saved) > 0 {
-			restore()
-		}
-		if unknown != "" {
-			rc.markUnknown(unknown)
-			return
-		}
-		for _, n := range unread {
-			rc.warn(name, n)
-		}
-	}()
+	stopped, continued := false, false
+	// other is the first line jvmup does not read for certain, why says
+	// what it is.
+	other, why := 0, ""
 	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		line := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 		lower := strings.ToLower(line)
-		compound := batchCompound(line)
-		if line == "" || strings.HasPrefix(line, "::") || lower == "rem" || strings.HasPrefix(lower, "rem ") || strings.HasPrefix(lower, "echo ") && !compound {
-			continue
-		}
-		first := strings.ToLower(strings.Fields(line)[0])
-		inBlock := depth > 0 || stopped
-		state := blockState
-		if depth == 0 || state == nil {
-			state = frozen()
-		}
+		// A line that ends with ^ goes on on the next one.
+		after := continued
+		continued = strings.HasSuffix(line, "^") && (len(line)-len(strings.TrimRight(line, "^")))%2 == 1
+		inBlock := depth > 0
 		depth = max(depth+batchParens(line), 0)
-		blockState = nil
-		if depth > 0 {
-			blockState = state
-		}
-		// runs is whether the line may run: not after a goto or an exit
-		// that no jump leads past.
-		runs := !stopped || jumped
-		calls := batchCall.MatchString(line)
-		jumped = jumped || calls || strings.HasPrefix(first, "goto")
-		where := fmt.Sprintf("%s line %d", name, i+1)
-		switch {
-		case first == "setlocal" || strings.HasPrefix(first, "setlocal"):
-			if !inBlock {
-				locals = append(locals, map[string]string{})
-				saved = append(saved, &mavenrc{maybe: maps.Clone(rc.maybe), certain: maps.Clone(rc.certain), any: rc.any})
-			}
-			if !compound {
-				continue
-			}
-		case first == "endlocal":
-			if !inBlock && len(locals) > 0 {
-				locals = locals[:len(locals)-1]
-				restore()
-			}
-			if !compound {
-				continue
-			}
-		}
-		block := inBlock
-		switch {
-		case first == "goto" || first == "exit" || strings.HasPrefix(first, "goto:") || first == "if" || first == "for" || strings.HasPrefix(line, "("):
-			if !stopped {
-				switch {
-				case first == "goto" || strings.HasPrefix(first, "goto:"):
-					doubt(i+1, "goto")
-				case first == "exit" && block:
-					doubt(i+1, "an exit that may not run")
-				case first != "exit" && strings.Contains(lower, "set "):
-					doubt(i+1, "a set in a condition or loop")
-				}
-			}
-			stopped = stopped || first == "goto" || first == "exit" || strings.HasPrefix(first, "goto:")
-			block = true
-		case !stopped && (first == "call" || block && strings.Contains(lower, "set ")):
-			doubt(i+1, first)
-		case !stopped && compound && (calls || strings.Contains(lower, "set ")):
-			doubt(i+1, "a line of more than one command")
-		}
-		rest, ok := cutFold(line, "set ")
-		if !block && !stopped && ok && strings.HasPrefix(strings.TrimSpace(rest), "/") {
-			doubt(i+1, "set "+strings.Fields(strings.TrimSpace(rest))[0])
-		}
-		if !ok || block || compound || strings.HasPrefix(strings.TrimSpace(rest), "/") {
-			if rc.mentions(strings.ToUpper(line)) {
-				unread = append(unread, i+1)
-			}
-			if runs {
-				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), again: stopped, batch: true}, calls, len(locals) > 0)
-			}
+		if !after && !inBlock && (line == "" || strings.HasPrefix(line, "::") || lower == "rem" || strings.HasPrefix(lower, "rem ") || lower == "echo off") {
 			continue
 		}
-		rest = strings.TrimSpace(rest)
-		if strings.HasPrefix(rest, `"`) {
-			end := strings.LastIndexByte(rest, '"')
-			if end <= 0 {
-				rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false, len(locals) > 0)
-				continue
-			}
-			rest = rest[1:end]
-		}
-		k, v, found := strings.Cut(rest, "=")
-		if !found || k == "" || strings.ContainsAny(k, " %") {
-			rc.recordBatchSet(rcSet{where: where, text: line, at: state.rcValues(line, true), batch: true}, false, len(locals) > 0)
+		if !after && !inBlock && !stopped && !continued && depth == 0 && readBatchLine(rc, &locals, line, get) {
 			continue
 		}
-		k = strings.ToUpper(k)
-		vars := rc.vars
-		if len(locals) > 0 {
-			vars = locals[len(locals)-1]
+		if why == "" {
+			other, why = i+1, batchWhy(line, after, inBlock, stopped)
 		}
-		vars[k] = batchExpand(v, get)
-		// A value made from a variable jvmup may not know is not known
-		// either (#188).
-		at := state.rcValues(v, true)
-		fromMaybe, fromAny := false, false
-		for n, a := range at {
-			fromMaybe = fromMaybe || rc.maybe[n]
-			fromAny = fromAny || a.doubt
-		}
-		if len(locals) > 0 {
-			// The scope ends with the file: what the variable held before
-			// it may be doubtful still.
-			rc.maybe[k] = rc.maybe[k] || fromMaybe
-			continue
-		}
-		rc.maybe[k], rc.certain[k] = fromMaybe, !fromAny
-		if fromMaybe && slices.Contains(launcherVariables, k) {
-			rc.sets = append(rc.sets, rcSet{where: where, text: line, why: rcFromUnknown, names: []string{k}, at: at, batch: true})
-		}
-	}
-}
-
-// batchCall finds a call command on a batch line.
-var batchCall = regexp.MustCompile(`(?i)(?:^|[\s&|(@])call(?:\s|:|$)`)
-
-// batchSetName finds the variables the set commands of a batch line name:
-// set NAME=, set "NAME=, set /p NAME=; set /a gives batchArithName.
-var batchSetName = regexp.MustCompile(`(?i)(?:^|[\s&|(@])set\s+(?:/p\s*)?"?([^=\s"&|<>()]+)=`)
-
-// batchArith finds the arithmetic of set /a on a batch line, up to the end
-// of its command.
-var batchArith = regexp.MustCompile(`(?i)(?:^|[\s&|(@])set\s+/a\s*([^&|]*)`)
-
-// batchArithName finds the variables an expression of set /a assigns.
-var batchArithName = regexp.MustCompile(`([A-Za-z_][A-Za-z0-9_.]*)\s*(?:[-+*/%&|^]|<<|>>)?=`)
-
-// batchReadName finds the variables a batch line expands: %NAME% (also
-// %NAME:~0,4% and the like) and !NAME!, which delayed expansion reads.
-var batchReadName = regexp.MustCompile(`%([A-Za-z_][^%\s:=]*)(?::[^%]*)?%|!([A-Za-z_][^!\s:=]*)(?::[^!]*)?!`)
-
-// batchMaybeSet returns the variables a batch line may set, upper-cased:
-// it names more than the line sets, never fewer.
-func batchMaybeSet(line string) []string {
-	var out []string
-	for _, m := range batchSetName.FindAllStringSubmatch(line, -1) {
-		if !strings.HasPrefix(m[1], "/") {
-			out = append(out, strings.ToUpper(m[1]))
-		}
-	}
-	for _, m := range batchArith.FindAllStringSubmatch(line, -1) {
-		for _, a := range batchArithName.FindAllStringSubmatch(m[1], -1) {
-			out = append(out, strings.ToUpper(a[1]))
-		}
-	}
-	return out
-}
-
-// recordBatchSet records the batch line s, which jvmup does not read: the
-// variables it may set are doubtful, and when one is a launcher's variable
-// (every one after a call, which may set any) it is kept in rc.sets. local
-// is set inside setlocal, whose changes cmd drops when the file ends: they
-// never reach Maven.
-func (rc *mavenrc) recordBatchSet(s rcSet, calls, local bool) {
-	set := batchMaybeSet(s.text)
-	for _, n := range set {
-		rc.maybe[n] = true
-	}
-	if calls {
+		batchHistory(rc, line, get)
 		rc.any, rc.certain = true, map[string]bool{}
+		stopped = stopped || batchJump.MatchString(line)
 	}
-	if local {
+	if why == "" {
 		return
 	}
-	var names []string
-	for _, n := range launcherVariables {
-		if calls || slices.Contains(set, n) {
-			names = append(names, n)
-		}
+	rc.markUnknown(fmt.Sprintf("%s line %d (%s)", name, other, why))
+	if rc.tool == "" {
+		rc.sets = append(rc.sets, rcSet{where: fmt.Sprintf("%s line %d", name, other), text: text, why: why, names: slices.Clone(launcherVariables), batch: true})
 	}
-	if len(names) == 0 {
-		return
-	}
-	lower := strings.ToLower(s.text)
-	s.why = "a line jvmup does not read"
-	switch {
-	case calls:
-		s.why = "call"
-	case strings.Contains(lower, "set /p"):
-		s.why = "set /p"
-	case strings.Contains(lower, "set /a"):
-		s.why = "set /a"
-	case strings.Contains(lower, "for /f"):
-		s.why = "for /f"
-	}
-	s.names = names
-	rc.sets = append(rc.sets, s)
 }
 
-// batchCompound reports whether a batch line holds more than one command:
-// an &, && , | or || outside double quotes and not escaped with ^.
-func batchCompound(line string) bool {
-	quoted := false
-	for i := 0; i < len(line); i++ {
-		switch c := line[i]; {
-		case c == '"':
-			quoted = !quoted
-		case c == '^' && !quoted:
-			i++
-		case (c == '&' || c == '|') && !quoted:
-			return true
+// batchAnySet finds a set command anywhere on a batch line: its quote and
+// name.
+var batchAnySet = regexp.MustCompile(`(?i)(?:^|[\s&|(@])set\s+("?)([A-Za-z_][A-Za-z0-9_.-]*)=`)
+
+// batchHistory adds to rc.history the values a line jvmup does not read for
+// certain may give variables with set: the rest of the line, or up to the
+// last double quote, and up to what ends a command, each with %NAME% as
+// get expands it. They are used only to expand a password-like -D option
+// written in the file, which jvmup masks with each value (#188).
+func batchHistory(rc *mavenrc, line string, get func(string) string) {
+	for _, m := range batchAnySet.FindAllStringSubmatchIndex(line, -1) {
+		k, rest := strings.ToUpper(line[m[4]:m[5]]), line[m[1]:]
+		if m[3] > m[2] {
+			if end := strings.LastIndexByte(rest, '"'); end >= 0 {
+				rest = rest[:end]
+			}
+		}
+		values := []string{rest}
+		if end := strings.IndexAny(rest, "&|)"); end >= 0 {
+			values = append(values, strings.TrimRight(rest[:end], " \t"))
+		}
+		for _, v := range values {
+			rc.history[k] = append(rc.history[k], batchExpand(v, get), strings.ReplaceAll(v, "^", ""))
 		}
 	}
-	return false
+}
+
+// batchSetLine is a set command jvmup reads: set NAME=value or set
+// "NAME=value"; the quote, the name and the rest.
+var batchSetLine = regexp.MustCompile(`(?i)^set\s+("?)([A-Za-z_][A-Za-z0-9_.-]*)=(.*)$`)
+
+// batchPlainName is a variable name %NAME% may expand.
+var batchPlainName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
+// batchJump finds a goto or an exit on a batch line.
+var batchJump = regexp.MustCompile(`(?i)(?:^|[\s&|(@])(?:goto|exit)(?:\s|:|$)`)
+
+// readBatchLine reads line, a line outside any block, into rc when jvmup
+// is certain of it (readBatchRC): a plain set, setlocal or endlocal; false
+// for any other line.
+func readBatchLine(rc *mavenrc, locals *[]map[string]string, line string, get func(string) string) bool {
+	switch strings.ToLower(line) {
+	case "setlocal":
+		*locals = append(*locals, map[string]string{})
+		return true
+	case "endlocal":
+		if len(*locals) > 0 {
+			*locals = (*locals)[:len(*locals)-1]
+		}
+		return true
+	}
+	m := batchSetLine.FindStringSubmatch(line)
+	if m == nil {
+		return false
+	}
+	v := m[3]
+	if m[1] == `"` {
+		if !strings.HasSuffix(v, `"`) {
+			return false
+		}
+		v = v[:len(v)-1]
+		if strings.ContainsAny(v, "\"^!") {
+			return false
+		}
+	} else if strings.ContainsAny(v, "\"^!&|<>()") {
+		return false
+	}
+	// Only %NAME%.
+	var reads []string
+	for rest := v; ; {
+		start := strings.IndexByte(rest, '%')
+		if start < 0 {
+			break
+		}
+		end := strings.IndexByte(rest[start+1:], '%')
+		if end < 0 || !batchPlainName.MatchString(rest[start+1:start+1+end]) {
+			return false
+		}
+		reads = append(reads, strings.ToUpper(rest[start+1:start+1+end]))
+		rest = rest[start+2+end:]
+	}
+	k := strings.ToUpper(m[2])
+	value := batchExpand(v, get)
+	rc.history[k] = append(rc.history[k], value)
+	if len(*locals) > 0 {
+		(*locals)[len(*locals)-1][k] = value
+		return true
+	}
+	rc.vars[k] = value
+	rc.certain[k] = !slices.ContainsFunc(reads, rc.doubtful)
+	return true
+}
+
+// batchWhy says what a batch line jvmup does not read for certain is, for
+// warnings: after says it continues the line before it (^), inBlock that
+// it is in a parenthesised block, stopped that it follows a goto or exit.
+func batchWhy(line string, after, inBlock, stopped bool) string {
+	lower := strings.ToLower(line)
+	first, _, _ := strings.Cut(strings.TrimLeft(lower, "("), " ")
+	switch {
+	case after:
+		return "a line continued with ^"
+	case stopped:
+		return "a line after goto or exit"
+	case inBlock:
+		return "a line in a parenthesised block"
+	case strings.HasPrefix(lower, "set") && len(lower) > 3 && strings.TrimLeft(lower[3:], " \t") != "" && strings.TrimLeft(lower[3:], " \t")[0] == '/':
+		opt := strings.Fields(strings.TrimLeft(lower[3:], " \t"))[0]
+		return "set " + opt[:min(len(opt), 2)]
+	case first == "goto" || strings.HasPrefix(first, "goto:"):
+		return "goto"
+	case slices.Contains([]string{"call", "exit", "if", "for", "setlocal", "endlocal", "set"}, first):
+		return first
+	}
+	return "a line jvmup does not read for certain"
 }
 
 // batchParens is the change in parenthesis depth a batch line makes: (
