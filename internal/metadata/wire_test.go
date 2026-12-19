@@ -1122,3 +1122,32 @@ func TestBazelResolverWire(t *testing.T) {
 		})
 	}
 }
+
+// The JDK counts the 401 that asks again for UTF-8 against its redirect
+// limit too: with http.maxRedirects=1 sbt's Ivy does not send the UTF-8
+// answer (#97).
+func TestChallengeCharsetRedirectBudget(t *testing.T) {
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JAVA_TOOL_OPTIONS"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	cred := model.Credential{RepositoryID: "corp", Username: wireUser, Password: wirePass, Source: "src"}
+	for _, tc := range []struct {
+		max  string
+		want [][]string
+	}{
+		{"1", [][]string{{latin1}}},
+		{"2", [][]string{{latin1}, {utf8}}},
+	} {
+		t.Run(tc.max, func(t *testing.T) {
+			srv, seen := wireRepo(t, `Basic realm="r", charset="UTF-8"`, utf8)
+			build := &model.BuildConfig{Credentials: []model.Credential{cred}, ProxyProperties: map[string]string{"http.maxRedirects": tc.max}}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: build})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a")
+			if got := seen(); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

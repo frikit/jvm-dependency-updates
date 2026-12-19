@@ -8,6 +8,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -76,14 +77,15 @@ func (b *build) ivyClient() string {
 		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
 	}
 	var task []string
-	if ivy, ok := b.ivyDefinition(); ok {
+	if pl, ok := b.plan(); ok {
+		ivy := pl.steps[pl.ivy]
 		maker := ivy
-		key := b.loaderKey(ivy.n)
+		key := b.loaderKeyAt(ivy)
 		if key != "" {
-			maker = b.loaderMaker(key, ivy)
+			maker = pl.steps[pl.maker(b, key)]
 		}
 		b.gaps = 0
-		task = b.definitionClasspath(maker.n)
+		task = b.classpathAt(maker)
 		// A shared loader made without Ivy, when Ant's own class path has
 		// none either, leaves Ant unable to define the Ivy tasks: "failed to
 		// create task or type antlib:org.apache.ivy.ant:settings" (observed
@@ -92,11 +94,20 @@ func (b *build) ivyClient() string {
 		// Class-Path (which Ant's loader follows), and Ivy's own definition
 		// names Ivy.
 		if maker.n != ivy.n && b.gaps == 0 && !hasClass(core, ivyClass) && !hasClass(task, ivyClass) &&
-			!manifestClassPath(task) && hasClass(b.definitionClasspath(ivy.n), ivyClass) {
+			!manifestClassPath(task) && hasClass(b.classpathAt(ivy), ivyClass) {
 			b.warn(ivy.file, ivy.n.line, "Ivy's <%s> shares the class loader %q, which the <%s> at %s:%d makes first without Ivy on its class path: Ant cannot define the Ivy tasks and the build fails",
 				ivy.n.name, key, maker.n.name, maker.file, maker.n.line)
 		}
+		if key != "" {
+			b.warnByName(pl, key, core, task)
+		}
 	}
+	return clientOf(core, task)
+}
+
+// clientOf is the client of the Ivy that Ant's own class path core, else
+// the class path task of Ivy's definition, holds.
+func clientOf(core, task []string) string {
 	loader := core
 	if !hasClass(core, ivyClass) {
 		loader = append(append([]string(nil), core...), task...)
@@ -108,6 +119,35 @@ func (b *build) ivyClient() string {
 		return model.ClientIvyHTTPClient
 	}
 	return model.ClientIvy
+}
+
+// warnByName says when a target that Ant does not run by default holds a
+// definition that makes the class loader key, which Ivy's definition
+// shares, with a class path that gives Ivy another client than the one
+// task gives it: running that target by name before Ivy's makes the loader
+// (observed with Ant 1.10.15 and Ivy 2.5.3) (#97).
+func (b *build) warnByName(pl plan, key string, core, task []string) {
+	want := clientOf(core, task)
+	ivy := pl.steps[pl.ivy]
+	for _, d := range b.taskdefs {
+		t := b.enclosingTarget(d.n)
+		if t == nil || slices.Contains(pl.order, t) || b.loaderKey(d.n) != key {
+			continue
+		}
+		other := clientOf(core, b.definitionClasspath(d.n))
+		if other == want {
+			continue
+		}
+		b.warn(d.file, d.n.line, "the <%s> in target %q makes the class loader %q, which Ivy's <%s> at %s:%d shares; Ant does not run that target by default, but when it runs first (ant %s ...), Ivy reads the repositories with %s rather than %s",
+			d.n.name, t.name, key, ivy.n.name, ivy.file, ivy.n.line, t.name, clientName(other), clientName(want))
+	}
+}
+
+func clientName(client string) string {
+	if client == model.ClientIvyHTTPClient {
+		return "Apache HttpClient"
+	}
+	return "the JDK's HTTP client"
 }
 
 func env(name string) string {
@@ -263,32 +303,28 @@ func firstWith(entries []string, class string) string {
 	return ""
 }
 
-// ivyDefinition is the <taskdef> or <typedef> that defines Ivy's resolve
-// task: Ant gives each definition a class loader of its own, and shares one
-// only through loaderref, where the first definition's class path makes the
-// loader (ClasspathUtils.Delegate.getClassLoader in Ant 1.10; loaderMaker).
-// Without one that defines resolve, the first that defines an Ivy task
-// counts. ok is false when the build defines no Ivy task.
-func (b *build) ivyDefinition() (ivy located, ok bool) {
-	for _, t := range b.taskdefs {
-		n := t.n
-		if !strings.Contains(n.attr("resource"), "org/apache/ivy") && !strings.Contains(n.attr("uri"), "org.apache.ivy") &&
-			!strings.HasPrefix(n.attr("classname"), "org.apache.ivy") {
-			continue
-		}
-		if n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve" {
-			return t, true
-		}
-		if !ok {
-			ivy, ok = t, true
-		}
+// ivyDefinition reports whether n is a <taskdef> or <typedef> that defines
+// an Ivy task, and whether it defines Ivy's resolve task (an antlib, or
+// IvyResolve).
+func ivyDefinition(n *node) (ivy, resolve bool) {
+	if !strings.Contains(n.attr("resource"), "org/apache/ivy") && !strings.Contains(n.attr("uri"), "org.apache.ivy") &&
+		!strings.HasPrefix(n.attr("classname"), "org.apache.ivy") {
+		return false, false
 	}
-	return ivy, ok
+	return true, n.attr("classname") == "" || n.attr("classname") == "org.apache.ivy.ant.IvyResolve"
 }
 
 // definitionClasspath returns the jars and folders of the class path of
 // the definition n: its classpath, classpathref and nested <classpath>.
 func (b *build) definitionClasspath(n *node) []string {
+	if ref := n.attr("classloaderforpath"); ref != "" {
+		// XSLT's factory attribute: the loader of that path alone.
+		ref, unresolved := b.props.expand(ref)
+		if unresolved != "" {
+			b.gaps++
+		}
+		return b.pathRef(ref, map[string]bool{})
+	}
 	out := b.pathAttr(n.attr("classpath"))
 	if ref := n.attr("classpathref"); ref != "" {
 		// Ant expands properties in a reference, as loaderKey does.
@@ -310,12 +346,23 @@ func (b *build) definitionClasspath(n *node) []string {
 // definition for others to share (ClasspathUtils.Delegate in Ant 1.10.15):
 // its loaderref; without one, when the property ant.reuse.loader is set,
 // "ant.loader." and its classpathref. "" when the loader is its own.
+//
+// The script components (<script>, <scriptcondition>, <scriptselector>,
+// <scriptmapper>, <scriptfilter>) take only a classpathref, and XSLT's
+// <factory><attribute classloaderforpath="id"> the path id: both keep the
+// loader under "ant.loader." and that id when ant.reuse.loader is set
+// (ScriptRunnerHelper and XSLTProcess in Ant 1.10.15; observed with Ant
+// 1.10.15, Groovy's script engine and Ivy 2.5.3) (#97).
 func (b *build) loaderKey(n *node) string {
 	if ref := n.attr("loaderref"); ref != "" {
 		v, _ := b.props.expand(ref)
 		return v
 	}
-	if ref := n.attr("classpathref"); ref != "" {
+	ref := n.attr("classpathref")
+	if n.name == "attribute" {
+		ref = n.attr("classloaderforpath")
+	}
+	if ref != "" {
 		if _, set := b.props.lookup("ant.reuse.loader", true); set {
 			v, _ := b.props.expand(ref)
 			return "ant.loader." + v
@@ -404,16 +451,19 @@ func (b *build) pathElement(n *node, seen map[string]bool) []string {
 // count (PatternSet.NameEntry.valid, PropertyHelper.testIfCondition in Ant
 // 1.10): a value of true, on or yes holds, false, off or no does not, and
 // any other value names a property that must be set.
-func (b *build) holds(n *node) bool {
+func (b *build) holds(n *node) bool { return holds(n, b.props) }
+
+// holds is build.holds with the properties p.
+func holds(n *node, p *props) bool {
 	test := func(attr string) bool {
-		v, _ := b.props.expand(n.attr(attr))
+		v, _ := p.expand(n.attr(attr))
 		switch strings.ToLower(v) {
 		case "true", "on", "yes":
 			return true
 		case "false", "off", "no":
 			return false
 		}
-		_, set := b.props.lookup(v, true)
+		_, set := p.lookup(v, true)
 		return set
 	}
 	if v := n.attr("if"); v != "" && !test("if") {

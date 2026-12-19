@@ -1,0 +1,209 @@
+package metadata
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// Maven 3.9.2 and later expand ${...} in -s and -gs with the session's
+// folders, the -D options of .mvn/maven.config and the command line (the
+// command line winning), the JVM's system properties and env.*; .mvn
+// comes from the nearest folder at or above the build that has one
+// (observed with Maven 3.9.9, run in the build and in a module below it)
+// (#97).
+func TestMavenSettingsInterpolation(t *testing.T) {
+	noMvn := func(string) (string, error) { return "", errors.New("not found") }
+	for _, tc := range []struct {
+		name    string
+		version string
+		goos    string
+		module  bool // run in mod/, below the folder with the files
+		files   map[string]string
+		env     map[string]string
+		want    string // the user settings, below the root or absolute
+	}{
+		{name: "env", env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-s ${env.SDIR}/s.xml"}, want: "s/s.xml"},
+		{name: "env on Windows is upper-case", goos: "windows",
+			env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-s ${env.SDIR}/s.xml --global-settings=${env.Sdir}/g.xml"}, want: "s/s.xml"},
+		{name: "-D in MAVEN_ARGS", env: map[string]string{"MAVEN_ARGS": "-Dsd=@s -s ${sd}/s.xml"}, want: "s/s.xml"},
+		{name: "-D in maven.config", files: map[string]string{".mvn/maven.config": "-Dsd=@c\n"},
+			env: map[string]string{"MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "c/s.xml"},
+		{name: "MAVEN_ARGS wins over maven.config", files: map[string]string{".mvn/maven.config": "-Dsd=@c\n"},
+			env: map[string]string{"MAVEN_ARGS": "-Dsd=@a -s ${sd}/s.xml"}, want: "a/s.xml"},
+		{name: "-D over MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dsd=@o", "MAVEN_ARGS": "-Dsd=@a -s ${sd}/s.xml"}, want: "a/s.xml"},
+		{name: "MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Dsd=@o", "MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "o/s.xml"},
+		{name: "-D expanded", env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-Dsd=${env.SDIR}/x -s ${sd}/s.xml"}, want: "s/x/s.xml"},
+		{name: "unknown stays", env: map[string]string{"MAVEN_ARGS": "-s ${nope}/s.xml"}, want: "${nope}/s.xml"},
+		{name: "jvm.config of the parent", module: true, files: map[string]string{".mvn/jvm.config": "-Dsd=@j\n"},
+			env: map[string]string{"MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "j/s.xml"},
+		{name: "maven.config of the parent", module: true, files: map[string]string{".mvn/maven.config": "-s\n${maven.multiModuleProjectDirectory}/p.xml\n"},
+			want: "p.xml"},
+		{name: "topDirectory is the module", module: true, files: map[string]string{".mvn/x": ""},
+			env: map[string]string{"MAVEN_ARGS": "-s ${session.topDirectory}/t.xml"}, want: "mod/t.xml"},
+		{name: "rootDirectory is the parent", module: true, files: map[string]string{".mvn/x": ""},
+			env: map[string]string{"MAVEN_ARGS": "-s ${session.rootDirectory}/r.xml"}, want: "r.xml"},
+		{name: "no rootDirectory without .mvn", module: true,
+			env: map[string]string{"MAVEN_ARGS": "-s ${session.rootDirectory}/r.xml"}, want: "mod/${session.rootDirectory}/r.xml"},
+		{name: "MAVEN_BASEDIR", module: true, files: map[string]string{"b/.mvn/jvm.config": "-Dsd=@b\n", ".mvn/jvm.config": "-Dsd=@p\n"},
+			env: map[string]string{"MAVEN_BASEDIR": "@b", "MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "b/s.xml"},
+		{name: "user.home from MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Duser.home=@h", "MAVEN_ARGS": "-s ${user.home}/s.xml"}, want: "h/s.xml"},
+		{name: "a cycle stays", env: map[string]string{"MAVEN_ARGS": "-Da=x${b} -Db=${a} -s ${a}/s.xml"}, want: "x${a}/s.xml"},
+		// Ten names, each named ten times by the one before: expanded once
+		// each, and cut at 64 KiB.
+		{name: "many references", env: map[string]string{"MAVEN_ARGS": "-Dp0=${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1} -Dp1=${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2} -Dp2=${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3} -Dp3=${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4} -Dp4=${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5} -Dp5=${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6} -Dp6=${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7} -Dp7=${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8} -Dp8=${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9} -Dp9=${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10} -Dp10=${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11} -Dp11=${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12} -Dp12=y -s ${p0}/s.xml"}, want: "*"},
+		{name: "3.9.1 expands nothing", version: "3.9.1", env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-s ${env.SDIR}/s.xml"}, want: "${env.SDIR}/s.xml"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, home := t.TempDir(), t.TempDir()
+			at := func(v string) string { return strings.ReplaceAll(v, "@", root+string(filepath.Separator)) }
+			files := map[string]string{}
+			for name, content := range tc.files {
+				files[name] = at(content)
+			}
+			writeFiles(t, root, files)
+			dir := root
+			if tc.module {
+				dir = filepath.Join(root, "mod")
+				if err := os.Mkdir(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			version := tc.version
+			if version == "" {
+				version = "3.9.9"
+			}
+			env := mavenEnv{getenv: func(k string) string { return at(tc.env[k]) }, lookPath: noMvn, version: version, goos: tc.goos}
+			if tc.want == "*" {
+				if got := mavenSettingsFiles(true, dir, home, env).user; len(got) > 70<<10 || !strings.Contains(got, "yyyyyyyyyy") {
+					t.Errorf("user settings of %d bytes: %.80q", len(got), got)
+				}
+				return
+			}
+			want := filepath.Join(root, filepath.FromSlash(tc.want))
+			if got := mavenSettingsFiles(true, dir, home, env); got.user != want {
+				t.Errorf("user settings %q, want %q", got.user, want)
+			}
+		})
+	}
+}
+
+// A JAR-based wrapper's Unix mvnw finds the base folder from its own
+// folder: run from a module, the wrapper's .mvn/jvm.config counts, not the
+// module's (maven-wrapper 3.3.2; observed with Maven 3.9.9 under it) (#97).
+func TestJARWrapperBaseDir(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"mvnw":             "#!/bin/sh\nexec java " + wrapperMainClass + " \"$@\"\n",
+		".mvn/jvm.config":  "-Dsd=" + filepath.Join(root, "w") + "\n",
+		"mod/.mvn/x":       "",
+		"mod/sub/pom.xml":  "<project/>",
+		"other/.mvn/x.txt": "",
+	})
+	dir := filepath.Join(root, "mod", "sub")
+	base := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_CONFIG": "-s ${sd}/s.xml"}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("none") }, goos: "linux", version: "3.9.9"}
+	env := base.forBuild(dir, MavenLauncher{Command: "../../mvnw"})
+	if !env.config || env.script != filepath.Join(root, "mvnw") {
+		t.Fatalf("config %v, script %q", env.config, env.script)
+	}
+	if got := env.baseDir(dir); got != root {
+		t.Errorf("base %q, want %q", got, root)
+	}
+	if got := mavenSettingsFiles(true, dir, home, env); got.user != filepath.Join(root, "w", "s.xml") {
+		t.Errorf("user settings %q", got.user)
+	}
+	// mvnw.cmd and Maven's own mvn search from the folder Maven runs in.
+	env.goos = "windows"
+	if got := env.baseDir(dir); got != filepath.Join(root, "mod") {
+		t.Errorf("Windows base %q", got)
+	}
+	plain := base
+	if got := plain.baseDir(dir); got != filepath.Join(root, "mod") {
+		t.Errorf("mvn base %q", got)
+	}
+	if got := plain.baseDir(filepath.Join(root, "none")); got != root {
+		t.Errorf("base without .mvn below %q", got)
+	}
+}
+
+// The Unix mvn script of Maven 3.9.x and 3.10.0 and the wrapper's mvnw
+// leave the variable unquoted, so the shell expands file name patterns in
+// it; 3.10.1's own parser does not (observed with Maven 3.9.9 and 3.10.3,
+// and under maven-wrapper 3.3.2) (#97).
+func TestMavenArgsGlob(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		env     mavenEnv
+		value   string
+		want    string
+		rest    string
+		matches []string
+	}{
+		{name: "3.9.9", env: mavenEnv{version: "3.9.9"}, value: "-s s*.xml -B", want: "s.xml", rest: "-B"},
+		{name: "absolute", env: mavenEnv{version: "3.9.9"}, value: "-s @/s.x?l", want: "s.xml"},
+		{name: "no match stays", env: mavenEnv{version: "3.9.9"}, value: "-s n*.xml", want: "n*.xml"},
+		{name: "3.10.3 does not", env: mavenEnv{version: "3.10.3"}, value: "-s s*.xml", want: "s*.xml"},
+		{name: "the wrapper does", env: mavenEnv{version: "3.10.3", config: true}, value: "-s s*.xml", want: "s.xml"},
+		{name: "not on Windows", env: mavenEnv{version: "3.9.9", goos: "windows"}, value: "-s s*.xml", want: "s*.xml"},
+		// sh leaves out names that start with a dot.
+		{name: "hidden", env: mavenEnv{version: "3.9.9"}, value: "-s *.xml", want: "s.xml", matches: []string{".a.xml", "s.xml"}},
+		// The second name is an argument of its own for Maven.
+		{name: "two names", env: mavenEnv{version: "3.9.9"}, value: "-s *.xml -B", want: "s.xml", rest: "t.xml -B", matches: []string{"s.xml", "t.xml"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := t.TempDir(), t.TempDir()
+			files := map[string]string{"s.xml": "<settings/>"}
+			for _, m := range tc.matches {
+				files[m] = "<settings/>"
+			}
+			writeFiles(t, dir, files)
+			name := "MAVEN_ARGS"
+			if tc.env.config {
+				name = "MAVEN_CONFIG"
+			}
+			env := tc.env
+			env.lookPath = func(string) (string, error) { return "", errors.New("none") }
+			env.getenv = func(k string) string {
+				if k == name {
+					return strings.ReplaceAll(tc.value, "@", dir)
+				}
+				return ""
+			}
+			got := mavenSettingsFiles(true, dir, home, env)
+			if got.user != filepath.Join(dir, tc.want) || got.rest != tc.rest {
+				t.Errorf("user %q rest %q, want %q %q", got.user, got.rest, filepath.Join(dir, tc.want), tc.rest)
+			}
+		})
+	}
+}
+
+// CleanArgument (Maven 3.9.9) joins a word that starts with a double quote
+// and the words after it, up to one that starts with a double quote; the
+// joined argument keeps what each word was as written.
+func TestCleanTokens(t *testing.T) {
+	in := []argToken{{"-s", "-s"}, {`"a`, `"a`}, {`b"`, `b"`}, {"-B", "-B"}, {`"c"`, `"c"`}, {`"d`, `'"d'`}}
+	got := cleanTokens(in)
+	var values, raws []string
+	for _, a := range got {
+		values, raws = append(values, a.value), append(raws, a.raw)
+	}
+	if want := []string{"-s", `a b" -B`, "c", "d"}; !slices.Equal(values, want) {
+		t.Errorf("values %q, want %q", values, want)
+	}
+	if want := []string{"-s", `"a b" -B`, `"c"`, `'"d'`}; !slices.Equal(raws, want) {
+		t.Errorf("raws %q, want %q", raws, want)
+	}
+	// Each value is what cleanArgs gives.
+	var plain []string
+	for _, a := range in {
+		plain = append(plain, a.value)
+	}
+	if want := cleanArgs(plain); !slices.Equal(values, want) {
+		t.Errorf("values %q, cleanArgs %q", values, want)
+	}
+}

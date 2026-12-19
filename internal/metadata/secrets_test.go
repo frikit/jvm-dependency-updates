@@ -159,3 +159,20 @@ func TestRegisterMavenrcSecrets(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Run in a module, Maven reads the parent's .mvn (the base folder), so the
+// password-like -D options there are masked too (#97).
+func TestRegisterSecretsOfBaseFolder(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	home, root := t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".mvn/maven.config": "-Drepo.password=ParentPw1\n",
+		".mvn/jvm.config":   "-Dproxy.password=ParentPw2\n",
+		"mod/pom.xml":       "<project/>",
+	})
+	RegisterSecrets(Options{Tool: "maven", ToolVersion: "3.9.9", HomeDir: home, ProjectDir: filepath.Join(root, "mod")})
+	if got := redact.Text("ParentPw1 ParentPw2"); got != "*** ***" {
+		t.Errorf("got %q", got)
+	}
+}

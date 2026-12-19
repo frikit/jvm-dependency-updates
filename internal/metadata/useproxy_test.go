@@ -41,6 +41,9 @@ func TestIvyJDKRedirectLimit(t *testing.T) {
 	} {
 		t.Run(fmt.Sprintf("%s %s %d", tc.client, tc.toolOptions, tc.redirects), func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.toolOptions)
+			// Ant's own, read after it.
+			t.Setenv("JDK_JAVA_OPTIONS", "")
+			t.Setenv("ANT_OPTS", "")
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				n, _ := strconv.Atoi(r.URL.Query().Get("n"))
 				if n < tc.redirects {
@@ -57,6 +60,100 @@ func TestIvyJDKRedirectLimit(t *testing.T) {
 			}
 			if err != nil && !strings.Contains(err.Error(), "too many redirects") {
 				t.Errorf("error %v", err)
+			}
+		})
+	}
+}
+
+// sbt's exporter reports the http.maxRedirects of sbt's JVM with its proxy
+// properties; Ivy's requests (useCoursier := false) follow it (#97).
+func TestIvyJDKRedirectLimitFromSbt(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	for _, tc := range []struct {
+		props     model.JVMProperties
+		redirects int
+		ok        bool
+	}{
+		{model.JVMProperties{"http.maxRedirects": "3"}, 2, true},
+		{model.JVMProperties{"http.maxRedirects": "3"}, 3, false},
+		{model.JVMProperties{}, 19, true},
+	} {
+		t.Run(fmt.Sprintf("%v %d", tc.props, tc.redirects), func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+				if n < tc.redirects {
+					http.Redirect(w, r, r.URL.Path+"?n="+strconv.Itoa(n+1), http.StatusFound)
+					return
+				}
+				io.WriteString(w, useProxyMetadata)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: &model.BuildConfig{ProxyProperties: tc.props}})
+			got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: model.ClientIvy}, "g", "a")
+			if ok := err == nil && slices.Equal(got, []string{"1.0"}); ok != tc.ok {
+				t.Errorf("versions %q, %v; want found: %v", got, err, tc.ok)
+			}
+		})
+	}
+}
+
+// Ivy over the JDK counts each 401 its Authenticator answers as a redirect,
+// in one budget with the redirects before and after it: with
+// -Dhttp.maxRedirects=3, one redirect and a 401 send the credentials, two
+// leave the 401 as the answer and send nothing, and a redirect after the
+// 401 fails (observed with JDK 21 against a logging server). HttpClient's
+// redirects are its own (#97).
+func TestIvyJDKRedirectBudgetCountsAuth(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.maxRedirects=3")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("ANT_OPTS", "")
+	creds := []model.Credential{{Host: "127.0.0.1", Realm: "R", Username: "iu", Password: "ip", Ivy: true, Source: "ivysettings.xml"}}
+	for _, tc := range []struct {
+		client           string
+		before, after    int // redirects before and after the 401
+		ok               bool
+		requests, authed int
+	}{
+		{model.ClientIvy, 1, 0, true, 3, 1},
+		{model.ClientIvy, 2, 0, false, 3, 0},
+		{model.ClientIvy, 1, 1, false, 3, 1},
+		{model.ClientIvyHTTPClient, 2, 0, true, 4, 1},
+	} {
+		t.Run(fmt.Sprintf("%s %d+%d", tc.client, tc.before, tc.after), func(t *testing.T) {
+			var mu sync.Mutex
+			var requests, authed int
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				requests++
+				if r.Header.Get("Authorization") != "" {
+					authed++
+				}
+				mu.Unlock()
+				n, _ := strconv.Atoi(r.URL.Query().Get("n"))
+				switch {
+				case n < tc.before:
+					http.Redirect(w, r, r.URL.Path+"?n="+strconv.Itoa(n+1), http.StatusFound)
+				case r.Header.Get("Authorization") == "":
+					w.Header().Set("WWW-Authenticate", `Basic realm="R"`)
+					w.WriteHeader(http.StatusUnauthorized)
+				case n < tc.before+tc.after:
+					http.Redirect(w, r, r.URL.Path+"?n="+strconv.Itoa(n+1), http.StatusFound)
+				default:
+					io.WriteString(w, useProxyMetadata)
+				}
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			got, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+			if ok := err == nil && slices.Equal(got, []string{"1.0"}); ok != tc.ok {
+				t.Errorf("versions %q, %v; want found: %v", got, err, tc.ok)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if requests != tc.requests || authed != tc.authed {
+				t.Errorf("%d requests, %d with credentials; want %d, %d", requests, authed, tc.requests, tc.authed)
 			}
 		})
 	}

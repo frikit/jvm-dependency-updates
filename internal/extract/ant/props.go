@@ -15,15 +15,47 @@ import (
 // immutable, so the first definition wins.
 type props struct {
 	sources []propSource
+	// in and at are where the properties being defined come from: the
+	// <target> that holds their <property> (nil outside targets) and its
+	// place in that target's file.
+	in *node
+	at int64
 }
 
 type propSource struct {
 	name, value string
 	file        []byte // a whole .properties file when non-nil
+	// target and at are where it was defined (props.in and props.at): a
+	// property set in a target exists only once the target ran.
+	target *node
+	at     int64
 }
 
 func (p *props) define(name, value string) {
-	p.sources = append(p.sources, propSource{name: name, value: value})
+	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at})
+}
+
+// ran returns the properties set once the targets in ran have run, in
+// that order, and, of target in, those set before at: first those set
+// outside targets, then those of each target in the order it ran, since
+// the first that sets a property wins (#97).
+func (p *props) ran(ran []*node, in *node, at int64) *props {
+	q := &props{}
+	add := func(keep func(propSource) bool) {
+		for _, s := range p.sources {
+			if keep(s) {
+				q.sources = append(q.sources, s)
+			}
+		}
+	}
+	add(func(s propSource) bool { return s.target == nil })
+	for _, t := range ran {
+		add(func(s propSource) bool { return s.target == t })
+	}
+	if in != nil {
+		add(func(s propSource) bool { return s.target == in && s.at < at })
+	}
+	return q
 }
 
 // replace changes the value of a property defined before, such as basedir.
@@ -61,7 +93,7 @@ func (p *props) addFile(path string) {
 	if data, err := os.ReadFile(path); err == nil {
 		// Ant's <property file> and Ivy's <properties file> load it from an
 		// InputStream: ISO-8859-1.
-		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data))})
+		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data)), target: p.in, at: p.at})
 	}
 }
 

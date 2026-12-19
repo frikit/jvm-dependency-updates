@@ -97,13 +97,20 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
 			want: want{user: "home:s.xml", global: "build:g.xml"}},
 		// The mvn script of Maven 3.10.1 and later parses quotes in
-		// MAVEN_ARGS; 3.10.0's keeps them (#70).
+		// MAVEN_ARGS; 3.10.0's keeps them (#70), and Maven 3's
+		// CleanArgument then joins a word that starts with a quote and the
+		// words after it, up to one that starts with a quote: the closing
+		// quote stays, and the command line after MAVEN_ARGS goes on the
+		// value too (observed with Maven 3.9.9) (#97).
 		{name: "3.10.1: quoted MAVEN_ARGS", maven: true, version: "3.10.1",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml" -gs 'c d.xml'`},
 			want: want{user: "build:a b/s.xml", global: "build:c d.xml"}},
 		{name: "3.10.0: quotes kept", maven: true, version: "3.10.0",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
-			want: want{user: `build:"a`}},
+			want: want{user: `build:a b/s.xml"`}},
+		{name: "3.9.9: a quoted word", maven: true, version: "3.9.9",
+			env:  map[string]string{"MAVEN_ARGS": `-s "s.xml" -gs "g.xml"`},
+			want: want{user: "build:s.xml", global: "build:g.xml"}},
 		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
 			want: want{user: `build:"a`}},
@@ -175,11 +182,13 @@ func TestMavenSettingsFiles(t *testing.T) {
 // A JAR-based wrapper's mvnw puts $MAVEN_CONFIG on Maven's command line
 // split at white space, quotes kept, whatever the Maven version; Maven 3.9.2
 // and later then expand ${user.home} (checked with Maven 3.2.5 and 3.9.9
-// under maven-wrapper 3.3.2), and jvmup passes nothing again (#70).
+// under maven-wrapper 3.3.2), and jvmup passes nothing again (#70). Maven
+// 3's CleanArgument joins a quoted value (observed with Maven 3.9.9 under
+// that wrapper) (#97).
 func TestJARWrapperMavenConfig(t *testing.T) {
 	dir, home := t.TempDir(), t.TempDir()
 	for _, tc := range []struct{ version, value, user string }{
-		{"3.10.3", `-s "a b.xml"`, filepath.Join(dir, `"a`)},
+		{"3.10.3", `-s "a b.xml"`, filepath.Join(dir, `a b.xml"`)},
 		{"3.9.9", "-s ${user.home}/w.xml", filepath.Join(home, "w.xml")},
 		{"3.2.5", "-s ${user.home}/w.xml", filepath.Join(dir, "${user.home}", "w.xml")},
 	} {

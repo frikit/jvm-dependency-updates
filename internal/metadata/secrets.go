@@ -43,6 +43,11 @@ func RegisterSecrets(opts Options) {
 		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_CONFIG"} {
 			redact.JVMOptions(env.getenv(name))
 		}
+		// Maven reads .mvn from the base folder, which may be above the
+		// project folder (#97).
+		if base := env.baseDir(opts.ProjectDir); opts.ProjectDir != "" && base != opts.ProjectDir {
+			projectSecrets(base)
+		}
 	}
 }
 
