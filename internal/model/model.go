@@ -163,8 +163,8 @@ type Credential struct {
 	// grapeConfig.xml): they go only to repositories the tool reads through
 	// Ivy (Repository.Client), and only after a 401 whose Basic challenge
 	// names exactly Realm, as Ivy's CredentialsStore looks up realm@host;
-	// an empty Realm answers a challenge that names none. A host may have
-	// one entry per realm.
+	// an empty or blank Realm answers a challenge that names none or a
+	// blank one. A host may have one entry per realm.
 	Ivy bool
 	// Client, when set, gives the entry only to repositories read with
 	// that client (Repository.Client, ClientScalafmtDynamic).

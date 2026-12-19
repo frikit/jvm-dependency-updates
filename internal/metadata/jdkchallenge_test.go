@@ -102,6 +102,14 @@ func TestURLConnChallenges(t *testing.T) {
 		{[]string{`Basic realm="r", Digest charset=UTF-8`}, "digest", "r", "UTF-8"},
 		{[]string{`Digest realm="d", nonce="n"`, `Basic realm="b"`}, "digest", "b", ""},
 		{[]string{`NTLM`, `Basic realm="b"`}, "ntlm", "b", ""},
+		// Without a Kerberos login the JDK skips Negotiate and Kerberos
+		// (#98; observed with JDK 21.0.13 and 25, for a 401 and a 407).
+		{[]string{`Negotiate`, `Basic realm="b"`}, "basic", "b", ""},
+		{[]string{`Negotiate, Kerberos`, `Basic realm="b"`}, "basic", "b", ""},
+		// Header bytes are ISO-8859-1 characters to Java: C3 A9 is "Ã©"
+		// (#98; observed with JDK 21.0.13 and 25 and Ivy 2.6.0).
+		{[]string{"Basic realm=\"\xc3\xa9\""}, "basic", "\u00c3\u00a9", ""},
+		{[]string{"Basic realm=\"\xe9\""}, "basic", "\u00e9", ""},
 		// HttpURLConnection throws: nothing is answered.
 		{[]string{`realm="x"`}, "", "", ""},
 		{[]string{`Basic realm="a"`, `realm="x"`}, "", "", ""},
@@ -110,7 +118,7 @@ func TestURLConnChallenges(t *testing.T) {
 		{[]string{`Basicx realm="r"`}, "", "", ""},
 		{nil, "", "", ""},
 	} {
-		c := urlConnChallenges(tc.fields)
+		c := urlConnChallenges(tc.fields, nil)
 		cs, _ := c.params.value("charset")
 		if c.scheme != tc.scheme || c.realm() != tc.realm || cs != tc.charset {
 			t.Errorf("%q: %q realm %q charset %q, want %q %q %q", tc.fields, c.scheme, c.realm(), cs, tc.scheme, tc.realm, tc.charset)
@@ -155,6 +163,8 @@ func TestCoursierRealm(t *testing.T) {
 		{[]string{"Basic realm=\"x\x85y\""}, "", false},
 		{[]string{`Basic`}, "", false},
 		{[]string{`Basic,realm="x"`}, "", false},
+		// Java reads each header byte as one ISO-8859-1 character (#98).
+		{[]string{"Basic realm=\"\xc3\xa9\""}, "\u00c3\u00a9", true},
 		{nil, "", false},
 	} {
 		if realm, named := coursierRealm(tc.fields); realm != tc.realm || named != tc.named {

@@ -60,6 +60,9 @@ type wire struct {
 	// reader is how the tool reads the challenges of a 401 and a 407
 	// (asksForBasic).
 	reader challengeReader
+	// proxyDisabled are the schemes HttpURLConnection does not answer the
+	// proxy of a 407 with (proxyDef.disabledSchemes; forProxy).
+	proxyDisabled []string
 	// userinfo is how the tool sends a user and password written into
 	// the repository URL; userinfoFirst says that they win over the
 	// credentials configured for the repository.
@@ -487,16 +490,26 @@ func (w wire) followChallenge(cred server, challenges []string, h2 bool) (wire, 
 	return u, u.basicAuth(cred.Username, cred.Password) != w.basicAuth(cred.Username, cred.Password)
 }
 
+// forProxy returns the wire for a 407 of the HTTP proxy d (nil for none),
+// whose schemes the JVM may disable (proxyDef.disabledSchemes).
+func (w wire) forProxy(d *proxyDef) wire {
+	w.proxyDisabled = nil
+	if d != nil {
+		w.proxyDisabled = d.disabledSchemes
+	}
+	return w
+}
+
 // asksForBasic reports whether the challenges of a 401 or 407 ask the tool
 // for Basic authentication, as it reads them (w.reader); h2 says that the
-// answer came over HTTP/2.
+// answer came over HTTP/2. For a 407, w is forProxy's.
 func (w wire) asksForBasic(challenges []string, h2 bool) bool {
 	switch w.reader {
 	case readJDK:
 		ok, _ := jdkBasic(challenges, h2)
 		return ok
 	case readURLConnection:
-		return urlConnChallenges(challenges).isBasic()
+		return urlConnChallenges(challenges, w.proxyDisabled).isBasic()
 	case readHTTPClient:
 		_, ok := httpClientChallenges(challenges)["basic"]
 		return ok
@@ -518,7 +531,7 @@ func (w wire) basicUTF8(challenges []string, h2 bool) bool {
 		_, utf8 := jdkBasic(challenges, h2)
 		return utf8
 	case readURLConnection:
-		return urlConnChallenges(challenges).utf8()
+		return urlConnChallenges(challenges, w.proxyDisabled).utf8()
 	}
 	c, ok := firstBasic(challenges)
 	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")

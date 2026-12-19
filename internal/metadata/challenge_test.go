@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -253,5 +254,99 @@ func TestRepositoryKeyIsTyped(t *testing.T) {
 	usual := model.Repository{ID: "corp", URL: "https://repo.example.com/m2"}
 	if repoKey(unknown) != repoKey(usual) {
 		t.Errorf("an unknown client %+v, want the usual %+v", repoKey(unknown), repoKey(usual))
+	}
+}
+
+// HttpClient 4.5 reads the parameters after a challenge's scheme as
+// HttpCore 4.4's header elements: each realm is what AuthScope carried for
+// that WWW-Authenticate field with HttpClient 4.5.14 and HttpCore 4.4.16
+// on JDK 21.0.13, none for null (#98).
+func TestHTTPClientParams(t *testing.T) {
+	const none = "<null>"
+	for _, tc := range []struct {
+		field, realm string
+		empty        bool
+	}{
+		{`Basic realm="p`, "p", false},
+		{`Basic realm="p", realm="q"`, "q", false},
+		{`Basic realm="p" realm="q"`, "p realm=q", false},
+		{`Basic realm=a  b ; charset=x`, "a b", false},
+		{`Basic realm=a  b ; charset=x, realm`, none, false},
+		{`Basic  realm = "x" `, "x", false},
+		{`Basic realm="a\"b\c\d"`, `a"b\c\d`, false},
+		{`Basic ;realm=x`, none, true},
+		{`Basic foo, realm=x;y=z`, "x", false},
+		{`Basic realm="x"y, foo`, "xy", false},
+		{`Basic realm=""`, "", false},
+		{`Basic REALM=Up, Realm=Down`, "Down", false},
+		{`Basic realm="a, b"`, "a, b", false},
+		{"Basic\trealm=t", "t", false},
+		{`Basic realm=x=y`, "x=y", false},
+		{`Basic realm`, none, false},
+		{`Basic =x`, none, false},
+		{`Basic`, none, true},
+		{`Basic ,`, none, true},
+		{"Basic realm=\"\xc3\xa9\"", "\u00c3\u00a9", false},
+		{`Basic realm="a\`, "a", false},
+	} {
+		c, ok := httpClientChallenges([]string{tc.field})["basic"]
+		if !ok {
+			t.Errorf("%q: no Basic challenge", tc.field)
+			continue
+		}
+		realm, named := c.params["realm"]
+		if !named {
+			realm = none
+		} else {
+			realm = headerChars(realm)
+		}
+		if realm != tc.realm || c.empty != tc.empty {
+			t.Errorf("%q: realm %q empty %v, want %q %v", tc.field, realm, c.empty, tc.realm, tc.empty)
+		}
+	}
+	// The key is the text up to the first white space.
+	for _, field := range []string{`Basic,realm="x"`, `Basic="x"`, `Basic;realm=x`} {
+		if _, ok := httpClientChallenges([]string{field})["basic"]; ok {
+			t.Errorf("%q: read as a Basic challenge", field)
+		}
+	}
+}
+
+// ivyRealm keys a realm as Ivy's Credentials.buildKey does: blank (Java's
+// trim) is none, anything else is kept as written (#98).
+func TestIvyRealm(t *testing.T) {
+	for in, want := range map[string]string{"": "", " ": "", "\t\x00 ": "", " R ": " R ", "\u00a0": "\u00a0", "R": "R"} {
+		if got := ivyRealm(in); got != want {
+			t.Errorf("ivyRealm(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The JDK splits jdk.http.auth.*.disabledSchemes at commas and the white
+// space around them, drops the empty strings at the end and lower-cases
+// each (schemesListToSet in JDK 21 and 25): " digest" keeps its space and
+// disables nothing (observed with JDK 21.0.13 and 25) (#98).
+func TestJDKDisabledSchemes(t *testing.T) {
+	for _, tc := range []struct {
+		scheme, value string
+		set           bool
+		want          []string
+	}{
+		{"https", "", false, []string{"basic"}},
+		{"http", "", false, nil},
+		{"https", "", true, nil},
+		{"http", "NTLM , Digest ,", true, []string{"ntlm", "digest"}},
+		{"http", " digest ,", true, []string{" digest"}},
+		{"http", ",Digest", true, []string{"", "digest"}},
+		{"http", ",,", true, nil},
+	} {
+		props := map[string]jvmProperty{}
+		name, _ := jdkDisabledSchemes(props, tc.scheme)
+		if tc.set {
+			props[name] = jvmProperty{tc.value, "test"}
+		}
+		if _, got := jdkDisabledSchemes(props, tc.scheme); !slices.Equal(got, tc.want) {
+			t.Errorf("%s %q: %q, want %q", tc.scheme, tc.value, got, tc.want)
+		}
 	}
 }

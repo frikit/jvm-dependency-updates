@@ -1,14 +1,21 @@
 package metadata
 
-import "strings"
+import (
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+)
 
 // Challenge is one authentication challenge of a WWW-Authenticate or
 // Proxy-Authenticate header field, as RFC 9110 (section 11.3) writes it:
-// its scheme and either a token68 or parameters. It is the one parser of
-// those headers in jvmup; read them with ParseChallenges. What a client
-// reads differently is a rule on top of its result (firstBasic for the
-// strict reading, httpClientChallenges for Apache HttpClient 4.5, jdkBasic
-// for the JDK's HttpClient).
+// its scheme and either a token68 or parameters. It is jvmup's strict
+// reading of those headers; read them with
+// ParseChallenges (firstBasic). Clients that read them their own way have
+// their own readers: httpClientChallenges for Apache HttpClient 4.5,
+// jdkBasic for the JDK's HttpClient, urlConnChallenges for
+// HttpURLConnection and coursierRealm for coursier.
 type Challenge struct {
 	// Scheme is the auth-scheme in lower case.
 	Scheme string
@@ -245,18 +252,20 @@ func firstScheme(values []string, scheme string) (Challenge, bool) {
 
 // httpClientDigest reports whether Apache HttpClient 4.5 can answer the
 // Digest challenge c for a GET: its qop, if any, lists auth, and Java has a
-// digest for its algorithm (MD5 by default; MD5-sess as MD5). Otherwise it
+// digest for its algorithm (MD5 by default; MD5-sess as MD5; any name or
+// alias of jdkDigests, as Ivy 2.6.0 over HttpClient 4.5.14 answered
+// SHA256 and sha3-256 with Digest on JDK 21.0.13). Otherwise it
 // tries the next scheme (DigestScheme.createDigestHeader,
 // HttpAuthenticator.generateAuthResponse).
-func httpClientDigest(c Challenge) bool {
+func httpClientDigest(c httpClientChallenge) bool {
 	// DigestScheme.authenticate: "missing realm/nonce in challenge".
-	if _, ok := c.Params["realm"]; !ok {
+	if _, ok := c.params["realm"]; !ok {
 		return false
 	}
-	if _, ok := c.Params["nonce"]; !ok {
+	if _, ok := c.params["nonce"]; !ok {
 		return false
 	}
-	if qop, ok := c.Params["qop"]; ok {
+	if qop, ok := c.params["qop"]; ok {
 		auth := false
 		for v := range strings.SplitSeq(qop, ",") {
 			auth = auth || strings.EqualFold(strings.TrimSpace(v), "auth")
@@ -265,38 +274,227 @@ func httpClientDigest(c Challenge) bool {
 			return false
 		}
 	}
-	alg, ok := c.Params["algorithm"]
+	alg, ok := c.params["algorithm"]
 	if !ok {
 		return true
 	}
-	switch strings.ToUpper(alg) {
-	case "MD5", "MD5-SESS", "MD2", "SHA", "SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512":
-		return true
-	}
-	return false
+	alg = strings.ToUpper(alg)
+	return alg == "MD5-SESS" || slices.Contains(jdkDigests, alg)
 }
 
+// jdkDigests are the names and aliases of the MessageDigest algorithms
+// MessageDigest.getInstance accepts (case ignored), in upper case: the
+// same in JDK 21.0.13 and 25 (#98).
+var jdkDigests = func() []string {
+	names := []string{"MD2", "MD5", "SHA", "SHA-1", "SHA1", "SHA-224", "SHA224", "SHA-256", "SHA256",
+		"SHA-384", "SHA384", "SHA-512", "SHA512", "SHA-512/224", "SHA512/224", "SHA-512/256", "SHA512/256",
+		"SHA3-224", "SHA3-256", "SHA3-384", "SHA3-512", "SHAKE128", "SHAKE128-256", "SHAKE256", "SHAKE256-512",
+		"1.2.840.113549.2.2", "1.2.840.113549.2.5", "1.3.14.3.2.26"}
+	for i := 1; i <= 12; i++ {
+		names = append(names, "2.16.840.1.101.3.4.2."+strconv.Itoa(i))
+	}
+	for _, n := range names {
+		if n[0] >= '0' && n[0] <= '9' {
+			names = append(names, "OID."+n)
+		}
+	}
+	return names
+}()
+
+// httpClientChallenge is a challenge as Apache HttpClient 4.5 reads it.
+type httpClientChallenge struct {
+	// params are its parameters with a value, names in lower case, the
+	// last of a name winning; a name without a value (realm, or realm;x)
+	// removes an earlier value, as getParameter then gives null. Values
+	// are header bytes, one per character (ISO-8859-1), as HttpCore
+	// reads a header without a charset.
+	params map[string]string
+	// empty says that it has no parameter at all, not even one without a
+	// value: DigestScheme.processChallenge throws "Authentication
+	// challenge is empty".
+	empty bool
+}
+
+// realm is the realm as Java reads it, "" for none (AuthScope's
+// ANY_REALM).
+func (c httpClientChallenge) realm() string { return headerChars(c.params["realm"]) }
+
 // httpClientChallenges returns the challenges Apache HttpClient 4.5 reads,
-// by lower-case scheme: for each header field only the challenge that
-// starts it, keyed by the field's text up to the first white space, a
-// later field replacing an earlier one of the same scheme
-// (AuthenticationStrategyImpl.getChallenges). A field whose leading
-// challenge is malformed counts with it.
-func httpClientChallenges(values []string) map[string]Challenge {
-	out := map[string]Challenge{}
+// by their key: for each header field only the challenge that starts it,
+// keyed by the field's text up to the first white space in lower case
+// ("basic", but "basic," or "basic=x" for no scheme it knows), a later
+// field replacing an earlier one of the same key
+// (AuthenticationStrategyImpl.getChallenges). The rest of the field is its
+// parameters (httpClientParams), whatever follows them: HttpClient answers
+// a challenge that RFC 9110 calls malformed (checked with HttpClient
+// 4.5.14 and HttpCore 4.4.16, and Ivy 2.6.0 over them, on JDK 21) (#98).
+func httpClientChallenges(values []string) map[string]httpClientChallenge {
+	out := map[string]httpClientChallenge{}
 	for _, v := range values {
-		key := strings.ToLower(strings.TrimLeft(v, " \t"))
-		if i := strings.IndexAny(key, " \t"); i >= 0 {
-			key = key[:i]
+		i := 0
+		for i < len(v) && isHTTPCoreSpace(v[i]) {
+			i++
 		}
-		cs := parseField(v)
-		if len(cs) == 0 || cs[0].Scheme != key {
-			// A key such as "basic," that names no scheme HttpClient knows.
-			continue
+		j := i
+		for j < len(v) && !isHTTPCoreSpace(v[j]) {
+			j++
 		}
-		out[key] = cs[0]
+		out[latin1Lower(v[i:j])] = httpClientParams(v[j:])
 	}
 	return out
+}
+
+// httpClientParams reads the parameters of a challenge, the text after its
+// scheme, as HttpClient 4.5 does (RFC2617Scheme.parseChallenge): the
+// header elements of HttpCore 4.4's BasicHeaderValueParser, each element's
+// name and value a parameter and the ;-parameters of an element dropped.
+// It is lenient where RFC 9110 is strict: a value runs to the next ',' or
+// ';' outside quotes, its quoted and unquoted parts joined and white space
+// between them one space (realm="p" realm="q" is the realm "p realm=q"); a
+// quoted string without its end runs to the end of the field; a backslash
+// in quotes escapes only '"' and '\' and is kept before any other
+// character; names and values are trimmed. Checked against HttpClient
+// 4.5.14 (the realm of AuthScope) (#98).
+func httpClientParams(s string) httpClientChallenge {
+	out := httpClientChallenge{params: map[string]string{}, empty: true}
+	p := httpCoreCursor{s: s}
+	for !p.end() {
+		// BasicHeaderValueParser.parseHeaderElement.
+		name, value, ok := p.pair()
+		if !p.end() && p.s[p.i-1] != ',' {
+			// The element's parameters (after a ';'), up to a ','.
+			p.skipSpace()
+			for !p.end() {
+				p.pair()
+				if p.s[p.i-1] == ',' {
+					break
+				}
+			}
+		}
+		if name == "" && !ok {
+			continue
+		}
+		out.empty = false
+		key := latin1Lower(name)
+		if ok {
+			out.params[key] = value
+		} else {
+			delete(out.params, key)
+		}
+	}
+	return out
+}
+
+// isHTTPCoreSpace is HttpCore's HTTP.isWhitespace.
+func isHTTPCoreSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\r' || c == '\n' }
+
+// httpCoreCursor reads as HttpCore 4.4's TokenParser does.
+type httpCoreCursor struct {
+	s string
+	i int
+}
+
+func (p *httpCoreCursor) end() bool { return p.i >= len(p.s) }
+
+func (p *httpCoreCursor) skipSpace() {
+	for !p.end() && isHTTPCoreSpace(p.s[p.i]) {
+		p.i++
+	}
+}
+
+// pair is BasicHeaderValueParser.parseNameValuePair: a name up to '=',
+// ';' or ','; after '=' a value up to ';' or ','; the delimiter is read.
+// ok is false for a name without a value (null).
+func (p *httpCoreCursor) pair() (name, value string, ok bool) {
+	name = p.read("=;,", false)
+	if p.end() {
+		return name, "", false
+	}
+	d := p.s[p.i]
+	p.i++
+	if d != '=' {
+		return name, "", false
+	}
+	value = p.read(";,", true)
+	if !p.end() {
+		p.i++
+	}
+	return name, value, true
+}
+
+// read is TokenParser.parseToken, or parseValue when value is set: up to a
+// byte of delims, white space between parts one space and none at the
+// ends; a value also reads quoted strings.
+func (p *httpCoreCursor) read(delims string, value bool) string {
+	var b strings.Builder
+	space := false
+	for !p.end() {
+		c := p.s[p.i]
+		switch {
+		case strings.IndexByte(delims, c) >= 0:
+			return b.String()
+		case isHTTPCoreSpace(c):
+			p.skipSpace()
+			space = true
+			continue
+		}
+		if space && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		space = false
+		if value && c == '"' {
+			p.quoted(&b)
+			continue
+		}
+		// copyContent, or copyUnquotedContent for a value.
+		for !p.end() {
+			c := p.s[p.i]
+			if strings.IndexByte(delims, c) >= 0 || isHTTPCoreSpace(c) || value && c == '"' {
+				break
+			}
+			b.WriteByte(c)
+			p.i++
+		}
+	}
+	return b.String()
+}
+
+// quoted is TokenParser.copyQuotedContent from the opening quote: to the
+// closing quote or the end, dropping CR and LF.
+func (p *httpCoreCursor) quoted(b *strings.Builder) {
+	escaped := false
+	for p.i++; p.i < len(p.s); p.i++ {
+		c := p.s[p.i]
+		switch {
+		case escaped:
+			if c != '"' && c != '\\' {
+				b.WriteByte('\\')
+			}
+			b.WriteByte(c)
+			escaped = false
+		case c == '"':
+			p.i++
+			return
+		case c == '\\':
+			escaped = true
+		case c != '\r' && c != '\n':
+			b.WriteByte(c)
+		}
+	}
+}
+
+// headerChars decodes header bytes as the JVM reads them, one ISO-8859-1
+// character each (HttpURLConnection's MessageHeader, HttpCore without a
+// charset), so that a realm compares with the realm of a credential entry
+// as the tool compares them: the bytes C3 A9 are "Ã©", not "é" (checked
+// with JDK 21.0.13 and 25 and HttpClient 4.5.14) (#98).
+func headerChars(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return javaprops.Latin1([]byte(s))
+		}
+	}
+	return s
 }
 
 // schemeNames returns the auth-schemes of the header values as written,
@@ -545,18 +743,34 @@ type urlConnChallenge struct {
 // parser (MessageHeader) turns each tab into a space; AuthenticationHeader
 // reads each field with HeaderParser, starts a challenge at each key
 // without a value, and keeps the last challenge of each scheme, across
-// fields and within one; then it answers Digest, else NTLM, else Basic
-// (Negotiate and Kerberos only with a Kerberos login, which jvmup does not
-// model). A field with no key without a value (empty, or realm="x") makes
-// it throw, and the request fails: nothing is answered. The realm and
-// charset are those of the challenge it answers. Observed with JDK
-// 21.0.13 and 25 through a logging repository, and with Groovy 6.0.1
-// (Ivy) (#74).
-func urlConnChallenges(values []string) urlConnChallenge {
+// fields and within one, but none of a scheme in disabled (lower case);
+// then it answers Digest, else NTLM, else Basic. A field with no key
+// without a value (empty, or realm="x") makes it throw, and the request
+// fails: nothing is answered. The realm and charset are those of the
+// challenge it answers. Observed with JDK 21.0.13 and 25 through a
+// logging repository, and with Groovy 6.0.1 (Ivy) (#74).
+//
+// disabled is the jdk.http.auth.*.disabledSchemes of a 407
+// (jdkDisabledSchemes; for a 401 the JDK passes none): with Digest
+// disabled, a proxy that offers Digest and Basic gets Basic, in the
+// charset of the Basic challenge (observed with JDK 21.0.13 and 25 through
+// a logging proxy, for a CONNECT and a plain request) (#98).
+//
+// Negotiate and Kerberos come first, but only when the JDK can start a
+// Kerberos (GSS) context: a ticket from a Kerberos login and a KDC to ask.
+// jvmup takes there to be none, as on a machine without Kerberos, where
+// the JDK skips them: Negotiate (and Kerberos) with Basic gets Basic, from
+// a repository and from a proxy (observed with JDK 21.0.13 and 25). With
+// a Kerberos login the JDK answers Negotiate, and jvmup, which cannot,
+// still sends Basic (AuthenticationHeader.parse,
+// NegotiateAuthentication.isSupported) (#98).
+func urlConnChallenges(values []string, disabled []string) urlConnChallenge {
 	schemes := map[string]jdkHeader{}
 	put := func(h jdkHeader) {
 		k, _ := h.key(0)
-		schemes[k] = h
+		if !slices.Contains(disabled, k) {
+			schemes[k] = h
+		}
 	}
 	for _, v := range values {
 		h := parseJDKHeader(strings.ReplaceAll(v, "\t", " "))
@@ -591,10 +805,11 @@ func urlConnChallenges(values []string) urlConnChallenge {
 // isBasic reports whether HttpURLConnection answers with Basic.
 func (c urlConnChallenge) isBasic() bool { return c.scheme == "basic" }
 
-// realm is the realm of the Basic challenge, "" for none.
+// realm is the realm of the Basic challenge as Java reads it (headerChars), ""
+// for none.
 func (c urlConnChallenge) realm() string {
 	r, _ := c.basic.value("realm")
-	return r
+	return headerChars(r)
 }
 
 // utf8 reports whether HttpURLConnection answers with Basic in UTF-8: its
@@ -615,7 +830,8 @@ func (c urlConnChallenge) utf8() bool {
 // field or after another one in its field. named is false when it reads
 // none; realm="" names the empty realm. Observed with scala-cli 1.20.0
 // against a logging repository and the BasicRealm of coursier-cache 2.1.24,
-// 2.1.26 and 2.1.27 (#74).
+// 2.1.26 and 2.1.27 (#74). The realm is read as Java reads the header,
+// one ISO-8859-1 character a byte (headerChars) (#98).
 func coursierRealm(values []string) (realm string, named bool) {
 	if len(values) == 0 {
 		return "", false
@@ -635,7 +851,7 @@ func coursierRealm(values []string) (realm string, named bool) {
 			return "", false
 		}
 		if asciiEqualFold(name, "realm") {
-			return value, true
+			return headerChars(value), true
 		}
 		p = end
 	}

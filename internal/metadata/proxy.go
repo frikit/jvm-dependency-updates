@@ -44,6 +44,10 @@ type proxyDef struct {
 	noAuth string
 	// challenge says when the proxy's credentials go with a request.
 	challenge proxyChallenge
+	// disabledSchemes are the schemes (lower case) the JDK's
+	// HttpURLConnection does not answer this proxy with
+	// (jdkDisabledSchemes), for coursier's proxy Authenticator on a JVM.
+	disabledSchemes []string
 }
 
 // proxyChallenge says when a proxy's credentials go with a request.
@@ -1015,6 +1019,9 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		if tool == "gradle" {
 			d.proxy.User, d.noAuth = gradleProxyAuth(props, scheme, d.proxy)
 		}
+		if jdkAuthSchemeTools[tool] {
+			_, d.disabledSchemes = jdkDisabledSchemes(props, scheme)
+		}
 		if d.proxy.User != nil && jdkAuthSchemeTools[tool] {
 			if name, off := basicDisabled(props, scheme); off {
 				d.proxy.User = nil
@@ -1126,13 +1133,22 @@ func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string,
 var jdkAuthSchemeTools = map[string]bool{"mill": true, "bazel": true}
 
 // basicDisabled reports whether the JDK's HttpURLConnection refuses Basic
-// authentication to an HTTP proxy for a repository of scheme: for https
-// (a CONNECT tunnel) when jdk.http.auth.tunneling.disabledSchemes names
-// Basic, Basic by default (net.properties), and for http when
-// jdk.http.auth.proxying.disabledSchemes does, by default nothing. The list
-// is read as the JDK 17 and 21 read it: split at commas with the white
-// space around them, case ignored. name is the property.
+// authentication to an HTTP proxy for a repository of scheme
+// (jdkDisabledSchemes names it). name is the property.
 func basicDisabled(props map[string]jvmProperty, scheme string) (name string, off bool) {
+	name, schemes := jdkDisabledSchemes(props, scheme)
+	return name, slices.Contains(schemes, "basic")
+}
+
+// jdkDisabledSchemes are the authentication schemes the JDK's
+// HttpURLConnection does not use with an HTTP proxy for a repository of
+// scheme: for https (a CONNECT tunnel)
+// jdk.http.auth.tunneling.disabledSchemes, Basic by default
+// (net.properties), and for http jdk.http.auth.proxying.disabledSchemes,
+// by default none. The list is read as the JDK 17, 21 and 25 read it
+// (schemesListToSet): split at commas with the white space around them,
+// in lower case. name is the property.
+func jdkDisabledSchemes(props map[string]jvmProperty, scheme string) (name string, schemes []string) {
 	name, value := "jdk.http.auth.proxying.disabledSchemes", ""
 	if scheme == "https" {
 		name, value = "jdk.http.auth.tunneling.disabledSchemes", "Basic"
@@ -1141,14 +1157,16 @@ func basicDisabled(props map[string]jvmProperty, scheme string) (name string, of
 		value = p.value
 	}
 	if value == "" {
-		return name, false
+		return name, nil
 	}
 	for _, s := range schemeSeparator.Split(value, -1) {
-		if strings.ToLower(s) == "basic" {
-			return name, true
-		}
+		schemes = append(schemes, strings.ToLower(s))
 	}
-	return name, false
+	// String.split drops the empty strings at the end.
+	for len(schemes) > 0 && schemes[len(schemes)-1] == "" {
+		schemes = schemes[:len(schemes)-1]
+	}
+	return name, schemes
 }
 
 // schemeSeparator is the JDK's \s*,\s*.

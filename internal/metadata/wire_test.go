@@ -391,6 +391,7 @@ func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() [
 func TestProxyCredentialsOnTheWire(t *testing.T) {
 	clearProxyEnv(t)
 	const utf8Challenge, plain = `Basic realm="proxy", charset="UTF-8"`, `Basic realm="proxy"`
+	const digestFirst = `Digest realm="d", nonce="n", ` + utf8Challenge
 	ascii, latin1, utf8 := wireHex(asciiBytes, wireUser, wirePass), wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
 	for _, tc := range []struct {
 		name, tool, version, scheme string
@@ -398,6 +399,7 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		mavenConfig                 string // .mvn/maven.config
 		challenge                   string
 		accept                      string // the credentials the proxy takes; UTF-8 by default
+		jvm                         model.JVMProperties
 		want                        []string
 		ok                          bool
 	}{
@@ -424,6 +426,18 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		// its charset (#74; observed with JDK 21.0.13 and 25).
 		{name: "Mill: the last Basic challenge asks for UTF-8", tool: "mill", challenge: "Basic realm=\"a\"\n" + utf8Challenge, want: []string{latin1, utf8}, ok: true},
 		{name: "Mill: an earlier Basic challenge's charset", tool: "mill", challenge: utf8Challenge + "\n" + plain, want: []string{latin1}},
+		// With Digest disabled, the JDK answers the Basic challenge of a
+		// proxy that offers both, in its charset (#98; observed with JDK
+		// 21.0.13 and 25 through a logging proxy).
+		{name: "Mill: Digest first", tool: "mill", challenge: digestFirst, want: []string{latin1}},
+		{name: "Mill: Digest disabled", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{latin1, utf8}, ok: true},
+		{name: "Mill: Digest disabled for tunnels only", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "Digest"}, want: []string{latin1}},
+		{name: "Mill CONNECT: Digest disabled", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "NTLM , digest ,"}, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
+		// The JDK splits the list at commas only: " digest" names no scheme.
+		{name: "Mill CONNECT: a space before Digest", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": " digest ,"}, want: []string{"CONNECT " + latin1}},
+		{name: "Mill CONNECT: Digest disabled for plain requests only", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{"CONNECT " + latin1}},
+		// scala-cli's native image reads no such property.
+		{name: "scala-cli: Digest disabled", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{latin1}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ""
@@ -450,6 +464,7 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 					// coursier's Authenticator answers for http.proxyHost.
 					props["http.proxyProtocol"] = "http"
 				}
+				maps.Copy(props, tc.jvm)
 				opts.Build = &model.BuildConfig{ProxyProperties: props}
 			}
 			scheme := cmp.Or(tc.scheme, "http")
