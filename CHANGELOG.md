@@ -6,6 +6,60 @@ change behaviour.
 
 ## Unreleased
 
+## 0.41.0 — 2026-12-19
+
+### Fixed
+
+- Ant: Ivy's client comes from the Ivy definition that runs last before the
+  first Ivy task, in the order Ant runs: top-level definitions first, then
+  those in the targets that run. Before, the first Ivy definition in the
+  files counted, also one in a target that never runs (#97).
+- Ant: a target's `if` and `unless` see only the properties set outside
+  targets and in the targets that ran before it, the first to run winning;
+  within a target, only those set before the definition. Before, a property
+  set in any target counted, in the order the targets are written (#97).
+- Ant: under `ant.reuse.loader`, a `<script>`, `<scriptcondition>`,
+  `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
+  `classpathref`, and XSLT's `<factory><attribute classloaderforpath>`, make
+  the shared loader `ant.loader.<id>` when they run first, also outside
+  targets (#97).
+- Ant: `ANT_OPTS` (and `JDK_JAVA_OPTIONS`) are read for the JVM's proxy
+  properties and `http.maxRedirects`; `ANT_OPTS` wins, as the `ant` script
+  puts it last (#97).
+- Maven 3.9.2 and later: `-s`/`-gs` values expand `${env.*}`, `-D` user
+  properties (from `MAVEN_ARGS`, `MAVEN_CONFIG`, `.mvn/maven.config`),
+  `MAVEN_OPTS` and `.mvn/jvm.config` system properties, and
+  `${session.topDirectory}`, as `MavenCli` does. A value that names itself
+  stays as written, and expansion stops at 64 KiB (#97).
+- Maven: `.mvn/jvm.config` and `.mvn/maven.config` are read from the
+  nearest folder with `.mvn` (or `MAVEN_BASEDIR`), also when jvmup runs in a
+  module; a Unix JAR-based `mvnw` starts from its own folder (#97).
+- Maven before 3.10.1 on Unix: a quoted word in `MAVEN_ARGS` or
+  `MAVEN_CONFIG` is cleaned as `MavenCli` cleans it, an unclosed quote
+  running on to the end, and glob patterns expand against the project
+  folder, as the unquoted `${MAVEN_ARGS}` in the `mvn` script does (names
+  that start with a dot left out) (#97).
+- sbt with `useCoursier := false`: `-Dhttp.maxRedirects` given to sbt's JVM
+  sets the redirect limit for its repositories (#97).
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`): a
+  `401` answered with credentials counts against the same budget as
+  redirects, as `HttpURLConnection` counts it; when the budget runs out the
+  `401` stays the answer; the same goes for the retry a challenge for
+  UTF-8 asks for (#97).
+
+### Security
+
+- Maven: password-like `-D` options in the base folder's `.mvn/jvm.config`
+  and `.mvn/maven.config` are masked in jvmup's output also when jvmup runs
+  in a module below it (#97).
+
+### Added
+
+- Ant: a warning when a definition in a target that Ant does not run by
+  default makes Ivy's shared class loader with a class path that gives Ivy
+  the other HTTP client: running that target by name first changes the
+  client (#97).
+
 ## 0.40.2 — 2026-12-19
 
 ### Fixed
