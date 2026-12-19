@@ -6,6 +6,24 @@ change behaviour.
 
 ## Unreleased
 
+## 0.40.1 — 2026-12-19
+
+### Fixed
+
+- Mill: a cancel that comes after Mill's launcher has exited, while a
+  process it started still holds its output, now fails the export and, on
+  Linux and macOS, stops that process. Before, the run counted as a
+  success once the output wait ran out, and the process kept running
+  (#99).
+- Mill: a cancel during the Mill version check now ends the export at
+  once, with an error that names the check. Before, the export went on to
+  the task listing (#99).
+- Mill: when the Mill version cannot be found and the build's `mill-opts`
+  hold `--no-daemon`, Mill now runs with `-i` first, and Mill 1.x, which
+  refuses the two flags together, runs the command again with
+  `--no-daemon`. Before, `--no-daemon` came first, and Mill 0.12 read it as
+  a task and started its server, which kept running (#99).
+
 ## 0.40.0 — 2026-12-18
 
 ### Fixed
