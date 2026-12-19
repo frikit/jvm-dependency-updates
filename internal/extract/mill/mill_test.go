@@ -444,6 +444,26 @@ func TestNoDaemonFlag(t *testing.T) {
 	}
 }
 
+// A Mill of unknown version gets -i, or a flag of the build's own that
+// Mill 0.x reads as well; never --no-daemon, which Mill 0.x reads as a task
+// and starts its server for (#83, #99).
+func TestNoDaemonFlagUnknownVersion(t *testing.T) {
+	for opts, want := range map[string]string{
+		"":                "-i",
+		"--jobs\n4\n":     "-i",
+		"--no-daemon\n":   "-i",
+		"-i\n":            "-i",
+		"--interactive\n": "--interactive",
+		"--no-server\n":   "--no-server",
+	} {
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".mill-opts": opts})
+		if got := noDaemon(dir, ""); got != want {
+			t.Errorf("mill-opts %q: noDaemon = %q, want %q", opts, got, want)
+		}
+	}
+}
+
 // The flag for running without a daemon comes first, except on Windows,
 // where it follows --ticker false for Mill 1.0.5 and later and is left out
 // for older ones (#81).

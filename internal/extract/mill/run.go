@@ -19,17 +19,41 @@ import (
 // it started (see launchFailed for when one may start).
 var waitDelay = 5 * time.Second
 
-// run runs cmd with WaitDelay set. A build tool that exited successfully but
-// left a child process holding its output open has succeeded.
+// run runs cmd, made with ctx, with WaitDelay set. A build tool that exited
+// successfully but left a child process holding its output open has
+// succeeded, unless ctx was cancelled meanwhile.
 //
 // When ctx is cancelled, every process the command started is stopped, not
 // only the launcher (killTree): the JVM that Mill's launcher starts would
 // otherwise run on and hold the lock on Mill's output folder until its task
-// ends.
-func run(cmd *exec.Cmd) error {
+// ends. That holds too once the launcher has exited while a child still
+// holds its output, a time in which exec no longer watches ctx (Unix only:
+// on Windows nothing finds the tree of a launcher that has exited).
+func run(ctx context.Context, cmd *exec.Cmd) error {
 	cmd.WaitDelay = waitDelay
-	killTree(cmd)
-	err := cmd.Run()
+	stopTree := killTree(cmd)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if stopTree != nil {
+		stopped := make(chan struct{})
+		stop := context.AfterFunc(ctx, func() {
+			defer close(stopped)
+			stopTree()
+		})
+		defer func() {
+			if !stop() {
+				<-stopped
+			} else if ctx.Err() != nil {
+				// Cancelled, but the stop came first.
+				stopTree()
+			}
+		}()
+	}
+	err := cmd.Wait()
+	if ctx.Err() != nil && (err == nil || errors.Is(err, exec.ErrWaitDelay)) {
+		return ctx.Err()
+	}
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		return nil
 	}
@@ -131,15 +155,44 @@ func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, env []string
 		if held != nil {
 			cmd.Stderr = io.MultiWriter(held, output)
 		}
-		err = run(cmd)
+		err = run(ctx, cmd)
 		output.Close(err != nil)
 		log.end(held, err != nil)
 		if err != nil && attempt == 1 && ctx.Err() == nil && mayStartDaemon(args) && strings.Contains(stderr.String(), launchFailed) {
 			log.note("jvmup: the Mill daemon did not start; trying again")
 			continue
 		}
+		if i := flagIndex(args); err != nil && attempt == 1 && ctx.Err() == nil && i >= 0 && args[i] == "-i" &&
+			strings.Contains(stderr.String(), flagRefused) && optsFlag(dir) == "--no-daemon" {
+			log.note("jvmup: Mill refused -i next to the build's mill-opts --no-daemon; trying again with --no-daemon")
+			args = slices.Clone(args)
+			args[i] = "--no-daemon"
+			continue
+		}
 		return stdout.Bytes(), stderr, err
 	}
+}
+
+// flagRefused is how Mill 1.x stops when it is given two different flags of
+// daemonFree, its own mill-opts included: "Only one of -i/--interactive,
+// --no-daemon or --bsp may be given" (Mill 1.0.0 and 1.0.6), "... or
+// --no-server may be given" (1.4.1), before it runs anything. Mill 0.x
+// does not know --no-daemon and never says so.
+//
+// A Mill of unknown version runs with -i, even when the build's mill-opts
+// hold --no-daemon (see noDaemon); this refusal shows that it is Mill 1.x,
+// which then runs the command with the build's --no-daemon.
+const flagRefused = "Only one of -i/--interactive, --no-daemon or "
+
+// flagIndex is the index in args of the flag of daemonFree that taskArgs
+// put first or after --ticker false, or -1.
+func flagIndex(args []string) int {
+	for _, i := range []int{0, 2} {
+		if i < len(args) && slices.Contains(daemonFree, args[i]) && (i == 0 || args[0] == "--ticker") {
+			return i
+		}
+	}
+	return -1
 }
 
 // mayStartDaemon reports whether a Mill run with args may start a daemon:

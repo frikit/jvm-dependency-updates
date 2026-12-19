@@ -4,7 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +16,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 )
 
 func TestIntegration(t *testing.T) {
@@ -121,24 +125,83 @@ func daemonProcess(t *testing.T, dir string) string {
 	return strings.TrimPrefix(strings.TrimSpace(string(data)), "pid")
 }
 
-// The export of a Mill 1.0 build starts no daemon either (#81, #83). The
-// version is set with MILL_VERSION, which the launchers mill.sh and
-// mill.bat take over the build's pin; a launcher that runs its own version
-// (Homebrew's) skips the test. On Windows Mill 1.0.5 is the first that runs
-// without a daemon (see taskArgs).
+// launcherVersion is the version of Mill's launcher script that
+// versionedMill fetches, as CI installs it.
+const launcherVersion = "1.4.1"
+
+// versionedMill runs the Mill of version in its tests: it sets MILL_VERSION
+// and returns Mill's own launcher script (mill.bat on Windows), fetched
+// from Maven Central, which runs that version. The mill on PATH may run its
+// own version whatever MILL_VERSION or the build pins (Homebrew's does),
+// and the tests that need another version would then not test it (#99).
+func versionedMill(t *testing.T, version string) string {
+	t.Helper()
+	t.Setenv("MILL_VERSION", version)
+	ext := "sh"
+	if runtime.GOOS == "windows" {
+		ext = "bat"
+	}
+	url := "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/" + launcherVersion + "/mill-dist-" + launcherVersion + "-mill." + ext
+	var data []byte
+	var err error
+	for attempt := 0; attempt < 3; attempt++ {
+		if data, err = fetch(t, url); err == nil {
+			break
+		}
+		time.Sleep(5 * time.Second)
+	}
+	if err != nil {
+		t.Fatalf("Mill's launcher script: %v", err)
+	}
+	launcher := filepath.Join(t.TempDir(), "mill."+ext)
+	if err := os.WriteFile(launcher, data, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return launcher
+}
+
+func fetch(t *testing.T, url string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%s: %s", url, resp.Status)
+	}
+	return io.ReadAll(resp.Body)
+}
+
+// fixtureFor is fixture for a test that runs Mill with bin.
+func fixtureFor(t *testing.T, name, bin string) string {
+	t.Helper()
+	dir := extracttest.CopyWithSpaces(t, filepath.Join("..", "..", "..", "testdata", name))
+	extracttest.RealMill(t, dir, bin)
+	return dir
+}
+
+// The export of a Mill 1.0 build starts no daemon either (#81, #83). On
+// Windows Mill 1.0.5 is the first that runs without a daemon (see
+// taskArgs).
 func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	t.Setenv("MILL_VERSION", "1.0.6")
-	dir := fixture(t, "mill-java")
-	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	bin := versionedMill(t, "1.0.6")
+	dir := fixtureFor(t, "mill-java", bin)
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
 	if err != nil {
 		t.Fatal(err)
 	}
 	noDaemonStarted(t, dir)
 	if p.ToolVersion != "1.0.6" {
-		t.Skipf("the mill command ran Mill %s, not MILL_VERSION", p.ToolVersion)
+		t.Fatalf("%s ran Mill %s, not 1.0.6", bin, p.ToolVersion)
 	}
 	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
 		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
@@ -152,18 +215,56 @@ func TestIntegrationRefusesMill012WithoutServer(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	t.Setenv("MILL_VERSION", "0.12.17")
-	dir := fixture(t, "mill-java")
-	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	bin := versionedMill(t, "0.12.17")
+	dir := fixtureFor(t, "mill-java", bin)
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
 	if err == nil {
-		t.Skipf("the mill command ran Mill %s, not MILL_VERSION", p.ToolVersion)
+		t.Fatalf("%s ran Mill %s, not 0.12.17", bin, p.ToolVersion)
 	}
 	if !strings.Contains(err.Error(), "Mill 0.12.17 is not supported") {
 		t.Fatal(err)
 	}
+	noServerStarted(t, dir)
+}
+
+// A build of unknown Mill version whose mill-opts hold --no-daemon starts
+// no server of Mill 0.12 either (#99). Mill 0.12.17 puts its mill-opts in
+// front of the command line, so its probe fails and the version stays
+// unknown; it starts its server unless the command line's first flag is
+// -i, --interactive or --no-server.
+func TestIntegrationUnknownVersionNoDaemonInMillOpts(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	bin := versionedMill(t, "0.12.17")
+	dir := fixtureFor(t, "mill-java", bin)
+	build, err := os.ReadFile(filepath.Join(dir, "build.mill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpinned := strings.Replace(string(build), "//| mill-version: 1.4.1\n", "", 1)
+	if unpinned == string(build) {
+		t.Fatal("the fixture pins no Mill version in build.mill")
+	}
+	writeFiles(t, dir, map[string]string{"build.mill": unpinned, ".mill-opts": "--no-daemon\n"})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err == nil {
+		t.Fatalf("Mill 0.12.17 exported the build: %+v", p)
+	}
+	noServerStarted(t, dir)
+	// Mill 0.12 ran, without its server.
+	if _, err := os.Stat(filepath.Join(dir, "out", "mill-no-server")); err != nil {
+		t.Errorf("Mill 0.12.17 did not run without its server: %v", err)
+	}
+}
+
+// noServerStarted fails the test when a Mill 0.x server or Mill 1.x daemon
+// was started in dir.
+func noServerStarted(t *testing.T, dir string) {
+	t.Helper()
 	for _, f := range []string{"mill-server", filepath.Join("mill-daemon", "processId")} {
 		if _, err := os.Stat(filepath.Join(dir, "out", f)); !errors.Is(err, fs.ErrNotExist) {
-			t.Errorf("out/%s after the refusal: %v", filepath.ToSlash(f), err)
+			t.Errorf("out/%s after the export: %v", filepath.ToSlash(f), err)
 		}
 	}
 }
@@ -176,7 +277,7 @@ func runWithDaemon(t *testing.T, dir string) {
 	cmd := extract.Command(ctx, dir, millCommand(dir, "", runtime.GOOS), "--ticker", "false", "resolve", "__")
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := run(cmd); err != nil {
+	if err := run(ctx, cmd); err != nil {
 		t.Fatalf("mill resolve __: %v\n%s", err, out.String())
 	}
 }

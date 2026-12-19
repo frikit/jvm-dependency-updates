@@ -123,15 +123,24 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// pins), so it is asked, and the pin stands only when it cannot say.
 	// The lookups follow this version too; the mill-dist row keeps the pin.
 	version, where := millVersion, "pinned in "+relPath(dir, versionFile)
+	probed := false
 	if opts.Command == "" && bin != "mill" {
 		if env := strings.TrimSpace(os.Getenv("MILL_VERSION")); env != "" {
 			version, where = env, "set by MILL_VERSION"
 		}
 		if version == "" {
+			probed = true
 			version, where = probeMillVersion(ctx, bin, dir), "reported by "+bin+" --version"
 		}
-	} else if v := probeMillVersion(ctx, bin, dir); v != "" {
-		version, where = v, "reported by "+bin+" --version"
+	} else {
+		probed = true
+		if v := probeMillVersion(ctx, bin, dir); v != "" {
+			version, where = v, "reported by "+bin+" --version"
+		}
+	}
+	// A cancelled probe reports no version: the export ends there.
+	if err := ctx.Err(); err != nil && probed {
+		return nil, fmt.Errorf("mill -i --version: %w", err)
 	}
 	if version != "" {
 		if err := checkSupported(version, where); err != nil {
@@ -470,17 +479,33 @@ var daemonFree = []string{"--no-daemon", "-i", "--interactive", "--no-server"}
 // When the version is not known (its probe failed and nothing pins it),
 // the flag is -i, which Mill 1.x reads as --no-daemon and Mill 0.x as
 // --no-server; Mill 0.x would read --no-daemon as a task and start its
-// server to run it.
+// server to run it. A flag of the build's own is reused then only when
+// Mill 0.x reads it too (-i, --interactive, --no-server): Mill 0.12.17
+// puts its mill-opts in front of the command line and starts its server
+// unless the first flag on the command line is one of those. Mill 1.x
+// refuses -i next to a --no-daemon of mill-opts, and runMill runs it again
+// with that flag (flagRefused).
 func noDaemon(dir, version string) string {
+	opt := optsFlag(dir)
+	switch {
+	case version == "" && opt == "--no-daemon":
+		return "-i"
+	case opt != "":
+		return opt
+	case version == "":
+		return "-i"
+	}
+	return daemonFree[0]
+}
+
+// optsFlag is the first flag of daemonFree in the build's mill-opts, or "".
+func optsFlag(dir string) string {
 	for _, opt := range millOpts(dir) {
 		if opt = strings.TrimSpace(opt); slices.Contains(daemonFree, opt) {
 			return opt
 		}
 	}
-	if version == "" {
-		return "-i"
-	}
-	return daemonFree[0]
+	return ""
 }
 
 // hostOS is the system jvmup runs on; tests replace it.
@@ -1094,7 +1119,7 @@ func probeMillVersion(ctx context.Context, bin, dir string) string {
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	// A launcher's child may still keep stdout open.
-	if err := run(cmd); err != nil {
+	if err := run(ctx, cmd); err != nil {
 		return ""
 	}
 	for _, line := range strings.Split(out.String(), "\n") {
