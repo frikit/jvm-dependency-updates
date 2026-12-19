@@ -60,31 +60,131 @@ type mavenEnv struct {
 	// Maven version, and MAVEN_ARGS, which only Maven's bin/mvn reads, is
 	// not (maven-wrapper 3.3.2) (#54).
 	config bool
+	// script is that wrapper's mvnw or mvnw.cmd, "" for other launchers: the
+	// Unix mvnw finds the base folder from its own folder (baseDir).
+	script string
 }
 
 // envArgs returns the arguments Maven's launcher puts on Maven's command
-// line from the environment, and the variable they come from: MAVEN_CONFIG
-// for a JAR-based wrapper, else MAVEN_ARGS, which the mvn script of Maven
-// 3.9 and later adds (none for an earlier Maven).
-func (e mavenEnv) envArgs() ([]argToken, string) {
+// line from the environment, run in dir, and the variable they come from:
+// MAVEN_CONFIG for a JAR-based wrapper, else MAVEN_ARGS, which the mvn
+// script of Maven 3.9 and later adds (none for an earlier Maven).
+func (e mavenEnv) envArgs(dir string) ([]argToken, string) {
 	if e.config {
-		return e.splitEnvArgs(e.getenv("MAVEN_CONFIG")), fromConfigEnv
+		return e.splitEnvArgs(e.getenv("MAVEN_CONFIG"), dir), fromConfigEnv
 	}
 	if !readsMavenArgs(e.version) {
 		return nil, fromArgs
 	}
-	return e.splitEnvArgs(e.getenv("MAVEN_ARGS")), fromArgs
+	return e.splitEnvArgs(e.getenv("MAVEN_ARGS"), dir), fromArgs
 }
 
 // splitEnvArgs splits MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based wrapper,
-// as the launcher puts it on Maven's command line: the mvn script of Maven
-// 3.10.1 and later 3.x parses quotes in MAVEN_ARGS, earlier ones, Maven
-// 4.0.0-rc-7's and the wrapper's mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG)
-// split at white space (checked with the scripts of Maven 3.9.16, 3.10.0,
-// 3.10.1, 3.10.3 and 4.0.0-rc-7, and with Maven 3.9.9 and 3.10.3:
-// MAVEN_ARGS='-s "/a b/s.xml"') (#70).
-func (e mavenEnv) splitEnvArgs(s string) []argToken {
-	return splitMavenArgs(s, e.goos, !e.config && parsesQuotes(e.version))
+// as the launcher run in dir puts it on Maven's command line, and as Maven
+// 3 then reads it: the mvn script of Maven 3.10.1 and later 3.x parses
+// quotes in MAVEN_ARGS, earlier ones, Maven 4.0.0-rc-7's and the wrapper's
+// mvnw (maven-wrapper 3.3.2, $MAVEN_CONFIG) split at white space (checked
+// with the scripts of Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7,
+// and with Maven 3.9.9 and 3.10.3: MAVEN_ARGS='-s "/a b/s.xml"') (#70).
+// Where the Unix script of Maven 3 or the wrapper splits at white space,
+// the variable is unquoted, so the shell also expands file name patterns
+// in it, against dir (globArgs); 3.10.1's parser does not. Maven 3 then
+// runs every argument through CleanArgument (cleanTokens) (observed with
+// Maven 3.9.9 and 3.10.3) (#97).
+func (e mavenEnv) splitEnvArgs(s, dir string) []argToken {
+	quotes := !e.config && parsesQuotes(e.version)
+	args := splitMavenArgs(s, e.goos, quotes)
+	maven3 := e.version == "" || version.Compare(e.version, "4.0.0-alpha-1") < 0
+	if e.goos != "windows" && !quotes && (e.config || maven3) {
+		args = globArgs(args, dir)
+	}
+	if maven3 {
+		args = cleanTokens(args)
+	}
+	return args
+}
+
+// globArgs expands the file name patterns (*, ? and [...]) in args as sh
+// does for an unquoted variable, against dir: a word that names files
+// becomes their names, sorted, without those that start with a dot where
+// the pattern does not, and stays as written when it names none.
+func globArgs(args []argToken, dir string) []argToken {
+	var out []argToken
+	for _, a := range args {
+		if !strings.ContainsAny(a.value, "*?[") {
+			out = append(out, a)
+			continue
+		}
+		pattern := a.value
+		if !filepath.IsAbs(pattern) {
+			pattern = filepath.Join(dir, pattern)
+		}
+		matches, _ := filepath.Glob(pattern)
+		matches = slices.DeleteFunc(matches, func(m string) bool { return dotHidden(pattern, m) })
+		if len(matches) == 0 {
+			out = append(out, a)
+			continue
+		}
+		for _, m := range matches {
+			if !filepath.IsAbs(a.value) {
+				if rel, err := filepath.Rel(dir, m); err == nil {
+					m = rel
+				}
+			}
+			// Each name stands for itself: -s may take the first and leave
+			// the others to Maven.
+			out = append(out, argToken{m, m})
+		}
+	}
+	return out
+}
+
+// dotHidden reports whether the name match of the pattern has a part
+// that starts with a dot where the pattern's part does not: sh leaves such
+// names out ("*" does not match ".x").
+func dotHidden(pattern, match string) bool {
+	p := strings.Split(filepath.ToSlash(pattern), "/")
+	m := strings.Split(filepath.ToSlash(match), "/")
+	if len(p) != len(m) {
+		return false
+	}
+	for i := range p {
+		if strings.HasPrefix(m[i], ".") && !strings.HasPrefix(p[i], ".") {
+			return true
+		}
+	}
+	return false
+}
+
+// cleanTokens is cleanArgs for arguments as written: an argument that
+// CleanArgument joins holds the text of every argument it took.
+func cleanTokens(args []argToken) []argToken {
+	var out []argToken
+	var current *argToken
+	for _, a := range args {
+		if strings.HasPrefix(a.value, `"`) {
+			if current != nil {
+				out = append(out, *current)
+			}
+			current = &argToken{a.value[1:], a.raw}
+			if strings.HasSuffix(a.value, `"`) {
+				current.value = strings.TrimSuffix(current.value, `"`)
+				out = append(out, *current)
+				current = nil
+			}
+			continue
+		}
+		if current != nil {
+			current.value += " " + a.value
+			current.raw = strings.TrimSpace(current.raw + " " + a.raw)
+		} else {
+			out = append(out, a)
+		}
+	}
+	if current != nil {
+		out = append(out, *current)
+	}
+	return out
 }
 
 // parsesQuotes reports whether the Unix mvn script of the Maven version
@@ -95,8 +195,8 @@ func parsesQuotes(mavenVersion string) bool {
 }
 
 // envArgValues are the values of envArgs.
-func (e mavenEnv) envArgValues() []string {
-	tokens, _ := e.envArgs()
+func (e mavenEnv) envArgValues(dir string) []string {
+	tokens, _ := e.envArgs(dir)
 	var out []string
 	for _, a := range tokens {
 		out = append(out, a.value)
@@ -233,7 +333,11 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 // Every reader of MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME for a Maven build
 // takes its environment from here.
 func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
-	e.config = wrapperMain(wrapperScript(dir, l, e.goos, e.lookPath))
+	script := wrapperScript(dir, l, e.goos, e.lookPath)
+	e.config = wrapperMain(script)
+	if e.config {
+		e.script = script
+	}
 	// On Windows the rc files are mavenrc_pre.bat and .cmd whatever runs,
 	// which the JAR-based wrapper's mvnw.cmd calls too; it reads
 	// MAVEN_CONFIG from them.
@@ -320,30 +424,32 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	if !maven {
 		return files
 	}
-	interpolates := interpolatesArgs(env.version)
+	var config []argToken
+	configArgs := mavenConfigFile(dir, env)
+	for _, a := range configArgs {
+		config = append(config, argToken{a, a})
+	}
+	cfg := settingsOptions(config)
+	args := env.splitEnvArgs(env.getenv("MAVEN_ARGS"), dir)
+	if env.config {
+		// The wrapper passes MAVEN_CONFIG on itself, before the export's
+		// arguments, so nothing is passed again.
+		args, files.envArgs = env.splitEnvArgs(env.getenv("MAVEN_CONFIG"), dir), fromConfigEnv
+	}
+	var values []string
+	for _, a := range args {
+		values = append(values, a.value)
+	}
+	interpolate := func(p string) string { return p }
+	if interpolatesArgs(env.version) {
+		interpolate = mavenInterpolator(dir, home, env, configArgs, values)
+	}
 	expand := func(p string) string {
-		if interpolates {
-			p = strings.ReplaceAll(p, "${maven.multiModuleProjectDirectory}", dir)
-			p = strings.ReplaceAll(p, "${session.rootDirectory}", dir)
-			p = strings.ReplaceAll(p, "${user.home}", home)
-		}
+		p = interpolate(p)
 		if !filepath.IsAbs(p) && dir != "" {
 			p = filepath.Join(dir, p)
 		}
 		return filepath.Clean(p)
-	}
-	var config []argToken
-	if dir != "" {
-		for _, a := range mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version) {
-			config = append(config, argToken{a, a})
-		}
-	}
-	cfg := settingsOptions(config)
-	args := env.splitEnvArgs(env.getenv("MAVEN_ARGS"))
-	if env.config {
-		// The wrapper passes MAVEN_CONFIG on itself, before the export's
-		// arguments, so nothing is passed again.
-		args, files.envArgs = env.splitEnvArgs(env.getenv("MAVEN_CONFIG")), fromConfigEnv
 	}
 	cli := settingsOptions(args)
 	if cfg.user != "" {
@@ -367,7 +473,7 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	if !env.config {
 		var rest []string
 		for i, a := range args {
-			if !cli.used[i] {
+			if !cli.used[i] && a.raw != "" {
 				rest = append(rest, a.raw)
 			}
 		}
@@ -398,11 +504,7 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	addJVMProperties(jvm, jvmArgs(env.getenv("MAVEN_OPTS")), "")
 	p, ok := jvm["settings.security"]
 	property := p.value
-	var cli []string
-	if dir != "" {
-		cli = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
-	}
-	cli = append(cli, env.envArgValues()...)
+	cli := append(mavenConfigFile(dir, env), env.envArgValues(dir)...)
 	if v, set := defineOption(cli, "settings.security"); set {
 		property, ok = v, true
 	}
@@ -637,14 +739,162 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 	if dir == "" || !env.config && !readsMvnDir(env.version) {
 		return "", false
 	}
-	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "jvm.config"))
+	base := env.baseDir(dir)
+	data, err := os.ReadFile(filepath.Join(base, ".mvn", "jvm.config"))
 	if err != nil {
 		return "", false
 	}
 	if env.config || env.version != "" && version.Compare(env.version, "3.10.0") < 0 {
 		return string(data), true
 	}
-	return strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", dir, "$MAVEN_PROJECTBASEDIR", dir).Replace(string(data)), true
+	return strings.NewReplacer("${MAVEN_PROJECTBASEDIR}", base, "$MAVEN_PROJECTBASEDIR", base).Replace(string(data)), true
+}
+
+// baseDir is the folder whose .mvn/jvm.config and .mvn/maven.config Maven
+// reads for the build in dir, and which it names in
+// -Dmaven.multiModuleProjectDirectory: MAVEN_BASEDIR, else the nearest
+// folder at or above dir that has a .mvn folder, else dir. A JAR-based
+// wrapper's Unix mvnw searches from its own folder instead, so a module
+// below the wrapper gets the wrapper's (find_maven_basedir in the mvn
+// scripts of Maven 3.9.9 and 3.10.3 and in maven-wrapper 3.3.2's mvnw and
+// mvnw.cmd; observed with Maven 3.9.9, also under that wrapper from a
+// module) (#97).
+func (e mavenEnv) baseDir(dir string) string {
+	if v := e.getenv("MAVEN_BASEDIR"); v != "" {
+		if !filepath.IsAbs(v) && dir != "" {
+			v = filepath.Join(dir, v)
+		}
+		return filepath.Clean(v)
+	}
+	start := dir
+	if e.script != "" && e.goos != "windows" {
+		start = filepath.Dir(e.script)
+	}
+	if d := mvnFolder(start); d != "" {
+		return d
+	}
+	return start
+}
+
+// mvnFolder is the nearest folder at or above dir that has a .mvn folder,
+// "" if none.
+func mvnFolder(dir string) string {
+	if dir == "" {
+		return ""
+	}
+	for d := filepath.Clean(dir); ; {
+		if fi, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && fi.IsDir() {
+			return d
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return ""
+		}
+		d = parent
+	}
+}
+
+// mavenConfigFile returns the arguments of the .mvn/maven.config that
+// Maven reads for the build in dir: the base folder's (baseDir).
+func mavenConfigFile(dir string, env mavenEnv) []string {
+	if dir == "" {
+		return nil
+	}
+	return mavenConfigArgs(filepath.Join(env.baseDir(dir), ".mvn", "maven.config"), env.version)
+}
+
+// mavenInterpolator expands ${...} in an option value as Maven 3.9.2 and
+// later do for the build in dir (MavenCli.createInterpolator in 3.9.9):
+// session.topDirectory is dir, the folder Maven runs in;
+// session.rootDirectory the nearest folder at or above it with a .mvn
+// folder (with none Maven stops, and jvmup leaves it as written); then the
+// -D options of .mvn/maven.config and the command line (config and cli,
+// the later winning, themselves expanded); then Maven's system properties:
+// those of its JVM (JAVA_TOOL_OPTIONS, .mvn/jvm.config, MAVEN_OPTS),
+// maven.multiModuleProjectDirectory (baseDir), user.home and user.dir;
+// then env.* for the environment variables, upper-cased on Windows. A name
+// none of them has stays as written (observed with Maven 3.9.9: env.*, -D
+// in MAVEN_ARGS winning over .mvn/maven.config and MAVEN_OPTS, -D in a
+// parent's .mvn/jvm.config, session.topDirectory and session.rootDirectory
+// from a module) (#97).
+func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) func(string) string {
+	system := map[string]jvmProperty{}
+	// The JVM's own, which -D options replace; the launcher's last.
+	system["user.home"] = jvmProperty{value: home}
+	system["user.dir"] = jvmProperty{value: dir}
+	addJVMProperties(system, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "")
+	if text, ok := jvmConfig(dir, env); ok {
+		addJVMProperties(system, jvmArgs(text), "")
+	}
+	addJVMProperties(system, jvmArgs(env.getenv("MAVEN_OPTS")), "")
+	system["maven.multiModuleProjectDirectory"] = jvmProperty{value: env.baseDir(dir)}
+	user := defines(append(append([]string(nil), config...), cli...))
+	root := mvnFolder(dir)
+	// A value that names itself stays as written there, each name is
+	// expanded once, and a value stops growing at 64 KiB: a few lines that
+	// name each other many times over cannot exhaust memory (#97).
+	const maxExpanded = 64 << 10
+	var expand func(s string) string
+	done := map[string]string{}
+	active := map[string]bool{}
+	lookup := func(name string) (string, bool) {
+		switch name {
+		case "session.topDirectory":
+			return dir, dir != ""
+		case "session.rootDirectory":
+			return root, root != ""
+		}
+		if v, ok := done[name]; ok {
+			return v, true
+		}
+		v, ok := user[name]
+		if !ok {
+			var p jvmProperty
+			if p, ok = system[name]; ok {
+				v = p.value
+			}
+		}
+		if ok {
+			if active[name] {
+				return "", false
+			}
+			active[name] = true
+			v = expand(v)
+			delete(active, name)
+			done[name] = v
+			return v, true
+		}
+		if n, ok := strings.CutPrefix(name, "env."); ok && (env.goos != "windows" || n == strings.ToUpper(n)) {
+			if v := env.getenv(n); v != "" {
+				return v, true
+			}
+		}
+		return "", false
+	}
+	expand = func(s string) string {
+		var b strings.Builder
+		for b.Len() <= maxExpanded {
+			start := strings.Index(s, "${")
+			if start < 0 {
+				break
+			}
+			end := strings.IndexByte(s[start+2:], '}')
+			if end < 0 {
+				break
+			}
+			end += start + 2
+			b.WriteString(s[:start])
+			if v, ok := lookup(s[start+2 : end]); ok && b.Len()+len(v) <= maxExpanded {
+				b.WriteString(v)
+			} else {
+				b.WriteString(s[start : end+1])
+			}
+			s = s[end+1:]
+		}
+		b.WriteString(s)
+		return b.String()
+	}
+	return expand
 }
 
 // readsMvnDir reports whether the Maven of that version reads
@@ -858,8 +1108,8 @@ func ReadMavenInvocation(dir, mavenVersion string, l MavenLauncher) MavenInvocat
 
 func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	var inv MavenInvocation
-	inv.Config = mavenConfigArgs(filepath.Join(dir, ".mvn", "maven.config"), env.version)
-	inv.Args = env.envArgValues()
+	inv.Config = mavenConfigFile(dir, env)
+	inv.Args = env.envArgValues(dir)
 	jvm := map[string]jvmProperty{}
 	if text, ok := jvmConfig(dir, env); ok {
 		addJVMProperties(jvm, jvmArgs(text), "")

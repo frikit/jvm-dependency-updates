@@ -17,12 +17,14 @@ const ProxyFile = "proxy.json"
 // ProxyKeys are the JVM system properties that choose a proxy: those the
 // JDK's default ProxySelector reads (which Gradle and coursier use), the
 // proxy credentials Gradle reads, user.name, the JDK's SOCKS user, and
-// java.home, whose conf/net.properties holds the JDK's defaults for them.
+// java.home, whose conf/net.properties holds the JDK's defaults for them;
+// and http.maxRedirects, the redirect limit of the JDK's HTTP client, over
+// which sbt's Ivy reads (useCoursier := false) (#97).
 var ProxyKeys = []string{
 	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
 	"https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
 	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-	"user.name", "java.home",
+	"user.name", "java.home", "http.maxRedirects",
 }
 
 // CoursierRetryKeys are the system properties that tune coursier's retries

@@ -283,7 +283,8 @@ object JvmupCredentials {
     } catch { case NonFatal(_) => None }
 }
 
-// The proxy system properties of sbt's JVM, which coursier uses, wherever
+// The proxy system properties of sbt's JVM, which coursier uses, and the
+// JDK's redirect limit, which Ivy's requests follow, wherever
 // the launcher took them from (.jvmopts, .sbtopts, the global sbtopts,
 // JAVA_OPTS, SBT_OPTS), written to a file jvmup created for them: they may
 // hold a proxy password. jvmup reads the same keys (extract.ProxyKeys and
@@ -293,7 +294,7 @@ object JvmupProxy {
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
     "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-    "user.name", "java.home"
+    "user.name", "java.home", "http.maxRedirects"
   ) ++ Seq(
     // coursier's retry settings, under the names sbt's shaded coursier
     // reads (extract.CoursierRetryKeys).

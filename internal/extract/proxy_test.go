@@ -21,6 +21,8 @@ func TestReadProxyProperties(t *testing.T) {
 			"JVMProperties[coursier.exception-retry coursier.max-http-retry-after lmcoursier.internal.shaded.coursier.exception-retry]"},
 		{"Gradle's retry settings are kept", `{"org.gradle.internal.repository.max.tentatives":"5","org.gradle.internal.repository.initial.backoff":"10","org.gradle.internal.network.retry.max.attempts":"2"}`, true,
 			"JVMProperties[org.gradle.internal.repository.initial.backoff org.gradle.internal.repository.max.tentatives]"},
+		// The JDK's redirect limit, for sbt's Ivy (#97).
+		{"the JDK's redirect limit is kept", `{"http.maxRedirects":"3","http.keepAlive":"false"}`, true, "JVMProperties[http.maxRedirects]"},
 		{"empty file: the exporter wrote nothing", "", false, "JVMProperties[]"},
 		{"broken", `{"https.proxyPassword":"pw-secret"`, false, "JVMProperties[]"},
 		{"not an object", `null`, false, "JVMProperties[]"},
