@@ -64,8 +64,17 @@ func TestReadTOML(t *testing.T) {
 		{"literal string keeps \\u", `a = '\u00e9'` + "\n", `a="\\u00e9"`},
 		{"literal strings keep any backslash", `a = '\e\x41\q'` + "\nb = '''\\q'''\n", `a="\\e\\x41\\q" b="\\q"`},
 		{"line-ending backslash", "a = \"\"\"x \\  \r\n\n   y\\\n\"\"\"\nb = 1\n", `a="x y" b="1"`},
-		{"repeated key keeps the last", "a = 1\na = 2\n", `a="2"`},
+		// Pants 2.33.2 reads arrays and inline tables nested 79 deep, and
+		// keys and table names of 79 parts (#108).
 		{"deep but allowed", "a = " + strings.Repeat("[", maxTOMLDepth) + strings.Repeat("]", maxTOMLDepth) + "\n", `a=[]`},
+		{"deep tables but allowed", "a = " + strings.Repeat("{b=", maxTOMLDepth) + "'x'" + strings.Repeat("}", maxTOMLDepth) + "\n", "a" + strings.Repeat(".b", maxTOMLDepth) + `="x"`},
+		{"long key but allowed", strings.Repeat("a.", maxTOMLKey-1) + "a = 'x'\n", strings.Repeat("a.", maxTOMLKey-1) + `a="x"`},
+		{"long table name but allowed", "[" + strings.Repeat("a.", maxTOMLKey-1) + "a]\n", strings.Repeat("a.", maxTOMLKey-1) + `a={}`},
+		// Tab, and line breaks in multi-line strings, are not control
+		// characters that TOML 1.0 refuses; C1 controls are not either.
+		// Pants 2.33.2 skips a byte order mark at the start (#108).
+		{"byte order mark", "\ufeff[a]\nb = 1\n", `a.b="1"`},
+		{"tabs and line breaks", "a = \"x\ty\" # c\td\r\nb = '''\nx\ty\n'''\nc = \"\u0085\"\nd = \"\"\"x\\\r\n  y\"\"\"\n", "a=\"x\\ty\" b=\"x\\ty\\n\" c=\"\\u0085\" d=\"xy\""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m, err := readTOML("pants.toml", tc.in)
@@ -102,10 +111,42 @@ func TestReadTOMLErrors(t *testing.T) {
 		{"inline table missing comma", "a = { b = '1' c = '2' }\n", "pants.toml:1: expected , or } in inline table"},
 		{"inline table bad key", "a = { = 1 }\n", "pants.toml:1: expected a key"},
 		{"inline table bad value", "a = { b = }\n", "pants.toml:1: expected a value"},
-		{"too deep", "a = " + strings.Repeat("[", maxTOMLDepth+1), "nested deeper than 64"},
-		{"too deep tables", "a = " + strings.Repeat("{b=", maxTOMLDepth+1), "nested deeper than 64"},
-		// A byte order mark is not skipped; Python's TOML readers reject it too.
-		{"byte order mark", "\ufeff[a]\n", "pants.toml:1: expected a key"},
+		// Pants 2.33.2 fails at 80 levels, and at keys or table names of
+		// 80 parts (#108).
+		{"too deep", "a = " + strings.Repeat("[", maxTOMLDepth+1), "pants.toml:1: arrays and inline tables nested deeper than 79"},
+		{"too deep tables", "a = " + strings.Repeat("{b=", maxTOMLDepth+1), "nested deeper than 79"},
+		{"too deep mixed", "a = " + strings.Repeat("[{b=", (maxTOMLDepth+1)/2), "nested deeper than 79"},
+		{"too long key", strings.Repeat("a.", maxTOMLKey) + "a = 1\n", "pants.toml:1: a key or table name of more than 79 parts"},
+		{"too long table name", "[" + strings.Repeat("a.", maxTOMLKey) + "a]\n", "more than 79 parts"},
+		{"too long key in an inline table", "x = {" + strings.Repeat("a.", maxTOMLKey) + "a = 1}\n", "more than 79 parts"},
+		// A control character other than tab fails a string or comment
+		// in Pants 2.33.2, and so does text that is not UTF-8 (#108).
+		{"control in a basic string", "\na = \"x\x01y\"\n", "pants.toml:2: control character in a string"},
+		{"nul in a basic string", "a = \"x\x00y\"\n", "control character in a string"},
+		{"escape character in a basic string", "a = \"x\x1by\"\n", "control character in a string"},
+		{"delete in a basic string", "a = \"x\x7fy\"\n", "control character in a string"},
+		{"carriage return in a basic string", "a = \"x\ry\"\n", "control character in a string"},
+		{"control in a literal string", "a = 'x\x01y'\n", "control character in a string"},
+		{"carriage return in a literal string", "a = 'x\ry'\n", "control character in a string"},
+		{"control in a multi-line string", "a = \"\"\"\nx\x0by\"\"\"\n", "pants.toml:2: control character in a string"},
+		{"bare carriage return in a multi-line string", "a = \"\"\"x\ry\"\"\"\n", "control character in a string"},
+		{"control in a multi-line literal string", "a = '''x\x7fy'''\n", "control character in a string"},
+		{"bare carriage return in a multi-line literal string", "a = '''x\ry'''\n", "control character in a string"},
+		{"control in a quoted key", "\"a\x01\" = 1\n", "control character in a string"},
+		{"control in a string in an array", "a = [\n  'x',\n  'y\x02',\n]\n", "pants.toml:3: control character in a string"},
+		{"control in a comment", "a = 1\n# x\x01y\n", "pants.toml:2: control character in a comment"},
+		{"delete in a comment", "a = 1 # x\x7f\n", "pants.toml:1: control character in a comment"},
+		{"control in a comment in an array", "a = [ # x\x01\n  'y',\n]\n", "pants.toml:1: control character in a comment"},
+		{"control in a comment before another error", "# \x01\na = \n", "pants.toml:1: control character in a comment"},
+		{"bare carriage return", "a = 1\rb = 2\n", "pants.toml:1: a carriage return without a line feed"},
+		{"bare carriage return after a line-ending backslash", "a = \"\"\"x\\\n\ry\"\"\"\n", "pants.toml:2: control character in a string"},
+		{"control after a bare value", "a = 1\x0b\n", "pants.toml:1: control character in a value"},
+		{"control in a bare value", "a = tr\x01ue\n", "control character in a value"},
+		{"control in a bare value in an array", "a = [1\x7f]\n", "control character in a value"},
+		{"not UTF-8", "a = 'x'\nb = 'y\xffz'\n", "pants.toml:2: not valid UTF-8"},
+		{"not UTF-8 in a comment", "# \xc3\n", "pants.toml:1: not valid UTF-8"},
+		// A byte order mark is skipped only at the start, as in Pants 2.33.2.
+		{"byte order mark after the start", "[a]\n\ufeffb = 1\n", "pants.toml:2: expected a key"},
 		// Pants 2.33.2 reads TOML 1.0 (the toml crate 0.8): any other
 		// escape fails the file, TOML 1.1's \e and \xHH too (#95).
 		{"escape e", `a = "x\e"` + "\n", "pants.toml:1: invalid escape sequence"},
@@ -130,6 +171,83 @@ func TestReadTOMLErrors(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A key or table that a TOML file defines twice fails it in Pants 2.33.2,
+// whose toml_edit 0.22 follows TOML 1.0 (#108). Each case was run with
+// Pants 2.33.2; ok is whether Pants reads the file.
+func TestReadTOMLDefinedOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, in string
+		ok       bool
+	}{
+		{"repeated key", "[x]\na = 1\na = 2\n", false},
+		{"repeated key at the top", "a = 1\na = 2\n", false},
+		{"bare and quoted key", "a = 1\n\"a\" = 2\n", false},
+		{"literal and basic key", "'k' = 1\n\"k\" = 2\n", false},
+		{"escaped key", "\"\\u0061\" = 1\na = 2\n", false},
+		{"empty key twice", "\"\" = 1\n'' = 2\n", false},
+		{"quoted dot and dotted key", "\"a.b\" = 1\na.b = 2\n", true},
+		{"repeated table", "[x]\na = 1\n[x]\nb = 2\n", false},
+		{"repeated table, spaced", "[x . a]\n[ x.a ]\n", false},
+		{"table again after a sub-table", "[x]\n[x.a]\n[x]\n", false},
+		{"sub-table, then its parent", "[x.a]\nb = 1\n[x]\nc = 2\n", true},
+		{"parents after sub-tables", "[x.a.b]\n[x.a]\n[x.a.c]\n[x]\n", true},
+		{"key, then a table of that name", "z = 1\n[z]\n", false},
+		{"key, then a table under it", "[x]\na = 1\n[x.a.b]\n", false},
+		{"dotted keys, then a table of that name", "[x]\na.b = 1\n[x.a]\n", false},
+		{"dotted keys, then a deeper table of that name", "[x]\na.b.c = 1\n[x.a.b]\n", false},
+		{"dotted keys, then a table under them", "[x]\na.b = 1\n[x.a.c]\nd = 1\n[x.a.e]\n", true},
+		{"dotted keys at the top, then a table under them", "a.b = 1\n[a.c]\n", true},
+		{"dotted siblings", "[x]\na.b = 1\na.c = 2\n", true},
+		{"dotted key under a value", "[x]\na.b = 1\na.b.c = 2\n", false},
+		{"dotted key into a table", "[x.a]\nb = 1\n[x]\na.c = 2\n", false},
+		{"dotted key into a named table", "[x.a.b]\nc = 1\n[x]\na.d = 2\n", false},
+		{"dotted key through a named table", "[x.a.b]\n[x]\na.e.f = 1\n", true},
+		{"dotted key beside a named table", "[x.a.b]\n[x]\nc.d = 1\n", true},
+		{"dotted key into an inline table", "[x]\na = {b = 1}\na.c = 2\n", false},
+		{"table of an inline table", "[x]\na = {b = 1}\n[x.a]\n", false},
+		{"table of an empty inline table", "[x]\na = {}\n[x.a]\n", false},
+		{"table under an inline table", "[x]\na = {b = 1}\n[x.a.c]\n", false},
+		{"repeated key in an inline table", "a = {b = 1, b = 2}\n", false},
+		{"repeated key in a nested inline table", "a = {b = {c = 1, c = 2}}\n", false},
+		{"repeated key in an inline table in an array", "a = [{b = 1}, {b = 2, b = 3}]\n", false},
+		{"inline tables in an array", "a = [{b = 1}, {b = 2}]\n", true},
+		{"dotted keys in an inline table", "a = {b.c = 1, b.d.e = 2}\n", true},
+		{"dotted key, then the key, in an inline table", "a = {b.c = 1, b = 2}\n", false},
+		{"key, then a dotted key, in an inline table", "a = {b = 1, b.c = 2}\n", false},
+		{"dotted key into an inline value", "a = {b = {c = 1}, b.d = 2}\n", false},
+		{"arrays of tables", "[[x]]\na = 1\n[[x]]\na = 2\n", true},
+		{"sub-tables of arrays of tables", "[[x]]\n[x.y]\na = 1\n[[x]]\n[x.y]\na = 2\n[[x.y.z]]\n[[x.y.z]]\n", true},
+		{"repeated sub-table of an array table", "[[x]]\n[x.y]\n[x.y]\n", false},
+		{"array of tables, then a table", "[[x]]\na = 1\n[x]\n", false},
+		{"table, then an array of tables", "[x.a]\n[[x.a]]\n", false},
+		{"named table, then an array of tables", "[x.a.b]\n[[x.a]]\n", false},
+		{"value, then an array of tables", "[x]\na = 1\n[[x.a]]\n", false},
+		{"array, then an array of tables", "[x]\na = []\n[[x.a]]\n", false},
+		{"dotted keys, then an array of tables", "[x]\na.b = 1\n[[x.a]]\n", false},
+		{"dotted keys, then an array of tables under them", "[x]\na.b = 1\n[[x.a.c]]\n", true},
+		{"dotted key into an array table", "[[x.a]]\nb = 1\n[x]\na.c = 2\n", false},
+		{"dotted key through an array table", "[[x.a]]\nb = 1\n[x]\na.c.d = 2\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readTOML("pants.toml", tc.in)
+			if tc.ok && err != nil {
+				t.Fatal(err)
+			}
+			if !tc.ok && (err == nil || !strings.Contains(err.Error(), "defined twice") && !strings.Contains(err.Error(), "holds a value")) {
+				t.Fatalf("got %v", err)
+			}
+		})
+	}
+	// The error is at the line of the second key, and never quotes it.
+	_, err := readTOML("pants.toml", "[coursier]\n\"https://user:secret@repo.example/m2\" = 1\n\n\"https://user:secret@repo.example/m2\" = 2\n")
+	if err == nil || err.Error() != "pants.toml:4: a key is defined twice" {
+		t.Errorf("got %v", err)
+	}
+	if _, err := readTOML("pants.toml", "[a]\n\n[a]\n"); err == nil || err.Error() != "pants.toml:3: a table is defined twice" {
+		t.Errorf("got %v", err)
 	}
 }
 

@@ -431,15 +431,23 @@ or YAML map takes its last value, as in Pants, but a `null` or a value
 Pants refuses under a key that a later entry replaces still stops Pants
 (checked with Pants 2.33.2). A
 YAML list read without a trail takes every item as a string, as
-Pants' YAML reader does. YAML that Pants
+Pants' YAML reader does. A YAML map key that is empty (`{: x}`, `: x`)
+and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
+Pants; a quoted empty key (`{'': x}`) is read. YAML that Pants
 reads and jvmup does not (anchors, aliases, tags, complex keys such as
 `? key` or `[[a]: x]`) is skipped with a
 warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
-`\e` and `\xHH` or `\q`, makes the file invalid. Pants then fails: jvmup
+`\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
+defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
+dotted key `x.a.b`), a control character other than tab in a string,
+comment or bare value (a carriage return only before a line feed), and text that is
+not UTF-8, and arrays and inline tables nested 80 deep or a key or table
+name of 80 parts (79 are read). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
-file (checked with Pants 2.33.2). When jvmup cannot read `[coursier].repos`,
+file (checked with Pants 2.33.2). A byte order mark at the start of a
+TOML file is skipped, as in Pants. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
 way, or skips them past its limits, every dependency is unchecked
 (`jvmup stops: …`): the repositories or proxy it would fall back to

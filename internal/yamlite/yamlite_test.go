@@ -142,6 +142,8 @@ func TestUnsupported(t *testing.T) {
 		"a: [[x]: 1]\n":     true,
 		"a: [? x : 1]\n":    true,
 		"a: [: x]\n":        false,
+		"a: {: x}\n":        false,
+		": x\n":             false,
 		"a: [k: &v x]\n":    true,
 		"a: [k: @x]\n":      false,
 	} {
