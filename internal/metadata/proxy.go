@@ -54,7 +54,9 @@ type proxyDef struct {
 type proxyChallenge int
 
 const (
-	// preemptive: with every request (coursier, Gradle, sbt, Wagon).
+	// preemptive: with every request (coursier, sbt, Wagon), unless the tool
+	// holds them back (wire.proxyHeld: Gradle, and Bazel's maven and gradle
+	// resolvers).
 	preemptive proxyChallenge = iota
 	// challengeOnce: after the proxy answered a request without them with
 	// HTTP 407, then with every later request of that repository through
@@ -1416,13 +1418,14 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 }
 
 // withholdsProxyAuth reports whether the HTTP proxy of u's route has
-// credentials that wait for it to ask.
-func (s *settings) withholdsProxyAuth(u *url.URL, repoID string) bool {
+// credentials that wait for it to ask; held says that the tool holds every
+// proxy's credentials back (wire.proxyHeld).
+func (s *settings) withholdsProxyAuth(u *url.URL, repoID string, held bool) bool {
 	if s.proxyEnv {
 		return false
 	}
 	r, err := s.route(u, repoID)
-	return err == nil && r.http != nil && r.http.proxy.User != nil && r.http.challenge != preemptive
+	return err == nil && r.http != nil && r.http.proxy.User != nil && (held || r.http.challenge != preemptive)
 }
 
 // proxyName names a SOCKS proxy and where it was set.

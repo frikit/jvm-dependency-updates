@@ -402,10 +402,21 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		jvm                         model.JVMProperties
 		want                        []string
 		ok                          bool
+		err                         string // in the error
 	}{
-		{name: "Gradle", tool: "gradle", version: "9.9.4", want: []string{ascii}, ok: true},
-		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{ascii}},
-		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", want: []string{"CONNECT " + ascii}},
+		// Gradle sends them only once the proxy asks (observed with 9.9.4,
+		// #105).
+		{name: "Gradle", tool: "gradle", version: "9.9.4", challenge: plain, accept: ascii, want: []string{"", ascii}, ok: true},
+		{name: "Gradle: none to a proxy that does not ask", tool: "gradle", version: "9.9.4", want: []string{""}, ok: true},
+		{name: "Gradle ignores the charset", tool: "gradle", challenge: utf8Challenge, want: []string{"", ascii}},
+		{name: "Gradle CONNECT", tool: "gradle", scheme: "https", challenge: plain, accept: ascii, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "Gradle CONNECT: none to a proxy that does not ask", tool: "gradle", scheme: "https", want: []string{"CONNECT "}},
+		// Gradle reads the 407 as Apache HttpClient 4.5 does (observed with
+		// 9.9.4).
+		{name: "Gradle answers a malformed Basic", tool: "gradle", challenge: `Basic realm="p`, accept: ascii, want: []string{"", ascii}, ok: true},
+		{name: "Gradle: no answer to Negotiate, Basic in one header", tool: "gradle", challenge: `Negotiate, Basic realm="p"`, accept: ascii, want: []string{""}, err: "not where the build tool reads one"},
+		{name: "Gradle CONNECT answers a malformed Basic", tool: "gradle", scheme: "https", challenge: `Basic realm="p`, accept: ascii, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "Gradle CONNECT: no answer to Negotiate, Basic in one header", tool: "gradle", scheme: "https", challenge: `Negotiate, Basic realm="p"`, accept: ascii, want: []string{"CONNECT "}, err: "not where the build tool reads one"},
 		// Maven 3.9 and later send settings.xml proxy credentials only
 		// once the proxy asks (observed with 3.9.11 and 3.10.3).
 		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", maven: true, challenge: plain, accept: latin1, want: []string{"", latin1}, ok: true},
@@ -470,7 +481,7 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 			scheme := cmp.Or(tc.scheme, "http")
 			c := NewClient(opts)
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://repo.example.invalid/m2/"}, "g", "a")
-			if (err == nil) != tc.ok {
+			if (err == nil) != tc.ok || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
 				t.Errorf("error %v", err)
 			}
 			if err != nil && strings.Contains(err.Error(), "pé") {
@@ -493,7 +504,15 @@ func TestProxyCredentialsNotRedirected(t *testing.T) {
 		fmt.Fprint(w, fixture)
 	}))
 	defer direct.Close()
+	var asked []string
 	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.Header.Get("Proxy-Authorization"))
+		// Gradle sends them only once the proxy asks (#105).
+		if r.Header.Get("Proxy-Authorization") == "" {
+			w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
+			w.WriteHeader(http.StatusProxyAuthRequired)
+			return
+		}
 		http.Redirect(w, r, direct.URL+"/m2/g/a/maven-metadata.xml", http.StatusFound)
 	}))
 	defer p.Close()
@@ -505,6 +524,9 @@ func TestProxyCredentialsNotRedirected(t *testing.T) {
 	}
 	if leaked != nil {
 		t.Errorf("the repository got %q", leaked)
+	}
+	if len(asked) != 2 || asked[1] == "" {
+		t.Errorf("the proxy got %q, want none, then the credentials", asked)
 	}
 }
 

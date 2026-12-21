@@ -226,6 +226,10 @@ func (c *Client) init() {
 		if m, _ := ctx.Value(connectKey{}).(connectMode); m == connectWithheld {
 			return nil, nil
 		}
+		// An answer to a 407 (proxyAnswer) goes as it was worked out.
+		if v, ok := ctx.Value(connectAuthKey{}).(string); ok && v != "" {
+			return http.Header{"Proxy-Authorization": {v}}, nil
+		}
 		// net/http tunnels only to https:// repositories.
 		if v := c.proxyAuthorization(ctx, "https"); v != "" {
 			return http.Header{"Proxy-Authorization": {v}}, nil
@@ -235,7 +239,7 @@ func (c *Client) init() {
 	// It runs where the connection is dialled, which may outlive the
 	// request: what it found goes back in the error, never into shared
 	// state.
-	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, _ *http.Request, resp *http.Response) error {
+	t.OnProxyConnectResponse = func(ctx context.Context, proxyURL *url.URL, connectReq *http.Request, resp *http.Response) error {
 		m, tracked := ctx.Value(connectKey{}).(connectMode)
 		if m != connectWithheld {
 			c.noteProxyChallenge(ctx, c.proxyCharsetKey("https", proxyURL.Host), resp)
@@ -244,7 +248,11 @@ func (c *Client) init() {
 			_, text, _ := strings.Cut(resp.Status, " ")
 			ch := resp.Header.Values("Proxy-Authenticate")
 			rt, _ := ctx.Value(routeKey{}).(route)
-			return &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).forProxy(rt.http).asksForBasic(ch, false)}
+			pc := &proxyChallengeError{text: text, challenges: ch, sent: m == connectSent, basic: c.requestWire(ctx).forProxy(rt.http).asksForBasic(ch, false)}
+			if connectReq != nil {
+				pc.auth = connectReq.Header.Get("Proxy-Authorization")
+			}
+			return pc
 		}
 		return nil
 	}
@@ -501,7 +509,6 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return r.base(req)
 	}
 	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
-	_, utf8 := r.c.proxyUTF8.Load(charsetKey)
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
@@ -512,8 +519,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// 407, a request to another host carried it at once).
 		asked = strings.ToLower(req.URL.Scheme) + "\x00" + d.proxy.Host
 	}
-	// The maven and gradle resolvers of rules_jvm_external (wire.proxyHeld)
-	// send them as Maven's native transport does.
+	// Gradle and the maven and gradle resolvers of rules_jvm_external
+	// (wire.proxyHeld) send them as Maven's native transport does.
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
 	mode := d.challenge
 	held := mode == preemptive && r.c.requestWire(req.Context()).proxyHeld
@@ -524,11 +531,20 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		// it shares an HttpContext between a repository's requests then,
 		// and gives each request a new one otherwise
 		// (ApacheCommonsHttpClient in Gradle 9.5; observed with Gradle
-		// 9.9.4 through a logging proxy: a repository without credentials
-		// was asked for the proxy's again at each request).
-		if b := r.c.settings.bazel; b != nil && b.resolver == "gradle" {
+		// 9.9.4 through a logging proxy, for http:// requests and CONNECT
+		// tunnels: a repository without credentials, or with only a user
+		// and password in its URL, was asked for the proxy's again at each
+		// request; one with a username and password, or with an HTTP
+		// header, was not; the export passes no HTTP header credentials on,
+		// so those repositories wait for a 407 at each request here).
+		if b := r.c.settings.bazel; r.c.opts.Tool == "gradle" || b != nil && b.resolver == "gradle" {
 			if has, _ := req.Context().Value(repoCredentialsKey{}).(bool); !has {
 				mode = challengeEach
+			}
+			// Per repository: two of one name at different URLs, in
+			// different projects, are two.
+			if repo, ok := req.Context().Value(repoCtxKey{}).(model.Repository); ok {
+				asked += "\x00" + repo.URL
 			}
 		}
 	}
@@ -553,22 +569,40 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			r.c.proxyAsked.Store(asked, true)
 		}
 	}
+	// A tool that follows the charset of a 407 (noteProxyChallenge) answers
+	// each 407 to credentials it sent in that 407's charset: jvmup sends
+	// them once more when that changes their bytes, and never the same
+	// bytes twice in a row. (The JDK's HttpURLConnection and HttpClient,
+	// with an Authenticator that always answers, repeat the same bytes up
+	// to their retry limits, 20 and 3 retries in JDK 21 and 25; the tools'
+	// own Authenticators decide how often, and jvmup does not follow
+	// that.)
 	if strings.EqualFold(req.URL.Scheme, "https") {
 		// A CONNECT tunnel: GetProxyConnectHeader sends the credentials,
 		// OnProxyConnectResponse notes the challenge of a 407.
-		if mode == preemptive {
-			resp, err := r.base(req)
-			if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
-				return r.base(req)
+		with := func(m connectMode, auth string) *http.Request {
+			ctx := context.WithValue(req.Context(), connectKey{}, m)
+			if auth != "" {
+				ctx = context.WithValue(ctx, connectAuthKey{}, auth)
+			}
+			return req.WithContext(ctx)
+		}
+		var pc *proxyChallengeError
+		answer := "" // the answer to the 407 of a CONNECT without them
+		// The credentials the dial sent, against the answer to their 407.
+		resend := func(resp *http.Response, err error) (*http.Response, error) {
+			if errors.As(err, &pc) && pc.auth != "" {
+				if a := r.c.proxyAnswer(req.Context(), "https", pc.challenges, false); a != "" && a != pc.auth {
+					return r.base(with(connectSent, a))
+				}
 			}
 			return resp, err
 		}
-		with := func(m connectMode) *http.Request {
-			return req.WithContext(context.WithValue(req.Context(), connectKey{}, m))
+		if mode == preemptive {
+			return resend(r.base(with(connectSent, "")))
 		}
-		var pc *proxyChallengeError
 		if withhold {
-			resp, err := r.base(with(connectWithheld))
+			resp, err := r.base(with(connectWithheld, ""))
 			if !errors.As(err, &pc) {
 				return resp, err
 			}
@@ -579,44 +613,58 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				r.c.noteProxyChallenge(req.Context(), charsetKey, &http.Response{StatusCode: http.StatusProxyAuthRequired,
 					Header: http.Header{"Proxy-Authenticate": pc.challenges}})
 			}
+			answer = r.c.proxyAnswer(req.Context(), "https", pc.challenges, false)
 		}
-		resp, err := r.base(with(connectSent))
-		if _, now := r.c.proxyUTF8.Load(charsetKey); err != nil && !utf8 && now {
-			resp, err = r.base(with(connectSent))
-		}
+		resp, err := resend(r.base(with(connectSent, answer)))
 		settle(err == nil || errors.As(err, &pc), err != nil)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
 	// so that a redirect does not take them along.
-	send := func(auth bool) (*http.Response, error) {
+	var resp *http.Response
+	var last string // the credentials sent last
+	send := func(auth string) (*http.Response, error) {
 		out := req.Clone(req.Context())
-		if auth {
-			out.Header.Set("Proxy-Authorization", r.c.proxyAuthorization(req.Context(), req.URL.Scheme))
+		if last = auth; auth != "" {
+			out.Header.Set("Proxy-Authorization", auth)
 		}
 		return r.base(out)
 	}
-	resp, err := send(!withhold)
+	is407 := func() bool { return err == nil && resp.StatusCode == http.StatusProxyAuthRequired }
+	answer := func() string {
+		return r.c.proxyAnswer(req.Context(), req.URL.Scheme, resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2)
+	}
+	drain := func() {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+	}
+	first := ""
+	if !withhold {
+		first = r.c.proxyAuthorization(req.Context(), req.URL.Scheme)
+	}
+	resp, err = send(first)
 	sent := !withhold
-	if withhold && err == nil && resp.StatusCode == http.StatusProxyAuthRequired && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
+	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
-		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-		resp.Body.Close()
-		resp, err = send(true)
+		a := answer()
+		drain()
+		resp, err = send(a)
 		sent = true
+	}
+	if sent && is407() {
+		r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
+		if a := answer(); a != last {
+			drain()
+			if resp, err = send(a); is407() {
+				// The next request starts from the charset of this 407.
+				r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
+			}
+		}
 	}
 	if err == nil {
 		settle(sent, resp.StatusCode == http.StatusProxyAuthRequired)
-	}
-	if err == nil && resp.StatusCode == http.StatusProxyAuthRequired && !utf8 {
-		r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
-		if _, now := r.c.proxyUTF8.Load(charsetKey); now {
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-			resp.Body.Close()
-			return send(true)
-		}
 	}
 	return resp, err
 }
@@ -628,6 +676,10 @@ type repoCredentialsKey struct{}
 // connectKey holds the connectMode of a CONNECT whose proxy credentials
 // wait for the proxy to ask.
 type connectKey struct{}
+
+// connectAuthKey holds the Proxy-Authorization a CONNECT answers a 407
+// with (Client.proxyAnswer).
+type connectAuthKey struct{}
 
 type connectMode int
 
@@ -647,6 +699,8 @@ type proxyChallengeError struct {
 	// basic says that the challenges ask the tool for Basic
 	// authentication (wire.asksForBasic).
 	basic bool
+	// auth is the Proxy-Authorization the CONNECT carried, "" for none.
+	auth string
 }
 
 func (e *proxyChallengeError) Error() string {
@@ -696,9 +750,31 @@ func (c *Client) proxyAuthorization(ctx context.Context, scheme string) string {
 	return c.requestWire(ctx).proxyAuth(d.proxy.User.Username(), pass, utf8)
 }
 
-// noteProxyChallenge remembers that the proxy of key (proxyCharsetKey)
-// asked for UTF-8 credentials, when the tool follows that and its
-// credentials then change.
+// proxyAnswer is the Proxy-Authorization the tool answers a 407 with
+// challenges ch with, for the request in ctx to a URL of scheme: in the
+// charset ch asks for when the tool follows that (noteProxyChallenge),
+// else as proxyAuthorization. It is worked out from ch, not from what
+// other requests noted since. h2 says that the 407 came over HTTP/2
+// (wire.asksForBasic); a CONNECT's never does.
+func (c *Client) proxyAnswer(ctx context.Context, scheme string, ch []string, h2 bool) string {
+	rt, ok := ctx.Value(routeKey{}).(route)
+	w := c.requestWire(ctx).forProxy(rt.http)
+	if !ok || rt.http == nil || rt.http.proxy.User == nil || !w.proxyChallenge || !w.asksForBasic(ch, h2) {
+		return c.proxyAuthorization(ctx, scheme)
+	}
+	pass, _ := rt.http.proxy.User.Password()
+	return w.proxyAuth(rt.http.proxy.User.Username(), pass, w.basicUTF8(ch, h2))
+}
+
+// noteProxyChallenge remembers the charset that the 407 resp of the proxy
+// of key (proxyCharsetKey) asks for, when the tool follows it and its
+// credentials change with it: UTF-8 when the Basic challenge has
+// charset="UTF-8", else the tool's own. The JDK answers each 407 in that
+// 407's charset, and keeps it for the next requests until another 407
+// (observed with JDK 21 and 25, HttpURLConnection and HttpClient, through
+// a logging proxy: after a 407 for UTF-8 was answered, a 407 that names no
+// charset was answered in ISO-8859-1, and a later 407 for UTF-8 in UTF-8
+// again). A 407 the tool does not answer with Basic changes nothing.
 func (c *Client) noteProxyChallenge(ctx context.Context, key string, resp *http.Response) {
 	if resp.StatusCode != http.StatusProxyAuthRequired {
 		return
@@ -708,13 +784,19 @@ func (c *Client) noteProxyChallenge(ctx context.Context, key string, resp *http.
 		return
 	}
 	w := c.requestWire(ctx).forProxy(rt.http)
-	if !w.proxyChallenge || !w.basicUTF8(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
+	ch := resp.Header.Values("Proxy-Authenticate")
+	if !w.proxyChallenge || !w.asksForBasic(ch, resp.ProtoMajor == 2) {
 		return
 	}
 	user := rt.http.proxy.User.Username()
 	pass, _ := rt.http.proxy.User.Password()
-	if w.proxyAuth(user, pass, true) != w.proxyAuth(user, pass, false) {
+	if w.proxyAuth(user, pass, true) == w.proxyAuth(user, pass, false) {
+		return
+	}
+	if w.basicUTF8(ch, resp.ProtoMajor == 2) {
 		c.proxyUTF8.Store(key, true)
+	} else {
+		c.proxyUTF8.Delete(key)
 	}
 }
 
@@ -1118,6 +1200,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	sc.scalafmt = repo.Client == model.ClientScalafmtDynamic
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
+	// Gradle keeps a proxy's answer for a repository with credentials of
+	// its own, whether or not its URL's user and password win over them,
+	// and not for one with only those (roundTrip).
+	has := cred.sends()
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic
@@ -1125,7 +1211,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}
-	ctx = context.WithValue(ctx, repoCredentialsKey{}, cred.sends())
+	if c.opts.Tool != "gradle" {
+		has = cred.sends()
+	}
+	ctx = context.WithValue(ctx, repoCredentialsKey{}, has)
 	// The pair sent, whatever its sources (JVMUP_REPO_<ID>_PASSWORD with
 	// a user from settings.xml), is masked in all output, as Basic too.
 	if cred.Password != "" {
@@ -1388,7 +1477,7 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	if resp.StatusCode == http.StatusProxyAuthRequired {
 		hint = c.settings.proxyHint(u, repo.ID)
 		rt, _ := c.settings.route(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID) {
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID, w.proxyHeld) {
 			if hint == "" {
 				hint = " ()"
 			}
