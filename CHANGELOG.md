@@ -6,6 +6,31 @@ change behaviour.
 
 ## Unreleased
 
+## 0.46.0 — 2026-12-21
+
+### Fixed
+
+- Pants: a TOML file (`pants.toml`, an rc file, a `PANTS_CONFIG_FILES`
+  file or an `@file`) that defines a key or table twice (`a = 1` then
+  `a = 2`, `[x]` twice, `[x.a]` after the dotted key `x.a.b`) is invalid,
+  as in Pants. jvmup used to take the last value (#108).
+- Pants: a control character other than tab in a TOML string, comment or
+  bare value (a number, boolean or date),
+  a carriage return that is not before a line feed, and text that is not
+  UTF-8 make the file invalid, as in Pants. jvmup used to keep the
+  character (#108).
+- Pants: TOML arrays and inline tables nested up to 79 deep, and keys and
+  table names of up to 79 parts, are read, as Pants reads them. Before,
+  nesting deeper than 64 failed jvmup in `pants.toml`, skipped a
+  `PANTS_CONFIG_FILES` file with a warning, and stopped the lookups in an
+  `@file`. One level more than 79 is invalid TOML, as in Pants (#108).
+- Pants: a byte order mark at the start of a TOML file is skipped, as in
+  Pants. jvmup used to fail on it (#108).
+- An empty YAML map key (`{: x}`, `: x`) and a flow scalar that starts
+  with `:` (`[:x]`) are invalid YAML, as in Pants, SnakeYAML and
+  snakeyaml-engine. jvmup used to read them with an empty key or as text
+  (#108).
+
 ## 0.45.0 — 2026-12-21
 
 ### Changed
