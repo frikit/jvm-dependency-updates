@@ -667,3 +667,59 @@ println "printed `+password+` `+basic+`"
 		}
 	}
 }
+
+// An included build failed before it reported: in its settings script,
+// which Gradle runs with the main build's settings, so that the export
+// fails; or, after the main build reported, in its build script, which only
+// jvmup's :help configures, so that the export is kept with a warning. It
+// printed, and threw with, a value of its own gradle.properties and one it
+// reads by a bare Groovy name: those are masked in the log and the error,
+// which say that the included build had not reported, but not a version it
+// reads by a bare name (#101).
+func TestIntegrationIncludedBuildFailureMasked(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	const secret, bare = "Lib-Valu3-101", "Bare-Valu3-101"
+	const failing = "println \"lib read ${libOther} with ${kotlin_version}\"\n" +
+		"throw new GradleException(\"lib failed with \" + providers.gradleProperty('libPw').get())\n"
+	const note = "jvmup: Gradle failed before included build lib reported the repository credentials it resolved"
+	for _, tc := range []struct {
+		name, settings, build string
+		exported              bool
+	}{
+		{"settings script", "rootProject.name = 'lib'\n" + failing, "group = 'com.example'\n", false},
+		{"build script", "rootProject.name = 'lib'\n", "group = 'com.example'\n" + failing, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			base, userHome := t.TempDir(), t.TempDir()
+			writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\n"+
+				"includeBuild('../lib') { dependencySubstitution { substitute module('com.example:lib') using project(':') } }\n")
+			writeFile(t, filepath.Join(base, "app", "build.gradle"), "plugins { id 'java' }\ndependencies { implementation 'com.example:lib:1.0' }\n")
+			writeFile(t, filepath.Join(base, "lib", "settings.gradle"), tc.settings)
+			writeFile(t, filepath.Join(base, "lib", "gradle.properties"), "libPw="+secret+"\nlibOther="+bare+"\nkotlin_version=2.0.21\n")
+			writeFile(t, filepath.Join(base, "lib", "build.gradle"), tc.build)
+			writeFile(t, filepath.Join(userHome, "gradle.properties"), "org.gradle.daemon=false\n")
+			t.Setenv("GRADLE_USER_HOME", userHome)
+			var log bytes.Buffer
+			p, err := (Extractor{}).Extract(t.Context(), filepath.Join(base, "app"), extract.Options{Log: &log})
+			if tc.exported {
+				if err != nil {
+					t.Fatalf("error %v\n%s", err, log.String())
+				}
+				if !strings.Contains(strings.Join(p.Warnings, "\n"), "while configuring included builds lib") {
+					t.Errorf("warnings %q", p.Warnings)
+				}
+			} else if err == nil || strings.Contains(err.Error(), secret) || !strings.Contains(err.Error(), "lib failed with ***") || !strings.Contains(err.Error(), note) {
+				t.Errorf("error %v", err)
+			}
+			l := log.String()
+			if strings.Contains(l, secret) || strings.Contains(l, bare) || !strings.Contains(l, "lib failed with ***") ||
+				!strings.Contains(l, "lib read *** with 2.0.21") || !strings.Contains(l, note) {
+				t.Errorf("log %q", l)
+			}
+		})
+	}
+}

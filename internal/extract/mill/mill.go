@@ -93,9 +93,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// credentials: the build may have printed a secret it read from the
 	// environment or a system property. Before the log is passed on.
 	var failed, reported bool
+	// The version of the Mill that runs, once known.
+	var version string
 	defer func() {
 		if failed && !reported {
-			maskBuildReads(dir)
+			maskBuildReads(dir, version)
 			note := extract.UnreportedNote("Mill", ctx.Err() != nil)
 			log.note(strings.TrimSuffix(note, "\n"))
 			if err != nil {

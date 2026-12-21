@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/base64"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -51,9 +52,11 @@ func TestMaskReadValues(t *testing.T) {
 	}
 }
 
-// A secret that equals the name of a file where jvmup runs, or a token in
-// the path of a URL, is masked; an absolute path that exists and a URL
-// whose path holds no token are not (#76).
+// A secret that equals the name of a file where jvmup runs is masked; an
+// absolute path that exists and a URL whose path holds no token are not
+// (#76). Of a URL with a token in its path, only the
+// token is masked, also where it is printed alone or percent-encoded, and
+// the base64 of the whole URL (#101).
 func TestMaskValuesFileNameAndURLPath(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
@@ -64,20 +67,28 @@ func TestMaskValuesFileNameAndURLPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	pathURL := "https://dl.example/AbCd1234EfGh5678/org/repo/maven/"
-	encodedURL := "https://dl.example/AbCd1234%45fGh5678/maven/"
-	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/", "https://repo.example:8443"}
+	encodedURL := "https://dl.example/Xy9w8V7u%366t5s/maven/"
+	plain := []string{cwd, "https://repo.example/artifactory/libs-release-local", "https://repo.example/content/groups/public/",
+		"https://repo.example:8443", "https://repo.example/maven-releases-2024/"}
 	MaskValues(append([]string{name, pathURL, encodedURL, filepath.Join("relative", "Rel-Path-Valu3-76")}, plain...)...)
-	in := name + " " + pathURL + "com/example/ " + encodedURL + " " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
-	want := "*** ***com/example/ *** *** " + strings.Join(plain, " ")
+	encoded := base64.StdEncoding.EncodeToString([]byte(pathURL)) + " " + base64.StdEncoding.EncodeToString([]byte("https://dl.example/Xy9w8V7u66t5s/maven/"))
+	in := name + " " + pathURL + "com/example/ " + encodedURL + " Xy9w8V7u66t5s AbCd1234EfGh5678 " + encoded + " " + filepath.Join("relative", "Rel-Path-Valu3-76") + " " + strings.Join(plain, " ")
+	want := "*** https://dl.example/***/org/repo/maven/com/example/ https://dl.example/***/maven/ *** *** *** *** *** " + strings.Join(plain, " ")
 	if got := redact.Values(in); got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
 }
 
+// A path segment that mixes letters and digits as a random string does
+// may be a token; the words and numbers of repository paths are not
+// (#76, #101).
 func TestTokenSegment(t *testing.T) {
 	for s, want := range map[string]bool{
-		"AbCd1234EfGh5678": true, "0123456789abcdef0123456789abcdef": true, "jp_0123456789abcdefgh": true,
-		"maven2": false, "libs-release-local": false, "AbCd1234EfGh567": false, "abcdefghijklmnopqrstuvwxyz": false, "Ab%2F1234EfGh5678": false,
+		"AbCd1234EfGh5678": true, "0123456789abcdef0123456789abcdef": true, "jp_0a1b2c3d4e5f6g7h8i9j": true, "jp_0123456789abcdefgh": false,
+		"AbCd1234EfGh567": true, "a8F3k2Lq9Z": true, "550e8400-e29b-41d4-a716-446655440000": true, "abcdefghijklmnopqrstuvw1": true,
+		"maven2": false, "libs-release-local": false, "maven-releases-2024": false, "release-20240101-final": false,
+		"releases20240101": false, "log4j2": false, "x86_64": false, "v1alpha2": false, "a8F3k2Lq9": false,
+		"abcdefghijklmnopqrstuvwxyz": false, "Ab%2F1234EfGh5678": false, "": false,
 	} {
 		if got := tokenSegment(s); got != want {
 			t.Errorf("tokenSegment(%q) = %v, want %v", s, got, want)

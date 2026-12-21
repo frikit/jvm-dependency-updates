@@ -1,6 +1,7 @@
 package extract
 
 import (
+	"encoding/base64"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,10 +48,11 @@ func ReadNames(src []byte) (env, props []string) {
 // values in sysProps): what build code read and may have printed when the
 // build tool failed or was stopped before it told jvmup which credentials
 // it resolved. A value that is an existing file or directory by absolute
-// path, or a URL without user information, query, fragment or a token in
-// its path, is left out (plainValue): it holds no secret, and masking it
-// would hide every path or address in the output. So is a value shorter
-// than redact.MinSecret.
+// path, or a URL without user information, query or fragment, is left out
+// (secretParts): it holds no secret, and masking it would hide every path
+// or address in the output; of such a URL, only the segments of its path
+// that may be a token are taken. So is a value shorter than
+// redact.MinSecret.
 func MaskReadValues(env, props []string, sysProps map[string]string) {
 	var values []string
 	for _, n := range env {
@@ -67,65 +69,120 @@ func MaskReadValues(env, props []string, sysProps map[string]string) {
 }
 
 // MaskValues takes values as redact.Secret values, but for the plain ones
-// (plainValue) and those shorter than redact.MinSecret (see MaskReadValues).
+// and those shorter than redact.MinSecret (see MaskReadValues and
+// secretParts).
 func MaskValues(values ...string) {
 	for _, v := range values {
-		if len(v) >= redact.MinSecret && !plainValue(v) {
-			redact.Secret(v)
+		if len(v) >= redact.MinSecret {
+			redact.Secret(secretParts(v)...)
 		}
 	}
 }
 
-// plainValue reports whether v is an existing absolute path, or a URL
-// without user information, query or fragment whose path holds no segment
-// that may be a token (tokenSegment). A bare name is not a path even when
-// a file of that name exists where jvmup runs: a secret may equal one.
-func plainValue(v string) bool {
+// secretParts returns what to mask of v, a value build code read: nothing
+// when v is an existing absolute path; for a URL without user information,
+// query or fragment, the segments of its path that may be a token
+// (tokenSegment), as written and percent-decoded, so that the rest of the
+// URL still shows, and the base64 of the URL with them; else v. A bare
+// name is not a path even when a file of that name exists where jvmup
+// runs: a secret may equal one.
+func secretParts(v string) []string {
 	if strings.ContainsAny(v, "\x00\n") {
-		return false
+		return []string{v}
 	}
 	if filepath.IsAbs(v) {
-		_, err := os.Stat(v)
-		return err == nil
+		if _, err := os.Stat(v); err == nil {
+			return nil
+		}
+		return []string{v}
 	}
 	u, err := url.Parse(v)
 	if err != nil || u.Scheme == "" || u.Host == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
-		return false
+		return []string{v}
 	}
+	var tokens []string
 	for _, seg := range strings.Split(u.EscapedPath(), "/") {
 		// A token with a percent-encoded character is still one.
-		if decoded, err := url.PathUnescape(seg); err == nil {
-			seg = decoded
+		decoded, err := url.PathUnescape(seg)
+		if err != nil {
+			decoded = seg
 		}
-		if tokenSegment(seg) {
-			return false
+		if tokenSegment(decoded) {
+			tokens = append(tokens, seg, decoded)
 		}
 	}
-	return true
+	if len(tokens) > 0 {
+		// The token alone is not found in the base64 of the whole URL.
+		tokens = append(tokens, base64.StdEncoding.EncodeToString([]byte(v)))
+		if d, err := url.PathUnescape(v); err == nil && d != v {
+			tokens = append(tokens, base64.StdEncoding.EncodeToString([]byte(d)))
+		}
+	}
+	return tokens
 }
 
 // tokenSegment reports whether a segment of a URL path may be a token, as
 // some repository hosts put one in the path
-// (https://dl.example/<token>/org/repo/maven/): 16 or more letters, digits,
-// - and _, at least one of them a digit. The segments of ordinary
-// repository paths (maven2, libs-release-local, content/groups/public) are
-// shorter or hold no digit.
+// (https://dl.example/<token>/org/repo/maven/): letters, digits, - and _
+// that mix letters and digits as a random string does. Either one part
+// between - and _ changes between letters and digits at least twice in 10
+// or more characters (a8F3k2Lq9Z) or at least once in 24 or more, or the
+// parts together change at least four times in 16 or more characters (a
+// UUID). The parts of ordinary repository paths are words or numbers
+// (maven-releases-2024, libs-release-local, content/groups/public) or
+// change once in a few characters (maven2, log4j, x86_64). A token of
+// letters only, or one shorter than 10 characters, is not found.
 func tokenSegment(s string) bool {
-	return len(s) >= 16 && tokenChars.MatchString(s) && strings.ContainsAny(s, "0123456789")
+	if !tokenChars.MatchString(s) {
+		return false
+	}
+	parts := strings.FieldsFunc(s, func(r rune) bool { return r == '-' || r == '_' })
+	for _, part := range parts {
+		if n, changes := len(part), digitChanges(part); n >= 10 && changes >= 2 || n >= 24 && changes >= 1 {
+			return true
+		}
+	}
+	joined := strings.Join(parts, "")
+	return len(joined) >= 16 && digitChanges(joined) >= 4
 }
+
+// digitChanges counts the places where s changes between a digit and
+// another character.
+func digitChanges(s string) int {
+	changes := 0
+	for i := 1; i < len(s); i++ {
+		if isDigit(s[i]) != isDigit(s[i-1]) {
+			changes++
+		}
+	}
+	return changes
+}
+
+func isDigit(c byte) bool { return '0' <= c && c <= '9' }
 
 var tokenChars = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // UnreportedNote is the line jvmup adds to the output of tool when it
-// failed, or was stopped, before it reported the credentials it resolved:
-// jvmup masked what it knows, which may not be every secret the build
-// printed.
+// failed, or was stopped, before it reported the repository credentials it
+// resolved: jvmup masked what it knows, which may not be every secret the
+// build printed.
 func UnreportedNote(tool string, stopped bool) string {
+	return UnreportedBuildsNote(tool, stopped, "")
+}
+
+// UnreportedBuildsNote is UnreportedNote for a run in which only builds,
+// such as "included build lib", had not reported their credentials ("":
+// none had).
+func UnreportedBuildsNote(tool string, stopped bool, builds string) string {
 	how := "failed"
 	if stopped {
 		how = "was stopped"
 	}
-	return "jvmup: " + tool + " " + how + " before it reported the repository credentials it resolved; " +
+	who := "it"
+	if builds != "" {
+		who = builds
+	}
+	return "jvmup: " + tool + " " + how + " before " + who + " reported the repository credentials it resolved; " +
 		"its output is masked with the secrets jvmup reads itself and the values of the environment variables " +
 		"and properties that the build files read by name, and may still show another secret\n"
 }

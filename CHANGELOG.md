@@ -6,6 +6,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.42.0 — 2026-12-21
+
+### Fixed
+
+- Gradle: when Gradle fails while an included build or `buildSrc` it had started to configure has not reported its credentials, the values that build's files read by name are now masked, and the log ends with a note that names it (`jvmup: Gradle failed before included build lib reported ...`). This covers an included build whose settings script throws (the export fails) and one that only jvmup's `:help` configures and that fails after the main build reported (the export is kept, with a warning). Before, a value such as one from the included build's own `gradle.properties` was printed as is.
+- Gradle: a version number that a Groovy build script names bare (`kotlin_version=2.0.21` used as `$kotlin_version`) is no longer masked when Gradle reports no credentials, unless the property's name is password-like.
+- Gradle: a stopped run also masks what an included build reads when the settings script includes it by a path jvmup cannot read (`includeBuild(dir)`), as long as Gradle had started to configure it.
+- Mill: when Mill fails or is stopped before jvmup's plugin reports credentials, `${VAR}`, `$VAR` and `$$` in `mill-jvm-opts` are put in as Mill's launcher does before the values are masked, and the `-D` options of `mill-opts`, which also set system properties for the build, are masked too.
+- All tools: when a build tool reports no credentials, only the token-like segment of a URL that a build reads is masked (`https://dl.example/***/maven/`), also where it is printed alone, and so is the base64 of the whole URL. A segment counts as a token when it mixes letters and digits as a random string does, so `maven-releases-2024` no longer hides the URL, and tokens of 10 to 15 characters (`a8F3k2Lq9Z`) and UUIDs are found. A token of 16 to 23 characters with a single change between letters and digits (`0123456789abcdefgh`) is no longer found.
+
 ## 0.41.1 — 2026-12-21
 
 ### Fixed

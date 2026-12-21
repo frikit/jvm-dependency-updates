@@ -59,6 +59,53 @@ func readExports(output string) (*buildExport, []*buildExport, error) {
 	return main, nested, nil
 }
 
+// unreportedBuilds returns the names and directories of the included
+// builds and buildSrc that Gradle started to configure (the init script
+// wrote started-<hash>.json in dir) and that wrote no export: when Gradle
+// failed, those had not reported their credentials. An included build is
+// named as the main build's export names it, else after its directory.
+func unreportedBuilds(dir string) (names, dirs []string) {
+	// By name: dir may hold characters that filepath.Glob reads as a
+	// pattern.
+	entries, _ := os.ReadDir(dir)
+	var files, exported []string
+	for _, e := range entries {
+		name := e.Name()
+		switch {
+		case strings.HasPrefix(name, "started-") && strings.HasSuffix(name, ".json"):
+			files = append(files, filepath.Join(dir, name))
+		case strings.HasPrefix(name, "nested-") && strings.HasSuffix(name, ".json"):
+			if e, err := readExport(filepath.Join(dir, name)); err == nil {
+				exported = append(exported, e.project.Root)
+			}
+		}
+	}
+	if len(files) == 0 {
+		return nil, nil
+	}
+	var included []includedBuild
+	if main, err := readExport(filepath.Join(dir, "model.json")); err == nil {
+		included = main.extras.IncludedBuilds
+	}
+	for _, file := range files {
+		var started struct{ Dir string }
+		if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &started) != nil || started.Dir == "" {
+			continue
+		}
+		if slices.ContainsFunc(exported, func(root string) bool { return samePath(root, started.Dir) }) {
+			continue
+		}
+		name := "included build " + filepath.Base(started.Dir)
+		if i := slices.IndexFunc(included, func(b includedBuild) bool { return samePath(b.Dir, started.Dir) }); i >= 0 {
+			name = "included build " + included[i].Name
+		} else if filepath.Base(started.Dir) == "buildSrc" {
+			name = "buildSrc"
+		}
+		names, dirs = append(names, name), append(dirs, started.Dir)
+	}
+	return names, dirs
+}
+
 // samePath compares directories as Gradle reported them.
 func samePath(a, b string) bool {
 	return filepath.Clean(a) == filepath.Clean(b)

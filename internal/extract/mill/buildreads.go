@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -24,8 +25,12 @@ const maxBuildFile = 1 << 20
 // JDK_JAVA_OPTIONS, JAVA_OPTS, and mill-jvm-opts (.mill-jvm-opts,
 // .config/mill-jvm-opts or the build header: Mill 1.4.1 takes the first
 // that exists; the values of each are masked here, so that one Mill does
-// not use cannot hide one it does).
-func maskBuildReads(dir string) {
+// not use cannot hide one it does), and of Mill's own options in mill-opts
+// (read the same way), which set system properties for the build too, with
+// the variables in them replaced as Mill's launcher does
+// (launcherInterpolation), millVersion being the version of the Mill that
+// runs ("" when unknown).
+func maskBuildReads(dir, millVersion string) {
 	var env, props []string
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -56,9 +61,102 @@ func maskBuildReads(dir string) {
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
 	extract.SystemProperties(sysProps, extract.JVMOptions(os.Getenv("JAVA_OPTS")))
 	extract.MaskReadValues(env, props, sysProps)
-	for _, opt := range launcherOptions(dir, "mill-jvm-opts") {
-		one := map[string]string{}
-		extract.SystemProperties(one, []string{opt})
-		extract.MaskReadValues(nil, props, one)
+	// -D in mill-opts sets a system property for the build too.
+	for _, opt := range append(launcherOptions(dir, "mill-jvm-opts"), launcherOptions(dir, "mill-opts")...) {
+		for _, o := range launcherInterpolation(opt, dir, millVersion) {
+			one := map[string]string{}
+			extract.SystemProperties(one, []string{o})
+			extract.MaskReadValues(nil, props, one)
+		}
 	}
+}
+
+// launcherInterpolation returns opt, a line of mill-jvm-opts or an item of
+// the build header's, as Mill's launcher passes it to Mill's JVM, with
+// each variable (envVar) replaced by its value as interpolate does: the
+// environment's, with Mill's own over it (PWD and WORKSPACE are dir,
+// PWD_URI its file: URI; mill.internal.Util.envForInterpolation, Mill
+// 1.4.1). Mill puts a value in with Java's Matcher.appendReplacement,
+// which takes \x for x and $1 for a group of the match (javaReplacement):
+// opt is returned that way, and also with the values as they are, which
+// differ when a value holds \ or $. A variable that is not set gives
+// nothing here; Mill fails on it.
+func launcherInterpolation(opt, dir, millVersion string) []string {
+	if !strings.Contains(opt, "$") {
+		return []string{opt}
+	}
+	// MILL_VERSION without the -jvm or -native the launcher takes off.
+	running := strings.TrimSuffix(strings.TrimSuffix(millVersion, "-native"), "-jvm")
+	vars := map[string]string{"PWD": dir, "PWD_URI": fileURL(dir, runtime.GOOS) + "/", "WORKSPACE": dir,
+		"MILL_VERSION": running, "MILL_BIN_PLATFORM": "1"}
+	var plain, java strings.Builder
+	javaOK, last := true, 0
+	for _, loc := range envVar.FindAllStringSubmatchIndex(opt, -1) {
+		groups := make([]string, 3)
+		for g := range groups {
+			if loc[2*g] >= 0 {
+				groups[g] = opt[loc[2*g]:loc[2*g+1]]
+			}
+		}
+		plain.WriteString(opt[last:loc[0]])
+		java.WriteString(opt[last:loc[0]])
+		last = loc[1]
+		name := groups[1] + groups[2]
+		if name == "$" {
+			// Mill appends "\\$": a $.
+			plain.WriteString("$")
+			java.WriteString("$")
+			continue
+		}
+		v, set := vars[name]
+		if !set {
+			v = os.Getenv(name)
+		}
+		plain.WriteString(v)
+		if r, ok := javaReplacement(v, groups); ok {
+			java.WriteString(r)
+		} else {
+			javaOK = false
+		}
+	}
+	plain.WriteString(opt[last:])
+	java.WriteString(opt[last:])
+	if !javaOK || java.String() == plain.String() {
+		return []string{plain.String()}
+	}
+	return []string{java.String(), plain.String()}
+}
+
+// javaReplacement returns what Java's Matcher.appendReplacement appends for
+// the replacement r of a match whose groups are groups (the match, then
+// each group, "" when it did not take part): \x appends x, and $ with
+// digits appends that group, as many digits as name a group. A $ not
+// followed by a group's number, or a \ at the end, makes Java throw: ok is
+// then false.
+func javaReplacement(r string, groups []string) (_ string, ok bool) {
+	var b strings.Builder
+	for i := 0; i < len(r); i++ {
+		switch r[i] {
+		case '\\':
+			i++
+			if i == len(r) {
+				return "", false
+			}
+			b.WriteByte(r[i])
+		case '$':
+			i++
+			if i == len(r) || r[i] < '0' || r[i] > '9' || int(r[i]-'0') >= len(groups) {
+				return "", false
+			}
+			ref := int(r[i] - '0')
+			for i+1 < len(r) && '0' <= r[i+1] && r[i+1] <= '9' && ref*10+int(r[i+1]-'0') < len(groups) {
+				i++
+				ref = ref*10 + int(r[i]-'0')
+			}
+			b.WriteString(groups[ref])
+		default:
+			b.WriteByte(r[i])
+		}
+	}
+	return b.String(), true
 }

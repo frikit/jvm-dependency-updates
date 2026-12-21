@@ -3,6 +3,7 @@ package mill
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -42,7 +43,7 @@ func TestMaskBuildReads(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, millBuild)
 	setMillSecrets(t)
-	maskBuildReads(dir)
+	maskBuildReads(dir, "1.4.1")
 	// The header's file.pw, which Mill does not use with .mill-jvm-opts,
 	// does not hide the file's.
 	if got, want := redact.Values(millSecrets+" Header-File-76 App-Valu3-76 Out-Valu3-76"), "*** *** *** *** *** *** App-Valu3-76 Out-Valu3-76"; got != want {
@@ -119,5 +120,79 @@ func TestReportedRunHasNoNote(t *testing.T) {
 	}
 	if l := log.String(); !strings.Contains(l, "failed: --no-daemon --ticker false resolve __") || strings.Contains(l, "jvmup: Mill") {
 		t.Errorf("log %q", l)
+	}
+}
+
+// The variables in mill-jvm-opts are replaced as Mill's launcher does
+// before the values the build reads are masked: ${NAME} and $NAME from the
+// environment, $$ for a $, WORKSPACE for the build's folder, and a value
+// with \ or $ both as Java's appendReplacement makes it and as it is; -D
+// in mill-opts too, which sets a system property for the build as well
+// (Mill 1.4.1). A property the build does not read is not masked (#101).
+func TestMaskBuildReadsInterpolated(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-jvm-opts": "-Dvar.pw=${JVMUP_T_JVM_PW}\n-Dbare.pw=pre-$JVMUP_T_BARE_PW-$$\n-Dws.dir=${WORKSPACE}\n-Dquirk.pw=${JVMUP_T_QUIRK_PW}\n-Dunread=${JVMUP_T_UNREAD}\n",
+		".mill-opts":     "--ticker\nfalse\n-Dopts.pw=${JVMUP_T_JVM_PW}-opts\n",
+		"build.mill":     "package build\nval q = sys.props(\"var.pw\") + sys.props(\"bare.pw\") + sys.props(\"ws.dir\") + sys.props(\"quirk.pw\") + sys.props(\"opts.pw\")\n",
+	})
+	for k, v := range map[string]string{"JVMUP_T_JVM_PW": "Jvm-Valu3-101", "JVMUP_T_BARE_PW": "Bare-Valu3-101", "JVMUP_T_QUIRK_PW": `Qu\irk$1-Valu3`,
+		"JVMUP_T_UNREAD": "Unread-Valu3-101", "JAVA_OPTS": "", "JAVA_TOOL_OPTIONS": "", "JDK_JAVA_OPTIONS": ""} {
+		t.Setenv(k, v)
+	}
+	maskBuildReads(dir, "1.4.1")
+	in := "Jvm-Valu3-101-opts Jvm-Valu3-101 pre-Bare-Valu3-101-$ QuirkJVMUP_T_QUIRK_PW-Valu3 " + `Qu\irk$1-Valu3` + " | " + dir + " Unread-Valu3-101 Bare-Valu3-101"
+	want := "*** *** *** *** *** | " + dir + " Unread-Valu3-101 Bare-Valu3-101"
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestLauncherInterpolation(t *testing.T) {
+	t.Setenv("JVMUP_T_A", "a-value")
+	t.Setenv("JVMUP_T_ESC", `x\y$2z`)
+	t.Setenv("JVMUP_T_BAD", "x$y")
+	// Not a real folder: on Windows, Java's appendReplacement would take the
+	// \ out of one, which TestJavaReplacement covers.
+	dir := "/build/ws"
+	for _, tc := range []struct {
+		opt  string
+		want []string
+	}{
+		{"-Dx=plain", []string{"-Dx=plain"}},
+		{"-Dx=${JVMUP_T_A}/$JVMUP_T_A/${$}/$$/$lower", []string{"-Dx=a-value/a-value/$/$/$lower"}},
+		{"-Dx=${JVMUP_T_UNSET_101}!", []string{"-Dx=!"}},
+		{"-Dx=${PWD}|$WORKSPACE|${MILL_VERSION}|$MILL_BIN_PLATFORM", []string{"-Dx=" + dir + "|" + dir + "|1.4.1|1"}},
+		{"-Dx=${MILL_VERSION}", []string{"-Dx=1.4.1"}},
+		{"-Dx=$JVMUP_T_ESC", []string{"-Dx=xyJVMUP_T_ESCz", `-Dx=x\y$2z`}},
+		{"-Dx=${JVMUP_T_BAD}", []string{"-Dx=x$y"}},
+	} {
+		for _, version := range []string{"1.4.1", "1.4.1-jvm", "1.4.1-native"} {
+			if got := launcherInterpolation(tc.opt, dir, version); !slices.Equal(got, tc.want) {
+				t.Errorf("%q with %s: got %q, want %q", tc.opt, version, got, tc.want)
+			}
+		}
+	}
+	if got := launcherInterpolation("${PWD_URI}", dir, ""); len(got) != 1 || !strings.HasPrefix(got[0], "file:///") || !strings.HasSuffix(got[0], "/ws/") {
+		t.Errorf("PWD_URI %q", got)
+	}
+}
+
+// What Java's Matcher.appendReplacement appends for a replacement (#101).
+func TestJavaReplacement(t *testing.T) {
+	groups := []string{"${A}", "A", ""}
+	for r, want := range map[string]string{
+		"plain": "plain", `a\$b\\c`: `a$b\c`, "x$0y": "x${A}y", "x$1y": "xAy", "x$2y": "xy", "x$12": "xA2", "x$01": "xA",
+	} {
+		if got, ok := javaReplacement(r, groups); !ok || got != want {
+			t.Errorf("%q: got %q %v, want %q", r, got, ok, want)
+		}
+	}
+	for _, r := range []string{`end\`, "x$", "x$y", "x$3", "x${name}"} {
+		if got, ok := javaReplacement(r, groups); ok {
+			t.Errorf("%q: got %q, want a failure", r, got)
+		}
 	}
 }
