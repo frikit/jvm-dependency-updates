@@ -4,7 +4,9 @@ package testcache
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // lock opens the cache's lock file. Every test process holds it shared while
@@ -51,6 +53,24 @@ func claimRecord(path string) (*os.File, bool) {
 		return nil, false
 	}
 	return f, true
+}
+
+// lockBase takes the exclusive lock of the record folders in base, waiting
+// up to lockWait; unlock releases it. A process that is killed releases it.
+func lockBase(base string) (unlock func(), ok bool) {
+	f, err := os.OpenFile(filepath.Join(base, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, false
+	}
+	for end := time.Now().Add(lockWait); ; time.Sleep(10 * time.Millisecond) {
+		if tryExclusive(f) {
+			return func() { f.Close() }, true
+		}
+		if time.Now().After(end) {
+			f.Close()
+			return nil, false
+		}
+	}
 }
 
 // owned reports whether this user owns dir (fi) and nobody else may write
