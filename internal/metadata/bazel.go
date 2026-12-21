@@ -363,6 +363,8 @@ func BazelVersion(dir, home string) (version, stop string) {
 // options are then those of a version jvmup cannot tell, latest those the
 // latest Bazel reads (BAZELRC files too), and uncertain why the files may
 // give still others, such as a conditional import ("" when they may not).
+// latest is never nil after a Bazelisk stop, even when the files give no
+// option before a conditional import, so a caller can tell the stop (#106).
 func BazelOptions(dir, home string) (options, latest []string, uncertain string) {
 	version, stop, _ := bazelVersion(dir, home, os.LookupEnv)
 	if stop == "" {
@@ -374,7 +376,11 @@ func BazelOptions(dir, home string) (options, latest []string, uncertain string)
 	for _, prefix := range []string{"jvmup stops: ", "Bazel stops: "} {
 		uncertain = strings.TrimPrefix(uncertain, prefix)
 	}
-	return rc.args(), latestRc.args(), uncertain
+	latest = latestRc.args()
+	if latest == nil {
+		latest = []string{}
+	}
+	return rc.args(), latest, uncertain
 }
 
 // bazelUnknownVersion stands for a Bazel version jvmup cannot tell

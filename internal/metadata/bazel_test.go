@@ -677,9 +677,14 @@ func TestBazelOptionsAfterBazeliskStop(t *testing.T) {
 	// A conditional import that may apply.
 	writeFiles(t, dir, map[string]string{".bazelrc": "try-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n"})
 	t.Setenv("BAZELRC", "")
-	_, _, uncertain = BazelOptions(dir, home)
+	_, latest, uncertain = BazelOptions(dir, home)
 	if !strings.HasPrefix(uncertain, filepath.Join(dir, ".bazelrc")+": try-import-if-bazel-version >=9.0.0") {
 		t.Errorf("conditional import: %q", uncertain)
+	}
+	// With no option before the import, latest is empty but not nil, so the
+	// caller still sees that Bazelisk stopped.
+	if latest == nil {
+		t.Errorf("conditional import first: latest is nil")
 	}
 }
 

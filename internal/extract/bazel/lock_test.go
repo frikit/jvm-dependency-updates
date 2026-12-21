@@ -247,6 +247,11 @@ maven.install(artifacts = ["a:b:1"])
 			stop: errorFallback, rje: "7.1"},
 		{name: "a conditional import", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", rc: "common --lockfile_mode=off\ntry-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n",
 			files: map[string]string{"extra.bazelrc": errorMode}, stop: errorFallback, modelStop: "conditional"},
+		// The import as the first line, alone or before other options.
+		{name: "a conditional import first", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", rc: "try-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\ncommon --registry=https://bcr.bazel.build\n",
+			files: map[string]string{"extra.bazelrc": errorMode}, stop: errorFallback, modelStop: "conditional"},
+		{name: "a conditional import alone", bazeliskrc: "USE_BAZEL_FALLBACK_VERSION=error:\n", rc: "try-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n",
+			files: map[string]string{"extra.bazelrc": errorMode}, stop: errorFallback, modelStop: "conditional"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("USE_BAZEL_VERSION", tc.version)
