@@ -157,17 +157,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	// Bazelisk stops before Bazel reads anything when it can pick no Bazel
-	// version (USE_BAZEL_FALLBACK_VERSION=error:...).
+	// version (USE_BAZEL_FALLBACK_VERSION=error:...) or cannot parse it.
 	home, _ := os.UserHomeDir()
+	bazel, bazeliskStop := metadata.BazelVersion(root, home)
 	// lockStop is the stop of a lock file Bazel refuses, which the model
 	// keeps: jvmup check --model reads Bazelisk's own again, but not the
-	// lock file.
-	var lockStop string
-	if _, stop := metadata.BazelVersion(root, home); stop != "" {
-		r.stop = stop
-	} else {
-		r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"))
-		lockStop = r.stop
+	// lock file. It is checked after a Bazelisk stop too, for a version
+	// not known, so that a model checked once that stop is gone stops at
+	// the lock file (#106).
+	r.lockedVersion(filepath.Join(root, "MODULE.bazel.lock"), bazel, bazeliskStop)
+	lockStop := r.stop
+	if bazeliskStop != "" {
+		r.stop = bazeliskStop
 	}
 	// rules_jvm_external before 6.1 adds up the repositories of the tags
 	// of one name (maven.bzl in 6.0 and 5.3); a version jvmup cannot tell
@@ -994,7 +995,10 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // its own schema (lockFileVersion): with --lockfile_mode=error it stops at
 // another, and at an out-of-date 7.0 or 7.1 graph, whatever overrides
 // rules_jvm_external; every lookup then fails.
-func (r *reader) lockedVersion(file string) {
+//
+// bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
+// none, makes it a version jvmup cannot tell.
+func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	data, err := os.ReadFile(file)
 	if err != nil {
 		return
@@ -1017,8 +1021,8 @@ func (r *reader) lockedVersion(file string) {
 		}
 		return
 	}
-	flags, mode := currentLockFlags(r.root)
-	if mode == "off" {
+	flags, mode, maybeError := currentLockFlags(r.root)
+	if mode == "off" && maybeError == "" {
 		// --lockfile_mode=off: Bazel neither reads nor writes the file.
 		if relevant {
 			r.warnings = append(r.warnings, "--lockfile_mode=off: MODULE.bazel.lock is not used; the rules_jvm_external version is the root module's bazel_dep")
@@ -1027,16 +1031,24 @@ func (r *reader) lockedVersion(file string) {
 	}
 	// The schema: BazelLockFileFunction reads only its own lockFileVersion
 	// (-1 without one); with --lockfile_mode=error it stops at another.
-	home, _ := os.UserHomeDir()
-	// Extract has checked that Bazelisk picks a version.
-	bazel, _ := metadata.BazelVersion(r.root, home)
 	have := -1
 	if lock.LockFileVersion != nil {
 		have = *lock.LockFileVersion
 	}
 	want, known := lockFileVersion(bazel)
+	known = known && bazeliskStop == ""
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
+	case bazeliskStop != "" && (mode == "error" || maybeError != ""):
+		// Shown only by a model checked once Bazelisk no longer stops
+		// (#106).
+		why := "with --lockfile_mode=error Bazel stops"
+		if mode != "error" {
+			why = "Bazel may run with --lockfile_mode=error (" + maybeError + ") and stop"
+		}
+		r.stop = "jvmup stops: " + why + " at a MODULE.bazel.lock of another schema, and the Bazel version was not known " +
+			"when the model was exported (" + bazeliskStop + "); export it again"
+		return
 	case !known && mode == "error":
 		shown := redact.URL(bazel)
 		if shown == "" {
@@ -1159,13 +1171,32 @@ type lockFlags struct {
 // .bazelrc files and BZLMOD_ALLOW_YANKED_VERSIONS (Bazel's defaults
 // otherwise; command-line flags are not seen).
 //
-// mode is the last --lockfile_mode ("update" by default).
-func currentLockFlags(root string) (f lockFlags, mode string) {
+// mode is the last --lockfile_mode ("update" by default). When Bazelisk
+// runs no Bazel, of a version jvmup cannot tell, maybeError says why
+// another Bazel may still run with --lockfile_mode=error ("" when none
+// may, or mode is error; #106).
+func currentLockFlags(root string) (f lockFlags, mode, maybeError string) {
 	home, _ := os.UserHomeDir()
+	args, latest, uncertain := metadata.BazelOptions(root, home)
+	f, mode = parseLockFlags(args)
+	if latest == nil || mode == "error" {
+		return f, mode, ""
+	}
+	if _, m := parseLockFlags(latest); m == "error" {
+		return f, mode, "the latest Bazel reads --lockfile_mode=error in the BAZELRC files"
+	}
+	if uncertain != "" {
+		return f, mode, "the .bazelrc files may give it: " + uncertain
+	}
+	return f, mode, ""
+}
+
+// parseLockFlags reads the resolution flags and the last --lockfile_mode
+// of the .bazelrc options args (currentLockFlags).
+func parseLockFlags(args []string) (f lockFlags, mode string) {
 	f = lockFlags{CmdModuleOverrides: map[string]string{}, AllowedYankedVersions: []string{},
 		EnvVarAllowedYankedVersions: os.Getenv("BZLMOD_ALLOW_YANKED_VERSIONS"), DirectDependenciesMode: "WARNING", CompatibilityMode: "ERROR"}
 	mode = "update"
-	args := metadata.BazelOptions(root, home)
 	for i := 0; i < len(args); i++ {
 		name, value, hasValue := strings.Cut(strings.TrimPrefix(args[i], "--"), "=")
 		if !strings.HasPrefix(args[i], "--") {

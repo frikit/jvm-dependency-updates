@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.43.0 — 2026-12-21
+
+### Fixed
+
+- Bazel: `jvmup export` now checks `MODULE.bazel.lock` also when Bazelisk
+  stops at the version selector (a `USE_BAZEL_FALLBACK_VERSION=error:...`
+  fallback, or a version it cannot parse). With `--lockfile_mode=error`,
+  also when only the `BAZELRC` files the latest Bazel reads give it or a
+  `try-import-if-bazel-version` may, the model records a stop for a Bazel
+  version not known, with Bazelisk's reason, so `check --model` no longer looks dependencies up against a
+  lock file Bazel may refuse once the selector is fixed; export the model
+  again then. While Bazelisk still stops, its own stop is reported first
+  (#106).
+- Bazel: Bazelisk's `USE_BAZEL_FALLBACK_VERSION=warn:...` warning is kept in
+  the report when Bazelisk then stops at that version, and when Bazel
+  stops later (at a `.bazelrc` or the lock file). Before, only the stop was
+  reported. Bazelisk's stop and warning no longer need a home folder
+  (#106).
+- Tests no longer depend on the developer's JVM option variables
+  (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, `COURSIER_OPTS`,
+  `SBT_OPTS`, `GRADLE_OPTS`, `MAVEN_OPTS`) or on a `.bazelversion` or
+  `.bazeliskrc` above the temporary folder in the command tests (#106).
+
 ## 0.42.0 — 2026-12-21
 
 ### Fixed

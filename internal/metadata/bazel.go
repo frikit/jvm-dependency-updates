@@ -97,8 +97,12 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	}
 	version, versionStop, versionWarning := bazelVersion(opts.ProjectDir, home, os.LookupEnv)
 	if versionStop != "" {
-		// Bazelisk stops before Bazel reads anything.
+		// Bazelisk stops before Bazel reads anything, after its fallback
+		// warning (#106).
 		b.stop, b.lookupEnv = versionStop, os.LookupEnv
+		if versionWarning != "" {
+			b.warnings = []string{versionWarning}
+		}
 		return b
 	}
 	b.major = bazelMajor(version)
@@ -354,10 +358,34 @@ func BazelVersion(dir, home string) (version, stop string) {
 // BazelOptions returns the options the .bazelrc files give a build of the
 // workspace dir (its always, common and build lines, configs expanded), as
 // the lookups read them. Command-line options are not seen.
-func BazelOptions(dir, home string) []string {
-	version, _, _ := bazelVersion(dir, home, os.LookupEnv)
-	return loadBazelrc(dir, home, version, os.LookupEnv).args()
+//
+// When Bazelisk runs no Bazel, the Bazel version is not known (#106):
+// options are then those of a version jvmup cannot tell, latest those the
+// latest Bazel reads (BAZELRC files too), and uncertain why the files may
+// give still others, such as a conditional import ("" when they may not).
+// latest is never nil after a Bazelisk stop, even when the files give no
+// option before a conditional import, so a caller can tell the stop (#106).
+func BazelOptions(dir, home string) (options, latest []string, uncertain string) {
+	version, stop, _ := bazelVersion(dir, home, os.LookupEnv)
+	if stop == "" {
+		return loadBazelrc(dir, home, version, os.LookupEnv).args(), nil, ""
+	}
+	rc := loadBazelrc(dir, home, bazelUnknownVersion, os.LookupEnv)
+	latestRc := loadBazelrc(dir, home, "", os.LookupEnv)
+	uncertain = cmp.Or(rc.stop, latestRc.stop)
+	for _, prefix := range []string{"jvmup stops: ", "Bazel stops: "} {
+		uncertain = strings.TrimPrefix(uncertain, prefix)
+	}
+	latest = latestRc.args()
+	if latest == nil {
+		latest = []string{}
+	}
+	return rc.args(), latest, uncertain
 }
+
+// bazelUnknownVersion stands for a Bazel version jvmup cannot tell
+// (bazelMajor -1).
+const bazelUnknownVersion = "unknown"
 
 // before reports whether the build's rules_jvm_external is known to be
 // older than v.
@@ -388,12 +416,14 @@ func (b *bazelSetup) coursierGetenv(name string) string {
 // the home folder's .bazeliskrc. The version is "" when none is set (the
 // latest); stop is Bazelisk's error when it runs no Bazel at all, also
 // for a version it cannot parse (bazeliskParseStop), and warning the one
-// Bazelisk logs for a warn: fallback.
+// Bazelisk logs for a warn: fallback, also before it stops at the
+// fallback version (GetBazelVersion logs it before GetBazelInstallation
+// parses the version, in Bazelisk 1.31.0's source; #106).
 func bazelVersion(projectDir, home string, lookupEnv func(string) (string, bool)) (version, stop, warning string) {
 	version, stop, warning = bazelVersionSelector(projectDir, home, lookupEnv)
 	if stop == "" {
 		if stop = bazeliskParseStop(version, runtime.GOOS, lookupEnv); stop != "" {
-			return "", stop, ""
+			return "", stop, warning
 		}
 	}
 	return version, stop, warning

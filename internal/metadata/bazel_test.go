@@ -441,6 +441,13 @@ func TestBazelVersionBazelisk(t *testing.T) {
 			stopPattern: `invalid version "fork/sub/8.4.2", could not parse version with more than one slash`},
 		{name: "a fallback with more than one slash", files: map[string]string{"ws/.bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=silent:a/b/c\n"},
 			stopPattern: `invalid version "a/b/c", could not parse version with more than one slash`},
+		// Bazelisk warns before it stops at the fallback version (#106).
+		{name: "a warn: fallback with more than one slash", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "warn:https://user:secret@bazel.example/bazel"},
+			stopPattern: `invalid version "https://bazel.example/bazel", could not parse version with more than one slash`,
+			warning:     `Bazelisk: used fallback version "https://bazel.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		{name: "a warn: fallback in another user's home folder", env: map[string]string{"USE_BAZEL_FALLBACK_VERSION": "warn:~user/bin/bazel"},
+			stopPattern: "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir",
+			warning:     `Bazelisk: used fallback version "~user/bin/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
 		{name: "another user's home folder", env: map[string]string{"USE_BAZEL_VERSION": "~user/bin/bazel"},
 			stopPattern: "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir"},
 		{name: "an overlong .bazelversion line", files: map[string]string{"ws/.bazelversion": strings.Repeat("8", 70000) + "\n"},
@@ -474,7 +481,7 @@ func TestBazelVersionBazelisk(t *testing.T) {
 			writeFiles(t, root, tc.files)
 			lookup := func(k string) (string, bool) { v, ok := tc.env[k]; return v, ok }
 			v, stop, warning := bazelVersion(filepath.Join(root, "ws"), filepath.Join(root, "home"), lookup)
-			if strings.Contains(stop, "secret") || warning != tc.warning {
+			if strings.Contains(stop, "secret") || strings.Contains(warning, "secret") || warning != tc.warning {
 				t.Errorf("stop %q, warning %q, want %q", stop, warning, tc.warning)
 			}
 			if v != tc.version {
@@ -544,8 +551,8 @@ func TestBazelrcSystemFiles(t *testing.T) {
 	old := BazelrcSystemFiles
 	t.Cleanup(func() { BazelrcSystemFiles = old })
 	BazelrcSystemFiles = func() []string { return []string{filepath.Join(sys, "bazel.bazelrc")} }
-	if got, want := BazelOptions(dir, home), []string{"--repo_env=A=system", "--repo_env=A=workspace", "--repo_env=A=home"}; !slices.Equal(got, want) {
-		t.Errorf("options %q, want %q", got, want)
+	if got, _, _ := BazelOptions(dir, home); !slices.Equal(got, []string{"--repo_env=A=system", "--repo_env=A=workspace", "--repo_env=A=home"}) {
+		t.Errorf("options %q", got)
 	}
 }
 
@@ -583,6 +590,101 @@ func TestBazelVersionStop(t *testing.T) {
 	s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: dir})
 	if err != nil || !slices.Contains(s.warnings, `Bazelisk: used fallback version "8.4.2" (USE_BAZEL_FALLBACK_VERSION=warn:...)`) {
 		t.Errorf("warnings %q, error %v", s.warnings, err)
+	}
+}
+
+// Bazelisk 1.31.0 logs its warn: fallback warning before it stops at a
+// fallback version it cannot parse or expand (GetBazelVersion, then
+// GetBazelInstallation, read in its source), and its stop comes before
+// the one a model keeps, of the lock file Bazel reads later (#106).
+func TestBazeliskStopFirst(t *testing.T) {
+	unsetEnv(t, "USE_BAZEL_VERSION", "USE_BAZEL_FALLBACK_VERSION")
+	const lockStop = "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel."
+	const slashes = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://bazel.example/bazel", could not parse version with more than one slash`
+	const warning = `Bazelisk: used fallback version "https://bazel.example/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`
+	for _, tc := range []struct {
+		name, fallback string
+		opts           Options
+		stop, warning  string
+	}{
+		{name: "a saved model", fallback: "warn:https://user:secret@bazel.example/bazel", opts: Options{Stop: lockStop}, stop: slashes, warning: warning},
+		{name: "jvmup check", fallback: "warn:https://user:secret@bazel.example/bazel", opts: Options{Build: &model.BuildConfig{Stop: slashes}}, stop: slashes, warning: warning},
+		{name: "a saved model without a stop", fallback: "warn:https://user:secret@bazel.example/bazel", stop: slashes, warning: warning},
+		{name: "another user's home folder", fallback: "warn:~user/bin/bazel", opts: Options{Stop: lockStop},
+			stop: "Bazelisk stops: could not expand home directory in path: cannot expand user-specific home dir", warning: `Bazelisk: used fallback version "~user/bin/bazel" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		{name: "a silent fallback", fallback: "silent:a/b/c", opts: Options{Stop: lockStop},
+			stop: `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "a/b/c", could not parse version with more than one slash`},
+		// No warning with error:, which stops before it.
+		{name: "an error fallback", fallback: "error:8.4.2", opts: Options{Stop: lockStop},
+			stop: `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "8.4.2" (USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)`},
+		// The lock file's stop once Bazelisk runs Bazel, its warning too.
+		{name: "Bazelisk runs Bazel", fallback: "warn:8.4.2", opts: Options{Stop: lockStop}, stop: lockStop,
+			warning: `Bazelisk: used fallback version "8.4.2" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		{name: "jvmup check, and Bazel stops", fallback: "warn:8.4.2", opts: Options{Build: &model.BuildConfig{Stop: lockStop}}, stop: lockStop,
+			warning: `Bazelisk: used fallback version "8.4.2" (USE_BAZEL_FALLBACK_VERSION=warn:...)`},
+		{name: "no warning", fallback: "8.4.2", opts: Options{Stop: lockStop}, stop: lockStop},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".bazeliskrc": "USE_BAZEL_FALLBACK_VERSION=" + tc.fallback + "\n"})
+			opts := tc.opts
+			opts.HomeDir, opts.Tool, opts.ProjectDir = t.TempDir(), "bazel", dir
+			s, err := readSettings(opts)
+			if err == nil || err.Error() != tc.stop || s.stop != tc.stop {
+				t.Errorf("error %v, stop %q, want %q", err, s.stop, tc.stop)
+			}
+			var want []string
+			if tc.warning != "" {
+				want = []string{tc.warning}
+			}
+			if !slices.Equal(s.warnings, want) || strings.Contains(strings.Join(s.warnings, " "), "secret") {
+				t.Errorf("warnings %q, want %q", s.warnings, want)
+			}
+		})
+	}
+	// The stop of a saved model needs no home folder (#90): without one,
+	// Bazelisk's comes from the environment and the nearest .bazeliskrc.
+	t.Setenv("HOME", "")
+	t.Setenv("USERPROFILE", "")
+	t.Setenv("USE_BAZEL_FALLBACK_VERSION", "warn:a/b/c")
+	for _, stop := range []string{lockStop, ""} {
+		s, err := readSettings(Options{Tool: "bazel", ProjectDir: t.TempDir(), Stop: stop})
+		if err == nil || !strings.Contains(err.Error(), `invalid version "a/b/c"`) || len(s.warnings) != 1 {
+			t.Errorf("without a home folder, model stop %q: %v, warnings %q", stop, err, s.warnings)
+		}
+	}
+}
+
+// After a Bazelisk stop the .bazelrc options are those of a Bazel version
+// jvmup cannot tell, with no BAZELRC files, which Bazel reads from 9.0
+// only; latest are the latest Bazel's, and uncertain says why still others
+// may apply (#106).
+func TestBazelOptionsAfterBazeliskStop(t *testing.T) {
+	unsetEnv(t, "USE_BAZEL_FALLBACK_VERSION")
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelrc": "common --lockfile_mode=update\n", "extra.bazelrc": "common --lockfile_mode=error\n"})
+	t.Setenv("BAZELRC", "extra.bazelrc")
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	options, latest, uncertain := BazelOptions(dir, home)
+	if !slices.Equal(options, []string{"--lockfile_mode=update", "--lockfile_mode=error"}) || latest != nil || uncertain != "" {
+		t.Errorf("Bazel 9.3.3: %q, %q, %q", options, latest, uncertain)
+	}
+	t.Setenv("USE_BAZEL_VERSION", "a/b/c")
+	options, latest, uncertain = BazelOptions(dir, home)
+	if !slices.Equal(options, []string{"--lockfile_mode=update"}) || !slices.Equal(latest, []string{"--lockfile_mode=update", "--lockfile_mode=error"}) || uncertain != "" {
+		t.Errorf("after a Bazelisk stop: %q, %q, %q", options, latest, uncertain)
+	}
+	// A conditional import that may apply.
+	writeFiles(t, dir, map[string]string{".bazelrc": "try-import-if-bazel-version >=9.0.0 %workspace%/extra.bazelrc\n"})
+	t.Setenv("BAZELRC", "")
+	_, latest, uncertain = BazelOptions(dir, home)
+	if !strings.HasPrefix(uncertain, filepath.Join(dir, ".bazelrc")+": try-import-if-bazel-version >=9.0.0") {
+		t.Errorf("conditional import: %q", uncertain)
+	}
+	// With no option before the import, latest is empty but not nil, so the
+	// caller still sees that Bazelisk stopped.
+	if latest == nil {
+		t.Errorf("conditional import first: latest is nil")
 	}
 }
 
