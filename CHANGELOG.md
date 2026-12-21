@@ -6,6 +6,41 @@ change behaviour.
 
 ## Unreleased
 
+## 0.45.0 — 2026-12-21
+
+### Changed
+
+- sbt 1.13.2 and later 1.x: a 408 or 429 is retried without sbt's
+  credentials, and a 503 after a second, as coursier 2.1.26 does. Before,
+  jvmup sent the held-back credentials after a 408 or 429 and did not
+  retry, as for sbt 1.13.1 (observed with sbt 1.13.1 and 1.13.2) (#104).
+- Mill before 1.4.0, scala-cli before 1.20.0, bleep, Pants and Bazel's
+  coursier resolver (coursier before 2.1.27) are now treated as their
+  coursier: a coursier entry whose host has a port or a scheme never
+  matches, an inline `COURSIER_CREDENTIALS` value with such a line is
+  ignored whole (a 401 says so), and a `~/.netrc` machine with a port
+  stops rules_jvm_external's coursier; with a coursier 2.1.27 in place of
+  rules_jvm_external's, `~/.netrc` entries go over HTTPS only. Before
+  2.1.26 (Mill before 1.3.0, scala-cli before 1.18.0, rules_jvm_external,
+  Pants' default coursier), jvmup also sends the extra request without
+  credentials that their coursier sends (observed with Mill 1.1.10 and
+  1.4.1) (#104).
+- Coursier entries, and sbt's credentials, are matched in the same case
+  for the tools that read them with coursier or sbt's Ivy: an entry for
+  `Repo.Example` no longer goes to `repo.example`. The sbt export keeps
+  the case of sbt's credentials, credentials files of `~/.sbt` for one
+  host in two cases are both kept, and a 401 says why such an entry was
+  not sent (observed with sbt 1.13.1 and 1.13.2, and Mill 1.1.10 and 1.4.1)
+  (#104).
+
+### Fixed
+
+- sbt-scalafmt before 2.6: the scalafmt lookup sends coursier's entries
+  after a 408 or 429 under any sbt, as scalafmt-dynamic's coursier
+  (2.1.24) does, and retries no HTTP answer, as that coursier; its 401
+  names coursier's credentials and the entries that coursier skips
+  instead of saying that sbt does not send them (#104).
+
 ## 0.44.0 — 2026-12-21
 
 ### Changed
