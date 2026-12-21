@@ -6,6 +6,28 @@ change behaviour.
 
 ## Unreleased
 
+## 0.44.0 — 2026-12-21
+
+### Changed
+
+- Gradle: the proxy's credentials (`systemProp.http(s).proxyUser` and
+  `proxyPassword`) now wait for the proxy's 407, on CONNECT tunnels too,
+  as Gradle 9.9.4 does; a proxy that never asks never sees them. The 407
+  is read as Apache HttpClient 4.5 reads it, and one jvmup does not answer
+  says why. A repository with credentials of its own keeps the proxy's
+  answer for its later requests; one without, or with only a user and
+  password in its URL, waits for a new 407 at each request (#105).
+
+### Fixed
+
+- Mill, scala-cli, Pants and Bazel: a proxy's 407 that names no charset,
+  after one that asked for UTF-8, is answered in ISO-8859-1 again, as the
+  JDK answers each 407 in that 407's own charset; before, jvmup kept
+  sending UTF-8 (#105).
+- Proxy credentials are sent again after a 407 only when its charset
+  changes their bytes: a CONNECT or `http://` request that was answered in
+  UTF-8 and then refused no longer sends one more identical request (#105).
+
 ## 0.43.0 — 2026-12-21
 
 ### Fixed

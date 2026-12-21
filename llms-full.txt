@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.43.0
+VERSION=0.44.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.43.1-0.20261221120000-abcdef123456`.
+`0.44.1-0.20261221120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -5129,7 +5129,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.43.0
+          VERSION: 0.44.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5194,8 +5194,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.43.0/jvmup_0.43.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.43.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.43.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.44.0/jvmup_0.44.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.44.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.44.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6951,6 +6951,28 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.44.0 — 2026-12-21
+
+### Changed
+
+- Gradle: the proxy's credentials (`systemProp.http(s).proxyUser` and
+  `proxyPassword`) now wait for the proxy's 407, on CONNECT tunnels too,
+  as Gradle 9.9.4 does; a proxy that never asks never sees them. The 407
+  is read as Apache HttpClient 4.5 reads it, and one jvmup does not answer
+  says why. A repository with credentials of its own keeps the proxy's
+  answer for its later requests; one without, or with only a user and
+  password in its URL, waits for a new 407 at each request (#105).
+
+### Fixed
+
+- Mill, scala-cli, Pants and Bazel: a proxy's 407 that names no charset,
+  after one that asked for UTF-8, is answered in ISO-8859-1 again, as the
+  JDK answers each 407 in that 407's own charset; before, jvmup kept
+  sending UTF-8 (#105).
+- Proxy credentials are sent again after a 407 only when its charset
+  changes their bytes: a CONNECT or `http://` request that was answered in
+  UTF-8 and then refused no longer sends one more identical request (#105).
 
 ## 0.43.0 — 2026-12-21
 
