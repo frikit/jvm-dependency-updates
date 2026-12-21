@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -77,7 +78,7 @@ func (s *settings) registerSecrets() {
 		}
 	}
 	s.registerHeldSecrets()
-	for _, h := range s.hosts {
+	for _, h := range slices.Concat(slices.Collect(maps.Values(s.hosts)), slices.Collect(maps.Values(s.hostsExact))) {
 		if h.Password != "" {
 			redact.Credentials(h.Username, h.Password)
 		}
@@ -136,7 +137,9 @@ func projectSecrets(dir string) {
 // reads from ~/.netrc, also when jvmup withholds them (readSettings): the
 // build tool may still send them, and print them.
 func (s *settings) registerHeldSecrets() {
-	for _, c := range append(slices.Clip(s.coursier), s.netrcCoursier...) {
+	// Also the entries the tool does not send: sbt's coursier entries, and
+	// an inline value its coursier ignores (#104).
+	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.sbtCoursier, s.ignoredCoursier) {
 		if c.password != "" {
 			redact.Credentials(c.username, c.password)
 		}

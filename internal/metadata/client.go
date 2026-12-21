@@ -123,12 +123,12 @@ type Client struct {
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
 	useProxy *http.Transport
-	// retryableAsks makes a 408 and a 429 also release held-back
-	// credentials (coursierReleasesOnRetryable).
-	retryableAsks bool
 	// retry repeats requests the build tool's coursier repeats; nil for
 	// none.
 	retry *retrier
+	// retryScalafmt repeats the requests of sbt-scalafmt's
+	// scalafmt-dynamic, as its own coursier does (scalafmtRetrier).
+	retryScalafmt *retrier
 	// bazel holds a client for each other resolver of a Bazel build whose
 	// repositories use different resolvers (model.BuildConfig's
 	// BazelResolvers): its repositories are looked up as their resolver
@@ -342,11 +342,7 @@ func (c *Client) init() {
 		home, _ = os.UserHomeDir()
 	}
 	c.retry = defaultRetrier(c.opts, &c.settings, home)
-	rje, resolver := "", true
-	if c.settings.bazel != nil {
-		rje, resolver = c.settings.bazel.rje, c.settings.bazel.resolver == "coursier"
-	}
-	c.retryableAsks = coursierReleasesOnRetryable(c.opts.Tool, toolCoursierVersion(c.opts, &c.settings), rje, resolver, pinnedCoursier(c.opts))
+	c.retryScalafmt = scalafmtRetrier(c.opts, home)
 	if c.opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
 		// the system properties and -D options.
@@ -1131,8 +1127,12 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
 	ctx = withIvy(ctx, repo.ReadByIvy())
-	ctx = c.retry.withLookup(ctx)
-	return c.retry.do(ctx, u, func() (*http.Response, string, error) {
+	r := c.retry
+	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {
+		r = c.retryScalafmt
+	}
+	ctx = r.withLookup(ctx)
+	return r.do(ctx, u, func() (*http.Response, string, error) {
 		resp, hint, err := c.getOnce(ctx, repo, declared, u)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			return resp, hint, err
@@ -1418,7 +1418,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	case held:
 		// The realm as coursier reads it.
 		realm, _ := coursierRealm(resp.Header.Values("WWW-Authenticate"))
-		if !c.asksForCredentials(resp.StatusCode) {
+		if !c.asksForCredentials(resp.StatusCode, sc) {
 			cred = server{}
 			break
 		}
@@ -1466,7 +1466,7 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	}
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
-	hint = c.settings.authHint(resp.StatusCode, repo.ID, u, cred, note)
+	hint = c.settings.authHintFor(resp.StatusCode, repo, u, cred, note)
 	if why := c.settings.sbtPortNote(repo, u); why != "" && hint != "" && note == "" && !cred.sends() {
 		hint = strings.TrimSuffix(hint, ")") + "; " + why + ")"
 	}
@@ -1572,7 +1572,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, auth serv
 			u, realm, realmKnown = to, "", false
 			continue
 		}
-		if !c.asksForCredentials(resp.StatusCode) {
+		if !c.asksForCredentials(resp.StatusCode, sc) {
 			return resp, sent, note, nil
 		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
@@ -1721,11 +1721,14 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 // asksForCredentials reports whether coursier answers a status by sending
 // held-back credentials: any 4xx but 408 (timeout) and 429 (rate limit),
 // so also the 403 or 404 of a repository that hides what it holds; the
-// coursier before 2.1.26 also sends them after a 408 or 429
-// (coursierReleasesOnRetryable).
-func (c *Client) asksForCredentials(status int) bool {
+// coursier before 2.1.26 that reads a repository of scope sc also sends
+// them after a 408 or 429 (CacheUrl.is4xx; observed with Mill 1.0.0, 1.0.5
+// and 1.1.0 and sbt 1.11.7 and 1.13.1, which do; Mill 1.3.1 and 1.4.1, sbt
+// 1.13.2 and 2.1.3 and scala-cli 1.19.0 do not), and so does
+// scalafmt-dynamic's 2.1.24 under any sbt (coursierOlder) (#104).
+func (c *Client) asksForCredentials(status int, sc credScope) bool {
 	retryable := status == http.StatusRequestTimeout || status == http.StatusTooManyRequests
-	return status/100 == 4 && (!retryable || c.retryableAsks)
+	return status/100 == 4 && (!retryable || c.settings.coursierOlder(sc, "2.1.26"))
 }
 
 // heldNote explains realm-bound credentials that were not sent; realms are

@@ -245,6 +245,9 @@ type settings struct {
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
 	hosts             map[string]server
+	// hostsExact holds the same entries by host as the file gives it,
+	// which sbt compares in the same case (hostFile).
+	hostsExact map[string]server
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
@@ -263,10 +266,18 @@ type settings struct {
 	// say https-only (observed with sbt-scalafmt 2.5.6 and
 	// COURSIER_CREDENTIALS and credentials.properties) (#80).
 	scalafmtAuto []coursierCredential
-	// sbtHostOnly: sbt's coursier compares the host of its credentials,
-	// as written, with the URL's (coursierCredential.hostOnly); sbtOldHops:
-	// it is older than 2.1.26 (oldHops).
-	sbtHostOnly, sbtOldHops bool
+	// scalafmtNotes explain coursier's entries that scalafmt-dynamic's
+	// coursier skips, for its 401s and 403s (authHint).
+	scalafmtNotes []string
+	// coursierTool: the tool resolves with coursier, of version
+	// coursierVersion ("" for the latest) (toolCoursier); for Bazel, the
+	// coursier resolver's (#104).
+	coursierTool    bool
+	coursierVersion string
+	// ignoredCoursier are the entries of an inline COURSIER_CREDENTIALS
+	// value that the tool's coursier ignores whole (oldInline): never
+	// sent, their secrets masked.
+	ignoredCoursier []coursierCredential
 	// coursier holds coursier's credentials, in coursier's order.
 	coursier []coursierCredential
 	// gradle holds the Gradle properties of a Gradle build; nil otherwise.
@@ -396,6 +407,11 @@ func readSettings(opts Options) (s settings, err error) {
 		return v
 	}
 	s.coursier, s.notes = readCoursier(runtime.GOOS, home, lookupEnv)
+	if s.bazel != nil {
+		s.coursierVersion, s.coursierTool = toolCoursier(opts.Tool, s.bazel.coursier, s.bazel.rje, s.bazel.resolver == "coursier", "")
+	} else {
+		s.coursierVersion, s.coursierTool = toolCoursier(opts.Tool, opts.ToolVersion, "", true, pinnedCoursier(opts))
+	}
 	// An entry that does not say https-only takes the default of the
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
@@ -413,38 +429,55 @@ func readSettings(opts Options) (s settings, err error) {
 			s.coursier[i].httpsOnly = httpsOnly
 		}
 	}
+	// The tool's coursier compares an entry's host in the same case and,
+	// before 2.1.27, as written, with no port or scheme, and reads no
+	// inline line with either (toolCoursier; observed with Mill 1.1.10 and
+	// 1.4.1) (#104). A Bazel model that does not say which resolver is
+	// taken as coursier's here too, only its https-only default stays.
+	if s.coursierHeld {
+		old := s.coursierOlder(credScope{}, "2.1.27")
+		if old {
+			var note string
+			s.coursier, s.ignoredCoursier, note = oldInline(s.coursier)
+			if note != "" {
+				s.notes = append(s.notes, note)
+			}
+		}
+		for i := range s.coursier {
+			s.coursier[i].exact, s.coursier[i].hostOnly = true, old
+		}
+	}
 	if opts.Tool == "sbt" {
 		// sbt sends none of coursier's own credentials (sbt 1.11.7 and
 		// 2.1.3: COURSIER_CREDENTIALS inline or as a file, and
 		// credentials.properties in COURSIER_CONFIG_DIR, observed against
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
-		s.sbtCoursier, s.coursier, s.notes = s.coursier, nil, nil
+		// Their notes go to scalafmt-dynamic's 401s only.
+		s.sbtCoursier, s.coursier, s.scalafmtNotes, s.notes = s.coursier, nil, s.notes, nil
 		// scalafmt-dynamic's coursier (2.1.24) reads an inline host of
 		// letters, digits, dots and hyphens only: one line with a scheme
 		// or a port makes it ignore the whole value (checked with
 		// sbt-scalafmt 2.5.6) (#80).
-		inlineOld := !slices.ContainsFunc(s.sbtCoursier, func(cc coursierCredential) bool {
-			return cc.source == "COURSIER_CREDENTIALS" && !coursierOldInlineHost.MatchString(cc.written)
-		})
-		for _, cc := range s.sbtCoursier {
-			if cc.source == "COURSIER_CREDENTIALS" && !inlineOld {
-				continue
-			}
-			cc.hostOnly = true
+		kept, _, note := oldInline(s.sbtCoursier)
+		if note != "" {
+			s.scalafmtNotes = append(s.scalafmtNotes, note)
+		}
+		for _, cc := range kept {
+			cc.hostOnly, cc.exact = true, true
 			if !cc.httpsOnlySet {
 				cc.httpsOnly = false
 			}
 			s.scalafmtAuto = append(s.scalafmtAuto, cc)
 		}
 		// sbt's coursier before 2.1.27 compares an entry's host, as
-		// written, with the URL's: one for host:port never goes.
-		s.sbtHostOnly = coursierBefore(sbtCoursierVersion(opts.ToolVersion), "2.1.27")
-		s.sbtOldHops = coursierBefore(sbtCoursierVersion(opts.ToolVersion), "2.1.26")
+		// written, with the URL's: one for host:port never goes; every
+		// one compares it in the same case, as the export keeps it (#104).
+		hostOnly := s.coursierOlder(credScope{}, "2.1.27")
 		for _, bc := range s.build {
 			if sbtHostCredential(bc) {
 				cc := newCoursierCredential(bc.Host, bc.Username, bc.Password, bc.Source)
-				cc.realm, cc.httpsOnly, cc.httpsOnlySet, cc.hostOnly = bc.Realm, false, true, s.sbtHostOnly
+				cc.realm, cc.httpsOnly, cc.httpsOnlySet, cc.hostOnly, cc.exact = bc.Realm, false, true, hostOnly, true
 				s.sbtAuto = append(s.sbtAuto, cc)
 			}
 		}
@@ -543,6 +576,7 @@ func readSettings(opts Options) (s settings, err error) {
 		return s, err
 	}
 	s.hosts = make(map[string]server)
+	s.hostsExact = make(map[string]server)
 	for _, f := range entries {
 		if f.IsDir() || !strings.Contains(f.Name(), "credentials") {
 			continue
@@ -554,6 +588,7 @@ func readSettings(opts Options) (s settings, err error) {
 		if host != "" {
 			cred.source = "sbt credentials file " + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
+			s.hostsExact[host] = cred
 		}
 	}
 	return s, nil
@@ -964,10 +999,10 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	}
 	// sbt's Ivy, and its coursier before 2.1.27, never match an entry for
 	// host:port, from a credentials file too (sbtHostMatches) (#80).
-	portAware := s.tool != "sbt" || !s.sbtHostOnly && !repo.ReadByIvy()
-	if hc, ok := s.hosts[strings.ToLower(u.Host)]; ok && portAware && !ivyOnly && !scalafmt {
+	portAware := s.tool != "sbt" || !s.sbtHostOnly() && !repo.ReadByIvy()
+	if hc, ok := s.hostFile(u.Host); ok && portAware && !ivyOnly && !scalafmt {
 		c = hc
-	} else if hc, ok := s.hosts[strings.ToLower(u.Hostname())]; ok && !ivyOnly && !scalafmt {
+	} else if hc, ok := s.hostFile(u.Hostname()); ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
 	// Realm-bound coursier entries wait for a challenge naming the realm;
@@ -1208,7 +1243,13 @@ func (s *settings) ivyFor(u *url.URL, realm string) (cred server, ok bool, realm
 	var fallback server
 	var hasFallback bool
 	for _, bc := range s.build {
-		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() || !strings.EqualFold(bc.Host, u.Hostname()) {
+		// sbt's Ivy compares the host in the same case (observed with sbt
+		// 1.13.1 and 1.13.2) (#104).
+		sameHost := strings.EqualFold(bc.Host, u.Hostname())
+		if s.tool == "sbt" {
+			sameHost = bc.Host == u.Hostname()
+		}
+		if s.tool == "sbt" && !sbtHostCredential(bc) || s.tool != "sbt" && !bc.Ivy || bc.Empty() || !sameHost {
 			continue
 		}
 		if !slices.Contains(realms, bc.Realm) {
@@ -1235,31 +1276,71 @@ func (s *settings) ivyEntries() bool {
 	})
 }
 
+// hostFile returns the entry of an sbt credentials file in ~/.sbt for
+// host: in the same case for sbt, which compares it so (sbtHostMatches),
+// else in any case.
+func (s *settings) hostFile(host string) (server, bool) {
+	if s.tool == "sbt" {
+		hc, ok := s.hostsExact[host]
+		return hc, ok
+	}
+	hc, ok := s.hosts[strings.ToLower(host)]
+	return hc, ok
+}
+
+// sbtHostOnly reports whether sbt's coursier compares the host of its
+// credentials, as written, with the URL's (before 2.1.27,
+// coursierCredential.hostOnly).
+func (s *settings) sbtHostOnly() bool {
+	return s.tool == "sbt" && s.coursierOlder(credScope{}, "2.1.27")
+}
+
 // sbtHostMatches reports whether sbt's credential bc is for u's host as
 // sbt reads repo: by host name, and also as host:port for sbt's coursier
 // from 2.1.27 (sbtHostOnly); sbt's Ivy never takes host:port (ivyFor;
-// observed with sbt 1.11.7 and 1.13.2) (#80).
+// observed with sbt 1.11.7 and 1.13.2) (#80). Both compare the host in the
+// same case (observed with sbt 1.13.1 and 1.13.2) (#104).
 func (s *settings) sbtHostMatches(bc model.Credential, repo model.Repository, u *url.URL) bool {
-	return strings.EqualFold(bc.Host, u.Hostname()) || !s.sbtHostOnly && !repo.ReadByIvy() && strings.EqualFold(bc.Host, u.Host)
+	return bc.Host == u.Hostname() || !s.sbtHostOnly() && !repo.ReadByIvy() && bc.Host == u.Host
 }
 
-// sbtPortNote explains sbt's credentials for u's host that name a port
-// and that sbt does not send to repository repo: its Ivy, and its
-// coursier before 2.1.27, match credentials by host name alone (#80).
+// sbtPortNote explains sbt's credentials for u's host that sbt does not
+// send to repository repo: ones that name a port, as its Ivy, and its
+// coursier before 2.1.27, match credentials by host name alone (#80), and
+// ones for the host in another case (#104). scalafmt-dynamic reads none of
+// them.
 func (s *settings) sbtPortNote(repo model.Repository, u *url.URL) string {
-	if s.tool != "sbt" || u == nil || !s.sbtHostOnly && !repo.ReadByIvy() {
+	if s.tool != "sbt" || u == nil || repo.Client == model.ClientScalafmtDynamic {
 		return ""
 	}
+	reader := "sbt's coursier"
+	if repo.ReadByIvy() {
+		reader = "sbt's Ivy"
+	}
 	for _, bc := range s.build {
-		host, port, err := net.SplitHostPort(bc.Host)
-		if !sbtHostCredential(bc) || err != nil || port == "" || !strings.EqualFold(host, u.Hostname()) {
+		if !sbtHostCredential(bc) || s.sbtHostMatches(bc, repo, u) {
 			continue
 		}
-		reader := "sbt's coursier"
-		if repo.ReadByIvy() {
-			reader = "sbt's Ivy"
+		host, port, err := net.SplitHostPort(bc.Host)
+		if err != nil {
+			host, port = bc.Host, ""
 		}
-		return fmt.Sprintf("%s (%s) not sent: %s matches credentials by host name alone, without a port; write the host as %s", bc.Host, bc.Source, reader, u.Hostname())
+		switch {
+		case port != "" && (s.sbtHostOnly() || repo.ReadByIvy()) && host == u.Hostname():
+			return fmt.Sprintf("%s (%s) not sent: %s matches credentials by host name alone, without a port; write the host as %s", bc.Host, bc.Source, reader, u.Hostname())
+		case strings.EqualFold(bc.Host, u.Hostname()) || strings.EqualFold(bc.Host, u.Host) && !s.sbtHostOnly() && !repo.ReadByIvy():
+			return fmt.Sprintf("%s (%s) not sent: %s compares the host in the same case; write it as in the repository's URL", bc.Host, bc.Source, reader)
+		}
+	}
+	// An entry of a credentials file of ~/.sbt for the host in another
+	// case (hostFile).
+	for _, h := range slices.Sorted(maps.Keys(s.hostsExact)) {
+		if _, ok := s.hostFile(u.Hostname()); ok {
+			break
+		}
+		if strings.EqualFold(h, u.Hostname()) {
+			return fmt.Sprintf("%s (%s) not sent: sbt compares the host in the same case; write it as in the repository's URL", h, s.hostsExact[h].source)
+		}
 	}
 	return ""
 }
@@ -1315,9 +1396,21 @@ func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 // sbt 2.0.10 and 1.13.2 (from the bytecode of coursier 2.1.24 to
 // 2.1.25-M26, of 2.1.26, which takes the entry as not optional, and of the
 // coursier in sbt 1.13.1; observed with sbt 1.13.1 and 2.0.9, and 1.13.2
-// and 2.1.0, against a logging repository) (#80).
+// and 2.1.0, against a logging repository) (#80); and the tool's coursier
+// before 2.1.26 for the other tools (observed with Mill 1.1.10 and 1.4.1)
+// (#104).
 func (s *settings) oldHops(sc credScope) bool {
-	return sc.scalafmt || s.tool == "sbt" && s.sbtOldHops
+	return s.coursierOlder(sc, "2.1.26")
+}
+
+// coursierOlder reports whether the coursier that reads a repository of
+// scope sc is older than version than: scalafmt-dynamic's (2.1.24), or
+// the tool's when it resolves with coursier (toolCoursier) (#104).
+func (s *settings) coursierOlder(sc credScope, than string) bool {
+	if sc.scalafmt {
+		return coursierBefore(scalafmtCoursier, than)
+	}
+	return s.coursierTool && coursierBefore(s.coursierVersion, than)
 }
 
 // autoFor returns the first of the tool's coursier credentials
@@ -1356,6 +1449,35 @@ func envPrefix(id string) string {
 		}
 		return '_'
 	}, strings.ToUpper(id)) + "_"
+}
+
+// authHintFor is authHint for repository repo: a repository of
+// sbt-scalafmt's scalafmt-dynamic reads coursier's own credentials, as
+// its coursier (2.1.24) matches them, and none of sbt's (#104).
+func (s *settings) authHintFor(status int, repo model.Repository, u *url.URL, sent server, note string) string {
+	if s.tool != "sbt" || repo.Client != model.ClientScalafmtDynamic || note != "" || sent.sends() ||
+		status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return s.authHint(status, repo.ID, u, sent, note)
+	}
+	parts := slices.Clone(s.scalafmtNotes)
+	hint := "no credentials found; scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties), not sbt's"
+	if repo.ID != "" {
+		hint += "; or set " + envPrefix(repo.ID) + "USERNAME and " + envPrefix(repo.ID) + "PASSWORD"
+	}
+	parts = append(parts, hint)
+	// An entry that coursier 2.1.27 would send there: one with a scheme or
+	// a port, or for the host in another case.
+	kept, _, _ := oldInline(s.sbtCoursier)
+	for _, cc := range kept {
+		if !cc.httpsOnlySet {
+			cc.httpsOnly = false
+		}
+		if u != nil && cc.matches(u) && !slices.ContainsFunc(s.scalafmtAuto, func(a coursierCredential) bool { return a.matches(u) }) {
+			parts = append(parts, "the entry for "+cc.written+" in "+cc.source+" is not used: scalafmt-dynamic's coursier (2.1.24) compares the host as written, with no scheme or port, in the same case")
+			break
+		}
+	}
+	return " (" + strings.Join(parts, "; ") + ")"
 }
 
 // authHint explains a 401 or 403: which credentials were sent, or why none

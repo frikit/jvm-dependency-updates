@@ -1763,6 +1763,22 @@ func (s *settings) readBazelNetrc(opts Options, home string) {
 	}
 	if coursier && !b.before("4.5") {
 		s.netrcCoursier, s.netrcStop = b.coursierNetrc()
+		// rules_jvm_external passes each entry to its coursier as
+		// --credentials "machine login:password" (coursier.bzl in 6.7):
+		// coursier before 2.1.27 reads no scheme or port there, and
+		// compares the host as written, in the same case (toolCoursier;
+		// from coursier's sources) (#104).
+		v, _ := toolCoursier("bazel", b.coursier, b.rje, true, "")
+		old := coursierBefore(v, "2.1.27")
+		for i, cc := range s.netrcCoursier {
+			if old && !coursierOldInlineHost.MatchString(cc.written) {
+				s.netrcCoursier, s.netrcStop = nil, fmt.Sprintf("rules_jvm_external's coursier stops: it cannot read the ~/.netrc entry for machine %s as credentials", cc.written)
+				break
+			}
+			// Sent over http too only by a coursier before 2.1.27, whose
+			// https-only default is false.
+			s.netrcCoursier[i].exact, s.netrcCoursier[i].hostOnly, s.netrcCoursier[i].httpsOnly = true, old, !old
+		}
 	}
 	if resolver || b.resolver == "maven" {
 		dir, known := accountHome(home)

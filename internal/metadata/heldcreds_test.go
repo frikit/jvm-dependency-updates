@@ -281,7 +281,9 @@ func TestBuildCredentialsAcrossRedirect(t *testing.T) {
 // A Bazel model that does not say which resolver its build uses (written
 // before jvmup recorded it) keeps coursier's credentials HTTPS-only; one
 // that names the coursier resolver sends them over HTTP after a 401, as
-// rules_jvm_external's coursier 2.1.24 does (#44).
+// rules_jvm_external's coursier 2.1.24 does (#44). Both, read by coursier
+// 2.1.24, ask once more without credentials after a 401 naming a realm
+// when they have none to send (#104).
 func TestBazelModelResolver(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
@@ -290,7 +292,7 @@ func TestBazelModelResolver(t *testing.T) {
 		resolver string
 		want     []string
 	}{
-		{"", []string{""}},
+		{"", []string{"", ""}},
 		{"coursier", []string{"", "Basic dTpw"}},
 		{"maven", []string{""}},
 	} {
