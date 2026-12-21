@@ -6,6 +6,25 @@ change behaviour.
 
 ## Unreleased
 
+## 0.41.1 — 2026-12-21
+
+### Fixed
+
+- Integration tests: the cleanup child's sweep of records left by killed
+  test processes no longer removes a path that a running test process has
+  registered too. A match of an ended record is left when it is, holds or
+  lies in what another unclaimed record lists (one still held, made under
+  a minute ago, or the sweeping child's own). Paths are compared with
+  links resolved, and a listed link also by its own name. That ended
+  record is kept until a later sweep finds the path no longer listed.
+  Ended records that list the same path still remove it. When the records
+  cannot be read in full, the path is kept. A sweep checks and removes
+  under a lock (`.lock` in the records' folder) that a registration also
+  takes, so a fixed path registered before it is used is not removed
+  while in use. After two minutes without the lock, a sweep stops and
+  keeps the records, and a registration is written anyway. Only test processes that register a fixed path, not a new
+  temporary one, were affected (#102).
+
 ## 0.41.0 — 2026-12-19
 
 ### Fixed
