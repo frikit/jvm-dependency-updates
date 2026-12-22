@@ -15,6 +15,18 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
+// findIn returns the dependency artifact of the module named module.
+func findIn(p *model.Project, module, artifact string) *model.Dependency {
+	for _, m := range p.Modules {
+		for i := range m.Dependencies {
+			if m.Name == module && m.Dependencies[i].Artifact == artifact {
+				return &m.Dependencies[i]
+			}
+		}
+	}
+	return nil
+}
+
 func find(p *model.Project, artifact string) *model.Dependency {
 	for _, m := range p.Modules {
 		for i := range m.Dependencies {
@@ -482,7 +494,12 @@ func TestIntegrationPlayVersion(t *testing.T) {
 
 // Play's published sbt plugin: the constants and PlayImport's components
 // come from its jar, the owner from the plugin row, and the modules it
-// and sbt-twirl add are its own. Versions pinned: 3.0.12 has no sbt 2
+// and sbt-twirl add are its own. Another project that writes play-server's
+// version keeps its own row, and the Play project's stays the plugin's; so
+// does lib's component on sbt 1, where the root folder's build.sbt writes
+// it for the root project only (whose folder sbt names its own way); sbt 2
+// injects that bare line into lib too, so lib's has its own there. A path names the
+// object of the val. Versions pinned: 3.0.12 has no sbt 2
 // build.
 func TestIntegrationPlayPlugin(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
@@ -495,18 +512,26 @@ ThisBuild / scalaVersion := "3.3.7"
 lazy val web = (project in file(".")).enablePlugins(PlayScala).settings(
   libraryDependencies ++= Seq(guice, "org.playframework" %% "play-json" % "3.0.4"),
   libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion,
+  libraryDependencies += "org.apache.pekko" %% "pekko-slf4j" % Versions.pekko,
   libraryDependencies += "org.apache.pekko" %% "pekko-testkit" % sys.props.getOrElse("jvmup.pekko", PlayVersion.pekkoVersion) % Test
 )
 
 lazy val lib = project.settings(libraryDependencies += caffeine)
+
+lazy val api = project.settings(libraryDependencies += "org.playframework" %% "play-server" % "@PLAY@")
+
+// The root project's own on sbt 1, not lib's; every project's on sbt 2.
+libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 `
+	versions := "object Versions { val pekko = play.core.PlayVersion.pekkoVersion }\nobject Other { val pekko = \"1.0.0\" }\n"
 	for _, tc := range []struct{ name, sbt, play string }{{"sbt 1", "1.11.7", "3.0.12"}, {"sbt 2", "2.1.1", "3.1.0-M9"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{
 				"project/build.properties": "sbt.version=" + tc.sbt + "\n",
 				"project/plugins.sbt":      `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
-				"build.sbt":                build,
+				"project/Versions.scala":   versions,
+				"build.sbt":                strings.ReplaceAll(build, "@PLAY@", tc.play),
 			})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
 			if err != nil {
@@ -519,18 +544,31 @@ lazy val lib = project.settings(libraryDependencies += caffeine)
 				"twirl-api_3": "plugin org.playframework:sbt-plugin (twirlVersion)",
 				// PlayImport components, in a Play project and in another.
 				"play-guice_3": play("current"), "play-caffeine-cache_3": play("current"),
-				"pekko-stream_3": play("pekkoVersion"),
+				"pekko-stream_3": play("pekkoVersion"), "pekko-slf4j_3": play("pekkoVersion"),
 				// A version jvmup cannot follow, and a module of its own.
 				"pekko-testkit_3": "", "play-json_3": "",
 			}
 			for artifact, owner := range want {
-				d := find(p, artifact)
+				d := findIn(p, "web", artifact)
+				if artifact == "play-caffeine-cache_3" {
+					d = findIn(p, "lib", artifact)
+					if tc.sbt == "2.1.1" {
+						// sbt 2 injects the root build.sbt's bare line into lib.
+						owner = ""
+					}
+				}
 				if d == nil || d.ManagedBy != owner {
 					t.Errorf("%s: %+v, want managed by %q", artifact, d, owner)
 				}
 			}
-			if d := find(p, "play-server_3"); d != nil && d.Version != tc.play {
-				t.Errorf("play-server %s, want %s", d.Version, tc.play)
+			if d := findIn(p, "web", "play-server_3"); d == nil || d.Version != tc.play {
+				t.Errorf("play-server %+v, want %s", d, tc.play)
+			}
+			if d := findIn(p, "api", "play-server_3"); d == nil || d.Version != tc.play || d.ManagedBy != "" {
+				t.Errorf("api's play-server: %+v, want its own", d)
+			}
+			if d := findIn(p, "web", "play-caffeine-cache_3"); d == nil || d.ManagedBy != "" {
+				t.Errorf("web's play-caffeine-cache: %+v, want its own", d)
 			}
 		})
 	}

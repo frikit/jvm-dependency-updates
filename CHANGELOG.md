@@ -6,6 +6,42 @@ change behaviour.
 
 ## Unreleased
 
+## 0.46.1 — 2026-12-22
+
+### Fixed
+
+- sbt Play: a declaration now counts only for the projects that can get
+  that setting, as sbt applies it. A project definition
+  (`lazy val api = project.settings(...)`, `Project("api", ...)`) counts
+  for its own project. Any other statement of a `.sbt` file counts for the
+  project based in that folder (on sbt 2, which adds the bare settings of
+  the root folder's `.sbt` files to every subproject, for every project).
+  Statements that name `ThisBuild`, `Global`
+  or another project's scope count for every project, as do shared `val`s
+  and the files of `project/`. So when another project writes
+  `"play-server" % "3.0.12"`, the `play-server` that Play's plugin adds to
+  a Play project is reported as managed by the plugin, and is no longer
+  checked as an update of its own (#107).
+- sbt Play: names in versions are now looked up as Scala and sbt bind
+  them. `Versions.pekko` is the `pekko` of `object Versions` (also when
+  nested, in a package, or imported under another name), not a `pekko` of
+  another object. A plain name first takes a `val` of the block around it,
+  then an import by name, then a wildcard import (of `PlayVersion` or of an
+  object of the build), then a plugin's `autoImport`. A `val` in another
+  object or block no longer hides `import play.core.PlayVersion._`. The
+  `val`s of a `.sbt` file count only in that file. sbt applies a `.sbt`
+  file's imports to the whole file. Only `play.core.PlayVersion` counts as
+  Play's, so an object of the build that is also named `PlayVersion` does
+  not. A name that a selector hides (`import Deps.{pekko => _, _}`) is not
+  taken from that wildcard import. Only the `autoImport` object of an
+  `AutoPlugin` is imported. Quoted project names
+  (`` lazy val `web-app` = project ``), Scala 3 `import x.*` lines and
+  CRLF files are now read correctly (#107).
+- sbt Play: a project's files are matched however the folder is named.
+  `/var` and `/private/var` on macOS, or a Windows short name against the
+  long one, no longer cause a `.sbt` file to be read twice or missed for
+  its project (#107).
+
 ## 0.46.0 — 2026-12-21
 
 ### Fixed
