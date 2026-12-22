@@ -527,6 +527,82 @@ func TestRelocationSyntax(t *testing.T) {
 	}
 }
 
+// TestRelocationInterpolation resolves the placeholders in a relocation as
+// Maven 3.8.8 and 3.10.3 do (checked with mvn dependency:tree), also those
+// mixed with text: built-in values, the POM's properties and its parents'.
+func TestRelocationInterpolation(t *testing.T) {
+	var pom string
+	var paths []string
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Path {
+		case "/com/example/lib/1/lib-1.pom":
+			fmt.Fprint(w, pom)
+		case "/com/example/parent/1/parent-1.pom":
+			fmt.Fprint(w, `<project><properties><parentprop>3.0</parentprop></properties></project>`)
+		case "/com/example/broken/1/broken-1.pom":
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer s.Close()
+	const parent = `<parent><groupId>com.example</groupId><artifactId>parent</artifactId><version>1</version></parent>`
+	// Each property repeats the next 16 times: 16^9 bytes if fully expanded.
+	bomb := "<properties>"
+	for i := range 9 {
+		bomb += fmt.Sprintf("<p%d>%s</p%d>", i, strings.Repeat(fmt.Sprintf("${p%d}", i+1), 16), i)
+	}
+	bomb += "<p9>x</p9></properties>"
+	for _, tc := range []struct {
+		head, relocation string
+		want             *Relocation
+		parentRead       bool
+	}{
+		{"", "<artifactId>new</artifactId><version>${project.version}-new</version>", &Relocation{"com.example", "new", "1-new"}, false},
+		{"", "<artifactId>new</artifactId><version>v${project.version}</version>", &Relocation{"com.example", "new", "v1"}, false},
+		{"", "<artifactId>new</artifactId><version>${project.version}-${project.artifactId}</version>", &Relocation{"com.example", "new", "1-lib"}, false},
+		{"", "<artifactId>${project.artifactId}-next</artifactId>", &Relocation{"com.example", "lib-next", "1"}, false},
+		{"", "<artifactId>${pom.artifactId}-k</artifactId>", &Relocation{"com.example", "lib-k", "1"}, false},
+		{"", "<artifactId>${artifactId}-l</artifactId>", &Relocation{"com.example", "lib-l", "1"}, false},
+		{"", "<groupId>${project.groupId}.next</groupId>", &Relocation{"com.example.next", "lib", "1"}, false},
+		{"<properties><relver>2.0</relver></properties>", "<artifactId>new</artifactId><version>${relver}-x</version>", &Relocation{"com.example", "new", "2.0-x"}, false},
+		{"<properties><relver>2.0</relver></properties>", "<artifactId>new</artifactId><version>${relver}</version>", &Relocation{"com.example", "new", "2.0"}, false},
+		{"<properties><a>${project.version}-x</a></properties>", "<artifactId>new</artifactId><version>${a}</version>", &Relocation{"com.example", "new", "1-x"}, false},
+		{parent, "<artifactId>new</artifactId><version>${parentprop}.1</version>", &Relocation{"com.example", "new", "3.0.1"}, true},
+		{"<properties><major>2</major><minor>3</minor><patch>4</patch></properties>", "<artifactId>new</artifactId><version>${major}.${minor}.${patch}</version>", &Relocation{"com.example", "new", "2.3.4"}, false},
+		// a property wins over an unprefixed built-in, not over a project.* one
+		{"<properties><artifactId>foo</artifactId><version>9</version></properties>", "<artifactId>${artifactId}-o</artifactId><version>${version}</version>", &Relocation{"com.example", "foo-o", "9"}, false},
+		{"<properties><artifactId>foo</artifactId></properties>", "<artifactId>${project.artifactId}-q</artifactId>", &Relocation{"com.example", "lib-q", "1"}, false},
+		{parent, "<artifactId>${artifactId}-l</artifactId>", &Relocation{"com.example", "lib-l", "1"}, true},
+		// a property value is checked as the field's own text is
+		{"<properties><relver>2.0|x</relver></properties>", "<artifactId>new</artifactId><version>${relver}</version>", nil, false},
+		{"<properties><g>com.example&#9;x</g></properties>", "<groupId>${g}</groupId>", nil, false},
+		// a value that cannot be resolved keeps the original, as before
+		{"", "<artifactId>new</artifactId><version>${nope}-new</version>", &Relocation{"com.example", "new", "1"}, false},
+		{"", "<groupId>${nope}</groupId>", nil, false},
+		{"<properties><a>${b}</a><b>${a}</b></properties>", "<artifactId>new</artifactId><version>${a}</version>", &Relocation{"com.example", "new", "1"}, false},
+		{bomb, "<artifactId>new</artifactId><version>${p0}</version>", &Relocation{"com.example", "new", "1"}, false},
+		{parent, "<artifactId>new</artifactId><version>${nope}</version>", &Relocation{"com.example", "new", "1"}, true},
+		{`<parent><groupId>com.example</groupId><artifactId>broken</artifactId><version>1</version></parent>`,
+			"<artifactId>new</artifactId><version>${parentprop}.1</version>", &Relocation{"com.example", "new", "1"}, true},
+		// no parent is read for a plain value, a built-in or a POM property
+		{parent, "<artifactId>new</artifactId><version>2</version>", &Relocation{"com.example", "new", "2"}, false},
+		{parent + "<properties><relver>2.0</relver></properties>", "<artifactId>new</artifactId><version>${relver}.${project.version}</version>", &Relocation{"com.example", "new", "2.0.1"}, false},
+	} {
+		pom = `<project><groupId>com.example</groupId><artifactId>lib</artifactId><version>1</version>` + tc.head +
+			`<distributionManagement><relocation>` + tc.relocation + `</relocation></distributionManagement></project>`
+		paths = nil
+		got, err := NewClient(Options{HomeDir: t.TempDir()}).Relocation(t.Context(), repo(s.URL), "com.example", "lib", "1")
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s %s: got %+v, %v", tc.head, tc.relocation, got, err)
+		}
+		if read := len(paths) > 1; read != tc.parentRead {
+			t.Errorf("%s %s: requested %v", tc.head, tc.relocation, paths)
+		}
+	}
+}
+
 func TestLocalPath(t *testing.T) {
 	const local = "expected a local absolute file repository path"
 	for _, tc := range []struct {

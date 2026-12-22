@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.47.0
+VERSION=0.48.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.47.1-0.20261222120000-abcdef123456`.
+`0.48.1-0.20261222120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1391,7 +1391,16 @@ When the newest version's POM only points to new coordinates
 org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
 object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
-checked. A relocation whose coordinates are not Maven coordinates is
+checked. Placeholders in the relocation are resolved as Maven resolves
+them, also those mixed with text such as `${project.version}-new`: from
+`project.groupId`, `project.artifactId` and `project.version`, the POM's
+properties and those of up to four parent POMs in the same repository. As
+in Maven, a property of the same name wins over an unprefixed `${version}`,
+`${groupId}` or `${artifactId}`, but not over `${project.version}`. A field
+the relocation omits, or one with a placeholder that cannot be resolved or
+that grows past 4096 bytes, keeps the original value. A relocation whose
+coordinates are not Maven coordinates, before or after its placeholders are
+resolved, is
 ignored: the group and artifact must use only letters, digits, `-`, `_` and
 `.`, and the version must not contain a tab, a newline or any of
 `\/:"<>|?*`.
@@ -1418,7 +1427,8 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
   [`toolVersion`](integration/model.md#project) with `"tool": "maven"`;
   without it nothing is read or labelled.
 * `${property}` values are resolved from the plugin's POM and up to four
-  parent POMs in the same repository; a version range such as `[3.9.0,)`
+  parent POMs in the same repository, in the same order as
+  [relocations](#relocations); a version range such as `[3.9.0,)`
   counts as its lower bound. A value that is not a version, such as text
   with a tab or a newline in it, gives no label.
 * The POM is read from the first repository that lists the version, the one
@@ -5298,7 +5308,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.47.0
+          VERSION: 0.48.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5363,8 +5373,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.47.0/jvmup_0.47.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.47.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.47.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.48.0/jvmup_0.48.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.48.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.48.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7120,6 +7130,22 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.48.0 — 2026-12-22
+
+### Fixed
+
+- A relocation field that mixes a `${...}` placeholder with text, such as
+  `<version>${project.version}-new</version>`, is now resolved as Maven
+  resolves it, so the `(moved to …)` label and the JSON `relocation` object
+  show the new version instead of the old one. Properties from the POM and
+  its parent POMs and `${project.artifactId}` are resolved too. A
+  placeholder that cannot be resolved still keeps the original value
+  (#113).
+- An unprefixed `${version}`, `${groupId}` or `${artifactId}` in a POM is
+  now overridden by a property of the same name, as in Maven, for
+  relocations, `<prerequisites><maven>` and the Scala library version
+  (#113).
 
 ## 0.47.0 — 2026-12-22
 
