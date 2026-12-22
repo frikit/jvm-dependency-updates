@@ -2283,8 +2283,9 @@ Proxy credentials:
   never asks never sees them. jvmup does the same (observed with Mill
   1.4.1 and scala-cli 1.20.0, and JDK 21 and 25 for plain requests and
   CONNECT, through a logging proxy; Bazel with rules_jvm_external 6.7 on
-  Bazel 8.9.0 and 9.3.3; Pants not checked on the wire). Gradle and
-  Maven's Wagon send them with every request.
+  Bazel 8.9.0 and 9.3.3; Pants not checked on the wire). Maven's
+  Wagon sends them with every request; Gradle waits for the 407, as the
+  bullet above says.
 * The JDK sends Basic proxy credentials on an https tunnel only when
   `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
   an http repository when `jdk.http.auth.proxying.disabledSchemes` does
