@@ -496,8 +496,9 @@ func TestIntegrationPlayVersion(t *testing.T) {
 // come from its jar, the owner from the plugin row, and the modules it
 // and sbt-twirl add are its own. Another project that writes play-server's
 // version keeps its own row, and the Play project's stays the plugin's; so
-// does lib's component, which the root folder's build.sbt writes for the
-// root project (whose folder sbt names its own way). A path names the
+// does lib's component on sbt 1, where the root folder's build.sbt writes
+// it for the root project only (whose folder sbt names its own way); sbt 2
+// injects that bare line into lib too, so lib's has its own there. A path names the
 // object of the val. Versions pinned: 3.0.12 has no sbt 2
 // build.
 func TestIntegrationPlayPlugin(t *testing.T) {
@@ -519,7 +520,7 @@ lazy val lib = project.settings(libraryDependencies += caffeine)
 
 lazy val api = project.settings(libraryDependencies += "org.playframework" %% "play-server" % "@PLAY@")
 
-// The root project's own, not lib's.
+// The root project's own on sbt 1, not lib's; every project's on sbt 2.
 libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 `
 	versions := "object Versions { val pekko = play.core.PlayVersion.pekkoVersion }\nobject Other { val pekko = \"1.0.0\" }\n"
@@ -551,6 +552,10 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 				d := findIn(p, "web", artifact)
 				if artifact == "play-caffeine-cache_3" {
 					d = findIn(p, "lib", artifact)
+					if tc.sbt == "2.1.1" {
+						// sbt 2 injects the root build.sbt's bare line into lib.
+						owner = ""
+					}
 				}
 				if d == nil || d.ManagedBy != owner {
 					t.Errorf("%s: %+v, want managed by %q", artifact, d, owner)
