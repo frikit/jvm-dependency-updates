@@ -6,6 +6,44 @@ change behaviour.
 
 ## Unreleased
 
+## 0.49.0 — 2026-12-22
+
+### Added
+
+- Ivy (Ant, Groovy Grape, sbt with `useCoursier := false`) now answers a
+  proxy's 407 as Ivy does. Over the JDK: `-Dhttp.proxyUser` and
+  `-Dhttp.proxyPassword` (empty when not set), for http and https
+  repositories, never `-Dhttps.proxyUser`; sent after the 407, in the
+  charset it asks for, then with every request through that proxy; not
+  through a tunnel while `jdk.http.auth.tunneling.disabledSchemes` names
+  Basic (the default). Over Apache HttpClient: Ivy's `<credentials>` entry
+  for the proxy's host (lower case) and the 407's realm, only for a
+  repository whose host has an entry. A 407 says why nothing was sent
+  (checked with Ivy 2.6.0 over JDK 21 and 25 and over HttpClient 4.5.14)
+  (#111).
+- Mill, Ant, Groovy scripts, sbt's Ivy and Bazel's coursier resolver read
+  `-Dhttp.auth.preference`, as `HttpURLConnection` does: `basic` answers a
+  repository or proxy that also offers Digest with Basic, and
+  `negotiate`, `spnego` or `kerberos` means nothing is sent (checked with
+  JDK 21 and 25 and Mill 1.4.1; scala-cli ignores it, as it does) (#111).
+
+### Changed
+
+- Mill, scala-cli, Pants and Bazel's coursier resolver no longer send proxy
+  credentials with the first request: they go in answer to the proxy's
+  407, in the charset it asks for, and then with every later request
+  through that proxy, to any repository, as the JDK keeps them (checked
+  with Mill 1.4.1, scala-cli 1.20.0 and JDK 21 and 25, plain and CONNECT)
+  (#111).
+
+### Fixed
+
+- Ivy: `<credentials>` hosts (in `ivysettings.xml` and sbt's credentials)
+  keep their case and are matched case-sensitively, as Ivy keys them; over
+  Apache HttpClient, the entry must be in lower case. An entry that
+  differs only in case is not sent and the 401 says why (checked with Ivy
+  2.6.0 over the JDK and HttpClient 4.5.14) (#111).
+
 ## 0.48.0 — 2026-12-22
 
 ### Fixed
