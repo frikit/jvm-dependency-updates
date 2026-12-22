@@ -235,7 +235,7 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "unknown version", basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "wagon", version: "3.9.11", props: map[string]string{"maven.resolver.transport": "wagon"}, basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
 		{name: "wagon ignores the resolver's options", version: "3.10.3",
-			props: map[string]string{"maven.resolver.transport": "Wagon", "aether.transport.http.credentialEncoding": "US-ASCII", "aether.transport.http.preemptiveAuth": "true"},
+			props: map[string]string{"maven.resolver.transport": "wagon", "aether.transport.http.credentialEncoding": "US-ASCII", "aether.transport.http.preemptiveAuth": "true"},
 			basic: utf8Bytes, proxy: asciiBytes, userinfo: userinfoRaw},
 		{name: "3.10 credentialEncoding", version: "3.10.3", props: map[string]string{"aether.transport.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
 		{name: "3.10 ignores the 3.9 name", version: "3.10.3", props: map[string]string{"aether.connector.http.credentialEncoding": "UTF-8"}, basic: latin1Bytes, proxy: latin1Bytes},
@@ -252,7 +252,7 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "3.10.2 ignores the 3.9 name", version: "3.10.2", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "preemptiveAuth false", version: "3.9.11", props: map[string]string{"aether.connector.http.preemptiveAuth": "false"}, basic: latin1Bytes, proxy: latin1Bytes},
 	} {
-		w := wireFor("maven", tc.version, wireOptions{maven: tc.props}).forRepo("corp")
+		w := wireFor("maven", tc.version, wireOptions{maven: tc.props, mavenTransport: mavenTransportOf(tc.version, tc.props, nil)}).forRepo("corp")
 		if w.basic != tc.basic || w.proxy != tc.proxy || w.userinfo != tc.userinfo {
 			t.Errorf("%s: got basic %d proxy %d userinfo %d", tc.name, w.basic, w.proxy, w.userinfo)
 		}
@@ -312,6 +312,10 @@ func TestMavenResolverOptionsFromSettingsProfiles(t *testing.T) {
 		{name: ".mvn/maven.config wins", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Daether.transport.http.credentialEncoding=ISO-8859-1\n"},
 			profiles: profile("aether.transport.http.credentialEncoding", "UTF-8", "") + active, want: latin1},
 		{name: "Wagon from a profile", version: "3.10.3", profiles: profile("maven.resolver.transport", "wagon", "") + active, want: utf8},
+		// Wagon that cannot load leaves the native transport and its
+		// encoding (observed with 3.9.16 and 3.10.3) (#110).
+		{name: "Wagon that cannot load", version: "3.10.3", files: map[string]string{".mvn/maven.config": "-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"},
+			profiles: profile("maven.resolver.transport", "wagon", "") + active, want: latin1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
@@ -595,6 +599,8 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
 		{name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
+		{name: "Maven 3.9.16 with Wagon that cannot load", tool: "maven", version: "3.9.16",
+			project: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"}, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: []string{raw}},
 		{name: "Mill", tool: "mill", version: "1.4.1", want: []string{raw}},
 		{name: "scala-cli", tool: "scala-cli", want: []string{raw}},

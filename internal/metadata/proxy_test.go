@@ -898,6 +898,12 @@ func TestMavenSOCKS(t *testing.T) {
 		{name: "Wagon: a settings.xml proxy that skips the host", version: "3.8.8", mavenOpts: "-Dhttps.proxyHost=h.example", settings: "<proxy><host>s.example</host><nonProxyHosts>*.maven.org</nonProxyHosts></proxy>", want: "http://h.example:443"},
 		{name: "Maven 3.10 with the Wagon transport", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
 		{name: "transport from .mvn/maven.config", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example", mavenConfig: "-Dmaven.resolver.transport=wagon", want: "http://h.example:443"},
+		// Wagon that cannot load leaves the native transport, which uses
+		// no JVM proxy (observed with 3.9.16 and 3.10.3) (#110).
+		{name: "Wagon that cannot load", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.resolver.transport=wagon -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=", want: ""},
+		{name: "Wagon that cannot load, Maven 3.9", version: "3.9.16", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=", mavenConfig: "-Dmaven.resolver.transport=wagon", want: ""},
+		// Maven 3.9 and 3.10 take the transport as written (#110).
+		{name: "WAGON is not Wagon", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=h.example -Dmaven.resolver.transport=WAGON", want: ""},
 		{name: "-Dhttps.proxyHost in .mvn/maven.config", version: "3.8.8", mavenConfig: "-Dhttps.proxyHost=h.example", want: "http://h.example:443"},
 		{name: "-Dhttps.proxyHost in MAVEN_ARGS wins over MAVEN_OPTS", version: "3.10.3", mavenOpts: "-Dhttps.proxyHost=o.example", mavenArgs: "-Dmaven.resolver.transport=wagon -Dhttps.proxyHost=a.example -Dhttps.proxyPort=3128", want: "http://a.example:3128"},
 		{name: "-Dhttps.proxyHost in .mvn/maven.config, default transport", version: "3.10.3", mavenConfig: "-Dhttps.proxyHost=h.example", want: ""},

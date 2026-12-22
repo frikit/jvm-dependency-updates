@@ -182,7 +182,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 // buildConfig is what the lookups take from the Maven that ran: its
 // effective settings (nil if Maven did not give them), the JDK of its JVM,
 // whose conf/net.properties holds proxy defaults (what mvn -v said, else
-// JAVA_HOME, which the mvn script and the wrapper run), and its
+// JAVA_HOME, which the mvn script and the wrapper run), and its version
+// (Java 8 ignores JDK_JAVA_OPTIONS), and its
 // installation (mavenHome), and the command (--command) that runs it,
 // whose rc files the lookups read even when neither home is known. nil
 // when none is known.
@@ -196,6 +197,10 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 		return nil
 	}
 	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command}
+	if rt != nil {
+		// What mvn -v said, or $JAVA_HOME/release when it did not run.
+		b.MavenJavaVersion = rt.javaVersion
+	}
 	if javaHome != "" {
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}

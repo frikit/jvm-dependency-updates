@@ -136,6 +136,14 @@ type retryPolicy struct {
 	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
 	// note that is not empty says why the tool does not retry it.
 	httpWait func(resp *http.Response, now time.Time, n int) (wait time.Duration, note string)
+	// linear, when set, is the wait before the next attempt per attempt
+	// made, after an HTTP status and after a failure alike, in place of
+	// the backoffs (rules_jvm_external's HttpDownloader: 0.5, 1, 1.5 s).
+	linear time.Duration
+	// errAttempts, when set, bounds the attempts, counted with those of
+	// HTTP statuses, after which a request that got no answer is not
+	// tried again (rules_jvm_external's HttpDownloader).
+	errAttempts int
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -956,9 +964,16 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				n = attempt - 1
 			}
 			wait := backoff(p.errDelay, p.multiplier, n, p.errMaxDelay)
+			if p.linear > 0 {
+				wait = clampDuration(float64(p.linear) * float64(attempt))
+			}
+			limit := p.attempts
+			if p.errAttempts > 0 {
+				limit = p.errAttempts
+			}
 			note := ""
 			switch {
-			case attempt >= p.attempts:
+			case attempt >= limit:
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 			case !b.fits(wait):
 				note = fmt.Sprintf(" (after %d attempts; jvmup stops retrying after %v, %s would try again)", attempt, maxRetryTime, p.tool)
@@ -1073,6 +1088,9 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 					n = attempt - 1
 				}
 				wait = backoff(p.delay, p.multiplier, n, p.maxDelay)
+				if p.linear > 0 {
+					wait = clampDuration(float64(p.linear) * float64(attempt))
+				}
 				if ra, ok := retryAfter(resp, now); ok && p.retryAfter {
 					wait = min(ra, p.maxRetryAfter)
 				}
@@ -1206,6 +1224,10 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
+	case "bazel":
+		if s.bazel != nil && s.bazel.resolver != "coursier" {
+			return bazelResolverRetrier(s.bazel)
+		}
 	}
 	p := retryPolicyFor(opts.Tool, toolCoursierVersion(opts, s), lookupEnv, props, rje, coursier, pinnedCoursier(opts))
 	if p == nil {

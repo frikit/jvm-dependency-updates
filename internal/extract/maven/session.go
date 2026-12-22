@@ -92,7 +92,10 @@ var (
 	versionLine = regexp.MustCompile(`(?m)^Apache Maven (\S+)`)
 	homeLine    = regexp.MustCompile(`(?m)^Maven home: (.+?)\r?$`)
 	javaLine    = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: .*, runtime: (.+?)\r?$`)
-	osLine      = regexp.MustCompile(`(?m)^OS name: "([^"]*)", version: "([^"]*)", arch: "([^"]*)"`)
+	// Maven before 3.5 prints the Java home on a line of its own.
+	oldJavaLine  = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: [^\r\n]*\r?$`)
+	javaHomeLine = regexp.MustCompile(`(?m)^Java home: (.+?)\r?$`)
+	osLine       = regexp.MustCompile(`(?m)^OS name: "([^"]*)", version: "([^"]*)", arch: "([^"]*)"`)
 )
 
 // sgr matches the escape sequences that set text attributes: Maven 3.6.3
@@ -112,6 +115,11 @@ func parseRuntime(out []byte) *mavenRuntime {
 	}
 	if m := javaLine.FindSubmatch(out); m != nil {
 		rt.javaVersion, rt.javaHome = strings.TrimSpace(string(m[1])), string(m[2])
+	} else if m := oldJavaLine.FindSubmatch(out); m != nil {
+		rt.javaVersion = strings.TrimSpace(string(m[1]))
+		if h := javaHomeLine.FindSubmatch(out); h != nil {
+			rt.javaHome = string(h[1])
+		}
 	}
 	if m := osLine.FindSubmatch(out); m != nil {
 		rt.osName, rt.osVersion, rt.osArch = string(m[1]), string(m[2]), string(m[3])

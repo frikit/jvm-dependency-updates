@@ -344,15 +344,11 @@ func (c *Client) init() {
 	c.retry = defaultRetrier(c.opts, &c.settings, home)
 	c.retryScalafmt = scalafmtRetrier(c.opts, home)
 	if c.opts.Tool == "maven" {
-		// The properties of the requested settings profiles come below
-		// the system properties and -D options.
-		env := defaultMavenEnv.forBuild(c.opts.ProjectDir, launcherOf(c.opts))
-		env.version = c.opts.ToolVersion
-		wo.maven = c.settings.resolverProfileProperties(c.opts.ProjectDir, env)
-		maps.Copy(wo.maven, mavenResolverProperties(c.opts.ProjectDir, env))
-		// Maven retries as its transport does: the resolver's options as
-		// its session has them, Wagon's from the system properties.
-		c.retry = mavenRetrier(c.opts.ToolVersion, wo.maven, mavenSystemProperties(c.opts.ProjectDir, env, mavenWagonKey))
+		// Maven retries and encodes as its transport does
+		// (readSettings): the resolver's options as its session has
+		// them, Wagon's from the system properties.
+		wo.maven, wo.mavenTransport = c.settings.mavenResolver, c.settings.mavenTransport
+		c.retry = mavenRetrier(c.settings.mavenTransport, c.settings.mavenResolver, c.settings.mavenWagon)
 	}
 	if c.opts.Tool == "bazel" {
 		wo.bazelResolver = c.opts.BazelResolver
@@ -407,7 +403,10 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// empty body is no body on the wire: no Content-Length nor
 	// Transfer-Encoding for a GET (transferWriter.probeRequestBody). Over
 	// TLS the connection may be HTTP/2, where such a body would be sent as
-	// a DATA frame.
+	// a DATA frame after the headers of every GET, which no tool sends; so
+	// over HTTP/2 net/http's own re-sends of a refused stream or after a
+	// GOAWAY (up to 8 sends; http2 shouldRetryRequest gives them up only
+	// for a body it cannot replay) are counted but not prevented (#110).
 	// After an earlier request to the host used up its retries, this one
 	// is sent once.
 	p := l.p
@@ -1780,6 +1779,11 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		}
 	}
 	if isFileURL(repo.URL) {
+		// A transport value Maven rejects fails its build before it reads
+		// any repository, a local one too (#110).
+		if c.opts.Tool == "maven" && c.settings.mavenTransport.failsBuild {
+			return nil, c.settings.mavenTransport.refuse
+		}
 		root, err := localPath(repo.URL, runtime.GOOS)
 		if err != nil {
 			return nil, err

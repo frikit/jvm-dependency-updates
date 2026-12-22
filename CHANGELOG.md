@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.47.0 — 2026-12-22
+
+### Changed
+
+- Maven builds use one transport decision for retries, credential
+  encoding, `<httpConfiguration>` headers, query strings and JVM proxies.
+  On Maven 3.9 and 3.10, `maven.resolver.transport=wagon` with a Wagon
+  option Maven cannot load now reads the repository as Maven does, with
+  the native transport, instead of sending nothing; a
+  `maven.resolver.transport` value Maven rejects (such as `WAGON`) is
+  reported as not sent (#110).
+- A Maven that runs on Java 8 no longer takes options from
+  `JDK_JAVA_OPTIONS`, which Java 8's launcher ignores. The Java version
+  comes from `mvn -v`, else from the `release` file of `JAVA_HOME`; when
+  neither is known, Java 9 or later is assumed (#110).
+- Bazel builds with rules_jvm_external's maven or gradle resolver are
+  retried as that resolver does. From 7.1 the maven resolver asks an HTTP
+  500, 502, 503 or 504 again after 0.5, 1, 1.5 s and so on, and a failed
+  connection up to 4 attempts in all. Before 7.1 it follows
+  maven-resolver's native transport with the pin JVM's retry options. The
+  gradle resolver follows Gradle's retries. Before, these builds were
+  asked once (#110).
+
 ## 0.46.1 — 2026-12-22
 
 ### Fixed

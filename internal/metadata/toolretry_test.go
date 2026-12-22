@@ -3,6 +3,7 @@ package metadata
 import (
 	"net"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -93,8 +94,9 @@ func TestGradleRetries(t *testing.T) {
 // Leiningen, the Clojure CLI, JBang and Kotlin scripts and the Maven
 // Resolver Ant Tasks resolve with maven-resolver's Apache transport and
 // its defaults: 3 re-sends at once, and the statuses of their resolver
-// asked again of the hop that answered (observed with Leiningen 2.13.1 and
-// JBang 0.145.0); a repository read through Ivy is asked once (#93).
+// asked again of the hop that answered, after 5, 10 and 15 s without a
+// Retry-After (observed with Leiningen 2.13.1 and JBang 0.145.0); a
+// repository read through Ivy is asked once (#93, #110).
 func TestResolverToolRetries(t *testing.T) {
 	clearProxyEnv(t)
 	const path = "/org/example/lib/maven-metadata.xml"
@@ -111,6 +113,11 @@ func TestResolverToolRetries(t *testing.T) {
 		{"leiningen", close5, false, 4, nil, "(after 4 attempts, as Leiningen makes)"},
 		{"leiningen", []string{"503"}, false, 2, []time.Duration{s}, ""},
 		{"leiningen", []string{"502"}, false, 1, nil, "HTTP 502"},
+		// Without a Retry-After, 5 s times the attempt (observed with
+		// Leiningen 2.13.1 and JBang 0.145.0: 5, 10 and 15 s); jvmup stops
+		// within its 15 s (#110).
+		{"leiningen", []string{"503", "429", "503", "503"}, false, 3, []time.Duration{s, 2 * s}, "HTTP 503 (jvmup stops retrying after 15s; Leiningen would wait longer)"},
+		{"scripts", []string{"504", "503"}, false, 3, []time.Duration{s, 2 * s}, ""},
 		{"clojure", []string{"429"}, false, 2, []time.Duration{s}, ""},
 		{"scripts", []string{"502"}, false, 2, []time.Duration{s}, ""},
 		{"scripts", close5, false, 4, nil, "(after 4 attempts, as the script runner makes)"},
@@ -149,6 +156,115 @@ func TestResolverToolRetries(t *testing.T) {
 		}
 		if a, b := firstCount(path), hopCount(path); a != 1 || b != 2 {
 			t.Errorf("%d requests to the repository, %d to the hop; want 1 and 2", a, b)
+		}
+	})
+}
+
+// Bazel's maven and gradle resolvers ask again as rules_jvm_external does
+// (from its sources, 6.1 to 7.3): from 7.1 the maven resolver's
+// HttpDownloader asks a 500, 502, 503 or 504 again without end and a
+// request without an answer up to 4 attempts in all, 0.5 s times the
+// attempts made apart, each with the JDK's one re-send at once; before
+// 7.1 it retries as maven-resolver 1.9's native transport, with the
+// options of the pin's JVM; the gradle resolver as Gradle (#110).
+func TestBazelResolverRetries(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_URL", "COURSIER_SHA256")
+	const path = "/org/example/lib/maven-metadata.xml"
+	ms := time.Millisecond
+	s := time.Second
+	n := func(a string, k int) []string { return slices.Repeat([]string{a}, k) }
+	for _, tc := range []struct {
+		name, resolver, rje string
+		opts                string // JAVA_TOOL_OPTIONS
+		actions             []string
+		requests            int
+		slept               []time.Duration
+		err                 string
+	}{
+		{"503, then the answer", "maven", "7.2", "", n("503", 3), 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
+		{"503 without end", "maven", "7.2", "", n("503", 12), 8, []time.Duration{500 * ms, s, 1500 * ms, 2 * s, 2500 * ms, 3 * s, 3500 * ms},
+			"HTTP 503 (jvmup stops retrying after 15s; rules_jvm_external 7.2's maven resolver would wait longer)"},
+		{"429 is the answer", "maven", "7.2", "", []string{"429"}, 1, nil, "HTTP 429"},
+		{"unknown version: the latest", "maven", "", "", []string{"502", "504", "500"}, 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
+		{"closed: 4 attempts, each sent twice", "maven", "7.2", "", n("close", 10), 8, []time.Duration{500 * ms, s, 1500 * ms},
+			"(after 4 attempts, as rules_jvm_external 7.2's maven resolver makes)"},
+		{"a status and failures count together", "maven", "7.2", "", []string{"503", "503", "close", "close", "close", "close", "close"}, 6, []time.Duration{500 * ms, s, 1500 * ms},
+			"(after 4 attempts"},
+		{"7.0: maven-resolver 1.9", "maven", "7.0", "", []string{"503"}, 2, []time.Duration{5 * s}, ""},
+		{"7.0: closed", "maven", "7.0", "", n("close", 5), 4, nil, "(after 4 attempts, as rules_jvm_external 7.0's maven resolver makes)"},
+		{"7.0: the pin's JVM options", "maven", "7.0", "-Daether.connector.http.retryHandler.count=0", n("close", 5), 1, nil, "metadata request failed"},
+		{"7.0: an option it refuses", "maven", "7.0", "-Daether.connector.http.retryHandler.interval=-1", nil, 0, nil,
+			"not sent: rules_jvm_external 7.0's maven resolver refuses the repository, as aether.connector.http.retryHandler.interval is below 0"},
+		{"gradle", "gradle", "7.2", "", n("503", 4), 3, []time.Duration{s, 2 * s}, "(after 3 attempts, as rules_jvm_external 7.2's gradle resolver (Gradle 9.5.0) makes)"},
+		{"gradle 7.0", "gradle", "7.0", "", n("close", 12), 12, []time.Duration{s, 2 * s}, "(after 3 attempts, as rules_jvm_external 7.0's gradle resolver (Gradle 8.13) makes)"},
+		{"gradle: the pin's JVM options", "gradle", "7.2", "-Dorg.gradle.internal.repository.max.tentatives=1", n("503", 4), 1, nil, "HTTP 503"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slept := fakeRetryClock(t)
+			if tc.opts != "" {
+				t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			}
+			srv, count := actionServer(t, tc.actions)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: tc.resolver,
+				Build: &model.BuildConfig{RulesJVMExternal: tc.rje}})
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			if got := count(path); got != tc.requests {
+				t.Errorf("%d requests, want %d", got, tc.requests)
+			}
+			if got := slept(); !reflect.DeepEqual(got, tc.slept) {
+				t.Errorf("waited %v, want %v", got, tc.slept)
+			}
+		})
+	}
+	t.Run("a redirect: each attempt starts at the repository", func(t *testing.T) {
+		fakeRetryClock(t)
+		hop, hopCount := actionServer(t, []string{"503", "503"})
+		first, firstCount := redirectServer(t, hop.URL)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+		if _, err := c.Versions(t.Context(), repo(first.URL), "org.example", "lib"); err != nil {
+			t.Error(err)
+		}
+		if a, b := firstCount(path), hopCount(path); a != 3 || b != 3 {
+			t.Errorf("%d requests to the repository, %d to the hop; want 3 and 3", a, b)
+		}
+	})
+	t.Run("a refused connection: once more at once, then not again", func(t *testing.T) {
+		slept := fakeRetryClock(t)
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := l.Addr().String()
+		l.Close()
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.2"}})
+		if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil {
+			t.Error("no error")
+		}
+		if got := slept(); len(got) != 0 {
+			t.Errorf("waited %v", got)
+		}
+		// The JDK's re-send of a refused connection, which the pin JVM's
+		// jdk.httpclient.disableRetryConnect turns off when empty or true.
+		_, refused := net.Dial("tcp", addr)
+		if refused == nil || classifyFailure(refused) != connectFail {
+			t.Fatalf("%v is not a refused connection", refused)
+		}
+		for _, tc := range []struct {
+			props map[string]string
+			again bool
+		}{
+			{nil, true},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": "false"}, true},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": ""}, false},
+			{map[string]string{"jdk.httpclient.disableRetryConnect": "TRUE"}, false},
+		} {
+			if got := rjeDownloaderPolicy("rje", tc.props).immediateOn(refused); got != tc.again {
+				t.Errorf("%v: sent again %v, want %v", tc.props, got, tc.again)
+			}
 		}
 	})
 }
