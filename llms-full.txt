@@ -796,7 +796,9 @@ gives them (observed with sbt 1.11.7): a project definition
 its own project's, in any `.sbt` file (a quoted name too:
 `` lazy val `web-app` = project ``); any other statement of a `.sbt`
 file the project's based in that folder (the root project's for the
-build's folder). A statement that names the build or another project's
+build's folder; on sbt 2, which injects the bare settings of the root
+folder's `.sbt` files into every subproject, any project's there, per
+sbt's migration guide). A statement that names the build or another project's
 scope (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
 `` `web-app` / libraryDependencies ``, `ProjectRef`, ...), a `val` or `def` that other statements may use
 (`val common = Seq(...)`), the files of `project/` and anything else jvmup

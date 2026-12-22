@@ -810,7 +810,7 @@ var scopeAxis = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_]*)|` + "(`[^`\n]+
 // statements and sets the projects (modules, indexes of raw's) each gives
 // settings to, as sbt does: a project definition (lazy val core = project)
 // its own project's, any other statement the projects based in the
-// folder. A statement that names the build or another project's scope, a
+// folder (on sbt 2, any project for the root folder's). A statement that names the build or another project's scope, a
 // val or def (which other statements of the file may use) and anything
 // jvmup cannot place give settings to any project.
 func attribute(files []playFile, raw *rawExport, modules []int) {
@@ -834,12 +834,17 @@ func attribute(files []playFile, raw *rawExport, modules []int) {
 			}
 		}
 	}
+	// sbt 2 gives the bare settings of the root folder's .sbt files to every
+	// subproject; sbt 1 gives them to the root project only.
+	sbt2 := strings.HasPrefix(raw.SbtVersion, "2.")
 	for k := range files {
 		f := &files[k]
 		var based []int
+		rootFolder := false
 		for _, i := range modules {
 			if sameFolder(raw.Modules[i].Base, f.folder) {
 				based = append(based, i)
+				rootFolder = rootFolder || raw.Modules[i].Root
 			}
 		}
 		for j := range f.stmts {
@@ -866,7 +871,7 @@ func attribute(files []playFile, raw *rawExport, modules []int) {
 				}
 				continue
 			}
-			if !definitionStmt.MatchString(text) && len(based) > 0 {
+			if !definitionStmt.MatchString(text) && len(based) > 0 && !(sbt2 && rootFolder) {
 				s.projects = based
 			}
 		}

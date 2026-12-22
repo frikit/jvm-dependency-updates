@@ -750,29 +750,35 @@ func TestMarkPlayPerProject(t *testing.T) {
 		files map[string]string
 		// api and web: the owner of play-server in each.
 		api, web string
+		// sbt is the build's sbt version; "" is sbt 1.
+		sbt string
 	}{
-		{"project definition", map[string]string{"build.sbt": "lazy val api = project.settings(\n  " + line + "\n)\n\nlazy val web = (project in file(\"web\"))\n  .enablePlugins(PlayScala)\n"}, "", playOwner("current")},
-		{"Project with an id", map[string]string{"build.sbt": "lazy val apiProject = Project(\"api\", file(\"api\")).settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
-		{"the project's folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n", "api/build.sbt": line + "\n"}, "", playOwner("current")},
-		{"a project defined in another folder", map[string]string{"build.sbt": "lazy val web = project\n", "other/build.sbt": "lazy val api = project.settings(" + line + ")\n"}, "", playOwner("current")},
-		{"quoted project name", map[string]string{"build.sbt": "lazy val `api` = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
-		{"indented first statement", map[string]string{"build.sbt": "  lazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
-		{"comment before the first statement", map[string]string{"build.sbt": "/* the API */ lazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
-		{"Scala 3 wildcard import", map[string]string{"build.sbt": "import play.core.PlayVersion.*\nlazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current")},
+		{"project definition", map[string]string{"build.sbt": "lazy val api = project.settings(\n  " + line + "\n)\n\nlazy val web = (project in file(\"web\"))\n  .enablePlugins(PlayScala)\n"}, "", playOwner("current"), ""},
+		{"Project with an id", map[string]string{"build.sbt": "lazy val apiProject = Project(\"api\", file(\"api\")).settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current"), ""},
+		{"the project's folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n", "api/build.sbt": line + "\n"}, "", playOwner("current"), ""},
+		{"a project defined in another folder", map[string]string{"build.sbt": "lazy val web = project\n", "other/build.sbt": "lazy val api = project.settings(" + line + ")\n"}, "", playOwner("current"), ""},
+		{"quoted project name", map[string]string{"build.sbt": "lazy val `api` = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current"), ""},
+		{"indented first statement", map[string]string{"build.sbt": "  lazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current"), ""},
+		{"comment before the first statement", map[string]string{"build.sbt": "/* the API */ lazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current"), ""},
+		{"Scala 3 wildcard import", map[string]string{"build.sbt": "import play.core.PlayVersion.*\nlazy val api = project.settings(" + line + ")\nlazy val web = project\n"}, "", playOwner("current"), ""},
 		// Another project's definition does not reach the Play project.
-		{"defined in the Play project's folder", map[string]string{"web/build.sbt": "lazy val api = (project in file(\"../api\")).settings(" + line + ")\n"}, "", playOwner("current")},
+		{"defined in the Play project's folder", map[string]string{"web/build.sbt": "lazy val api = (project in file(\"../api\")).settings(" + line + ")\n"}, "", playOwner("current"), ""},
 		// Not placed: any project may have it.
-		{"shared val", map[string]string{"build.sbt": "val common = Seq(" + line + ")\nlazy val api = project.settings(common)\nlazy val web = project\n"}, "", ""},
-		{"ThisBuild", map[string]string{"api/build.sbt": "ThisBuild / " + line + "\n"}, "", ""},
-		{"inThisBuild", map[string]string{"build.sbt": "lazy val api = project.settings(inThisBuild(" + line + "))\n"}, "", ""},
-		{"another project's scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\nweb / " + line + "\n"}, "", ""},
-		{"a quoted project's scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val `web-app` = project\n`web-app` / " + line + "\n"}, "", ""},
-		{"sbt 1 scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n" + strings.Replace(line, " +=", " in web +=", 1) + "\n"}, "", ""},
-		{"project/", map[string]string{"project/Deps.scala": "object Deps { val server = \"org.playframework\" %% \"play-server\" % \"3.0.12\" }\n"}, "", ""},
-		{"not a project of the build", map[string]string{"build.sbt": "lazy val gone = project.settings(" + line + ")\n"}, "", ""},
-		{"Project without a literal id", map[string]string{"build.sbt": "lazy val api = Project(apiId, file(\"api\")).settings(" + line + ")\n"}, "", ""},
+		{"shared val", map[string]string{"build.sbt": "val common = Seq(" + line + ")\nlazy val api = project.settings(common)\nlazy val web = project\n"}, "", "", ""},
+		{"ThisBuild", map[string]string{"api/build.sbt": "ThisBuild / " + line + "\n"}, "", "", ""},
+		{"inThisBuild", map[string]string{"build.sbt": "lazy val api = project.settings(inThisBuild(" + line + "))\n"}, "", "", ""},
+		{"another project's scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\nweb / " + line + "\n"}, "", "", ""},
+		{"a quoted project's scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val `web-app` = project\n`web-app` / " + line + "\n"}, "", "", ""},
+		{"sbt 1 scope", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n" + strings.Replace(line, " +=", " in web +=", 1) + "\n"}, "", "", ""},
+		{"project/", map[string]string{"project/Deps.scala": "object Deps { val server = \"org.playframework\" %% \"play-server\" % \"3.0.12\" }\n"}, "", "", ""},
+		{"not a project of the build", map[string]string{"build.sbt": "lazy val gone = project.settings(" + line + ")\n"}, "", "", ""},
+		{"Project without a literal id", map[string]string{"build.sbt": "lazy val api = Project(apiId, file(\"api\")).settings(" + line + ")\n"}, "", "", ""},
 		// The root folder's bare settings are the root project's.
-		{"root project", map[string]string{"build.sbt": line + "\n"}, playOwner("current"), playOwner("current")},
+		{"root project", map[string]string{"build.sbt": line + "\n"}, playOwner("current"), playOwner("current"), ""},
+		// sbt 2 injects the root folder's bare settings into every subproject.
+		{"sbt 2 root folder", map[string]string{"build.sbt": "lazy val api = project\nlazy val web = project\n" + line + "\n"}, "", "", "2.1.1"},
+		// A subproject's own folder keeps its bare settings for itself.
+		{"sbt 2 project folder", map[string]string{"api/build.sbt": line + "\n"}, "", playOwner("current"), "2.1.1"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -784,6 +790,7 @@ func TestMarkPlayPerProject(t *testing.T) {
 				}
 			}
 			raw := depsRaw(play3, "org.playframework:play-server:3.0.12")
+			raw.SbtVersion = c.sbt
 			raw.Modules[0].Build = fileURI(dir)
 			raw.Modules[0].Base = dir
 			api, web := raw.Modules[0], raw.Modules[0]
