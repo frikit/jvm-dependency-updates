@@ -6,6 +6,22 @@ change behaviour.
 
 ## Unreleased
 
+## 0.48.0 — 2026-12-22
+
+### Fixed
+
+- A relocation field that mixes a `${...}` placeholder with text, such as
+  `<version>${project.version}-new</version>`, is now resolved as Maven
+  resolves it, so the `(moved to …)` label and the JSON `relocation` object
+  show the new version instead of the old one. Properties from the POM and
+  its parent POMs and `${project.artifactId}` are resolved too. A
+  placeholder that cannot be resolved still keeps the original value
+  (#113).
+- An unprefixed `${version}`, `${groupId}` or `${artifactId}` in a POM is
+  now overridden by a property of the same name, as in Maven, for
+  relocations, `<prerequisites><maven>` and the Scala library version
+  (#113).
+
 ## 0.47.0 — 2026-12-22
 
 ### Changed
