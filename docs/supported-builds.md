@@ -162,57 +162,60 @@ and 2.1.1):
   matches: a library jvmup cannot see brings that name. A member of an
   object that is not in the sources is not followed;
 * an object, class or trait binds the members it inherits as its own
-  definitions (observed with sbt 1.11.7 and 2.1.1): with
-  `object Deps extends Base`, `Deps.pekko`, `import Deps._`, a name in
-  its body and an `autoImport` object that extends `Base` have `Base`'s
-  `pekko`, also through the classes and traits `Base` extends. A parent is
-  named as Scala binds a name (with arguments, type arguments, on the
-  next line, named arguments, or Scala 3's commas: `extends K(1) with B`,
-  `extends A, B`; a path may go on in the next line: `extends _root_`,
-  then `.pins.Base`), in braces or a Scala 3 indented body (its head on
-  two lines too), and an anonymous class (`new Base(flag = true) { ... }`,
-  Scala 3 `new Base:`) is one as well. A `val` or `var` parameter of a
-  class (`class Pinned(override val pekko: String)`) is one of its
-  members, which jvmup does not follow; another parameter binds only in
-  the class's body. A private member (`private`, `private[this]`, a
-  `private val` parameter, a private object, class or trait) is not
-  inherited: the name binds around, as it does with scalac 2.12.20 and
-  3.9.0; `private[p]` and `protected` ones are inherited, and so is a
-  name that a member which is not private overloads. An inherited
-  member binds before an import of the body
-  or around it and a member of the package in another file. A definition
-  of a scope around it in the same file Scala 3 refuses as ambiguous, but
-  for a top-level one of a `.scala` file, where the inherited member binds
-  first; Scala 2 binds the inherited member (2.12.20, sbt 1.11.7's,
-  refuses both). The object's own member overrides an
-  inherited one. An inherited object is followed: with
-  `trait Base { object Versions { ... } }`, `Deps.Versions.pekko`,
-  `import Deps.Versions._` and `Versions.pekko` in the body of `Deps`
-  have `Base`'s `Versions`, its nested objects too. A parent's name binds
-  as a term does (scalac 2.12.20 and 3.9.0): a class or trait that an
-  object or class around inherits (`object D extends Inner` in
-  `object O extends Base`, with `trait Base { trait Inner }`) or that the
-  object of a path inherits (`extends Deps.Inner`) binds first, and a
-  `type` member, also one a wildcard import brings, is not followed. `_root_` has no member of the empty
-  package: `extends _root_.Base` and `_root_.Versions.pekko` name nothing
-  there. jvmup does not follow an abstract member, nor a `def` whose
-  value reads a member that the object or another parent overrides
-  (Scala calls the override), also from an object, class or trait nested
-  in the trait that declares the member (`object Versions { val pekko = v }`
-  in `trait Base { def v = ... }` with `object Deps extends Base { override def v = ... }`;
-  also when the trait is nested in one that an object further out
-  extends and overrides). A declaration in the body of a class or trait,
-  or of an object nested in one, whose version reads a member that a
-  template of the sources extending it overrides is not followed either:
-  each object that extends it has its own value.
-  An object nested in a class or trait is followed only through the path
-  of an object that extends it. A parent jvmup
-  cannot read (a library's) may bring the name: it hides an import and a
-  package member around (with sbt 1 a definition around too), and a
-  wildcard import of such an object counts as a library's. sbt's `AutoPlugin` brings only its own members
-  (`projectSettings`, `requires`, ...), and an object that extends it
-  through a class or trait of the sources is an `AutoPlugin` as well,
-  whose `autoImport` sbt imports;
+  definitions (observed with sbt 1.11.7 and 2.1.1): with `object Deps
+  extends Base`, `Deps.pekko`, `import Deps._`, a name in its body and an
+  `autoImport` object that extends `Base` have `Base`'s `pekko`, also
+  through the classes and traits `Base` extends.
+  * A parent is named as Scala binds a name (with arguments, type
+    arguments, on the next line, named arguments, or Scala 3's commas:
+    `extends K(1) with B`, `extends A, B`; a path may go on in the next
+    line: `extends _root_`, then `.pins.Base`), in braces or a Scala 3
+    indented body (its head on two lines too), and an anonymous class
+    (`new Base(flag = true) { ... }`, Scala 3 `new Base:`) is one as well.
+  * A `val` or `var` parameter of a class (`class Pinned(override val
+    pekko: String)`) is one of its members, which jvmup does not follow;
+    another parameter binds only in the class's body.
+  * A private member (`private`, `private[this]`, a `private val`
+    parameter, a private object, class or trait) is not inherited: the
+    name binds around, as it does with scalac 2.12.20 and 3.9.0;
+    `private[p]` and `protected` ones are inherited, and so is a name that
+    a member which is not private overloads.
+  * An inherited member binds before an import of the body or around it
+    and a member of the package in another file. A definition of a scope
+    around it in the same file Scala 3 refuses as ambiguous, but for a
+    top-level one of a `.scala` file, where the inherited member binds
+    first; Scala 2 binds the inherited member (2.12.20, sbt 1.11.7's,
+    refuses both). The object's own member overrides an inherited one.
+  * An inherited object is followed: with `trait Base { object Versions {
+    ... } }`, `Deps.Versions.pekko`, `import Deps.Versions._` and
+    `Versions.pekko` in the body of `Deps` have `Base`'s `Versions`, its
+    nested objects too.
+  * A parent's name binds as a term does (scalac 2.12.20 and 3.9.0): a
+    class or trait that an object or class around inherits (`object D
+    extends Inner` in `object O extends Base`, with `trait Base { trait
+    Inner }`) or that the object of a path inherits (`extends Deps.Inner`)
+    binds first, and a `type` member, also one a wildcard import brings,
+    is not followed. `_root_` has no member of the empty package: `extends
+    _root_.Base` and `_root_.Versions.pekko` name nothing there.
+  * jvmup does not follow an abstract member, nor a `def` whose value
+    reads a member that the object or another parent overrides (Scala
+    calls the override), also from an object, class or trait nested in the
+    trait that declares the member (`object Versions { val pekko = v }` in
+    `trait Base { def v = ... }` with `object Deps extends Base { override
+    def v = ... }`; also when the trait is nested in one that an object
+    further out extends and overrides). A declaration in the body of a
+    class or trait, or of an object nested in one, whose version reads a
+    member that a template of the sources extending it overrides is not
+    followed either: each object that extends it has its own value. An
+    object nested in a class or trait is followed only through the path of
+    an object that extends it.
+  * A parent jvmup cannot read (a library's) may bring the name: it hides
+    an import and a package member around (with sbt 1 a definition around
+    too), and a wildcard import of such an object counts as a library's.
+    sbt's `AutoPlugin` brings only its own members (`projectSettings`,
+    `requires`, ...), and an object that extends it through a class or
+    trait of the sources is an `AutoPlugin` as well, whose `autoImport`
+    sbt imports;
 * a wildcard import of a library may bring the same name: one whose path
   names no object of the sources (or names a package of the sources, to
   which a library may add members), other than Play's `PlayVersion` and
@@ -660,52 +663,65 @@ or YAML map takes its last value, as in Pants, but a `null` or a value
 Pants refuses under a key that a later entry replaces still stops Pants
 (checked with Pants 2.33.2). A
 YAML list read without a trail takes every item as a string, as
-Pants' YAML reader does. A YAML map key that is empty (`{: x}`, `: x`)
-and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
-Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
-libyaml, which also refuses, in a flow collection, a `:` inside a plain
-scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
-and `{a::b: x}` are read), a key whose `:` is on a later line, and
-a key whose `:` comes more than 1024 bytes after its start: jvmup does the
-same (checked with Pants 2.33.2, whose libyaml port counts bytes there;
-PyYAML's libyaml counts characters). libyaml takes a carriage return, NEL,
-LS and PS as line breaks everywhere, as it does the line feed: a scalar
-folded over lines takes a space for one (`[a<NEL>b]` is `a b`) but keeps
-an LS or PS, and a line feed for each blank line between (`[a`, a blank
-line, `b]` is `a` and `b` on two lines). A quoted scalar or a flow
-collection may go on over lines at any indentation, and a flow node that
-starts with `?` is an explicit key (`{?a: x}`, `[? a]`), whose `:` may be
-on a later line or past 1024 bytes; a `?` elsewhere in a flow collection
-(`{a: ?b}`) is not valid YAML. jvmup reads these as Pants does (checked
-with Pants 2.33.2). So it does (checked with Pants 2.33.2 and libyaml
-0.2.5) with a `#` right after a token that is not a plain
-scalar, which starts a comment (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`,
-`|#c`), with a comment that ends a plain scalar, after which the scalar
-does not go on (`[a # c` then `b]` on the next line, or a comment line
-inside a scalar folded over lines, are not valid YAML), with a `%` at
-column 0 inside a scalar that goes on over lines (text, not a directive),
-with a document that is a plain scalar going on at column 0, with tabs
-(a tab before a line of a plain scalar is a blank, but not at a column of
-the block the scalar is in: `k: [a`, then a tab and `b]` on the next line,
-is not valid YAML; a tab where a block scalar's indentation is expected,
-right after a `-`, `?` or explicit `:` (`-\tx`), or on a line of blanks or
-a comment that no plain scalar goes on over, is not valid YAML; a tab
-between a quoted key and its `:` is a blank), with a list item on a key's
-line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
-valid YAML, and with block scalars: `|+` keeps
-the blank lines at its end, the blanks past the indentation of a blank
-line are text, and at the end of the file without a line break no line
-break is added. A block scalar may start at the column of its key or
-`-` (`url:`, then `|-` on the next line). A `...` line at column 0 ends
-the YAML document, also inside a quoted scalar or a flow collection: text
-after it, or a `...` before the document starts, is not valid YAML, nor
-is a `:` that ends the first line of a scalar going on over lines
-(`url: a:`, a blank line, then `  b`). An explicit key in a block map
-(`? key`, then `: value`) is read. A map key that is a list or a map
-(`[[a]: x]`, `{?[a]: x}`, `? [a]`, `- [a]: x`) stops Pants, whose values
-have string keys only: jvmup stops the lookups too (checked with Pants
-2.33.2). YAML that Pants reads and jvmup does not (anchors,
-aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the rc files, the files
+Pants' YAML reader does.
+
+YAML in an `@file`:
+
+* A YAML map key that is empty (`{: x}`, `: x`) and a flow scalar that
+  starts with `:` (`[:x]`) are not valid YAML, as in Pants; a quoted empty
+  key (`{'': x}`) is read.
+* Pants reads YAML with libyaml, which also refuses, in a flow collection,
+  a `:` inside a plain scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`,
+  `[a :,b]`; `[a:b]` and `{a::b: x}` are read), a key whose `:` is on a
+  later line, and a key whose `:` comes more than 1024 bytes after its
+  start: jvmup does the same (checked with Pants 2.33.2, whose libyaml port
+  counts bytes there; PyYAML's libyaml counts characters).
+* libyaml takes a carriage return, NEL, LS and PS as line breaks
+  everywhere, as it does the line feed: a scalar folded over lines takes a
+  space for one (`[a<NEL>b]` is `a b`) but keeps an LS or PS, and a line
+  feed for each blank line between (`[a`, a blank line, `b]` is `a` and `b`
+  on two lines).
+* A quoted scalar or a flow collection may go on over lines at any
+  indentation, and a flow node that starts with `?` is an explicit key
+  (`{?a: x}`, `[? a]`), whose `:` may be on a later line or past 1024
+  bytes; a `?` elsewhere in a flow collection (`{a: ?b}`) is not valid
+  YAML. jvmup reads these as Pants does (checked with Pants 2.33.2).
+* A `...` line at column 0 ends the YAML document, also inside a quoted
+  scalar or a flow collection: text after it, or a `...` before the
+  document starts, is not valid YAML, nor is a `:` that ends the first line
+  of a scalar going on over lines (`url: a:`, a blank line, then `  b`).
+* An explicit key in a block map (`? key`, then `: value`) is read. A map
+  key that is a list or a map (`[[a]: x]`, `{?[a]: x}`, `? [a]`, `- [a]:
+  x`) stops Pants, whose values have string keys only: jvmup stops the
+  lookups too (checked with Pants 2.33.2).
+
+jvmup also reads these as Pants does (checked with Pants 2.33.2 and libyaml
+0.2.5):
+
+* A `#` right after a token that is not a plain scalar starts a comment
+  (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`, `|#c`). A comment ends a plain
+  scalar, after which the scalar does not go on (`[a # c` then `b]` on the
+  next line, or a comment line inside a scalar folded over lines, are not
+  valid YAML).
+* A `%` at column 0 inside a scalar that goes on over lines is text, not a
+  directive; a document may be a plain scalar going on at column 0.
+* A tab before a line of a plain scalar is a blank, but not at a column of
+  the block the scalar is in: `k: [a`, then a tab and `b]` on the next
+  line, is not valid YAML; a tab where a block scalar's indentation is
+  expected, right after a `-`, `?` or explicit `:` (`-\tx`), or on a line
+  of blanks or a comment that no plain scalar goes on over, is not valid
+  YAML; a tab between a quoted key and its `:` is a blank.
+* A list item on a key's line (`'s': - x`) or on the `---` line (`--- - x`,
+  `--- a: b`) is not valid YAML.
+* With block scalars: `|+` keeps the blank lines at its end, the blanks
+  past the indentation of a blank line are text, and at the end of the file
+  without a line break no line break is added. A block scalar may start at
+  the column of its key or `-` (`url:`, then `|-` on the next line).
+
+YAML that Pants reads and jvmup does not (anchors, aliases, tags) is
+skipped with a warning instead.
+
+TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table

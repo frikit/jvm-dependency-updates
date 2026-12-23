@@ -64,98 +64,111 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   scala-cli would cache the local test servers' responses in coursier's
   cache (the JVM takes `user.home` from the system user, not `$HOME`), so
   the packages that run them call `testcache.Run` in their `TestMain`. It
-  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache`,
-  sbt's Maven local repository (`-Dmaven.repo.local`) and its boot, Ivy and
-  global folders (`-Dsbt.boot.directory`, `-Dsbt.ivy.home`,
-  `-Dsbt.global.base`, so that sbt takes no lock in `~/.sbt` or `~/.ivy2`) last in `SBT_OPTS`
-  (which win over an sbtopts file), to `jvmup-integration-tests/coursier`
-  in your user cache folder
-  (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those
-  properties out of your `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-  `_JAVA_OPTIONS` and `JAVA_OPTS` for the run; an argument file
-  (`@file`) in `JDK_JAVA_OPTIONS` stops the tests. Public dependencies are
-  downloaded into that folder once, so the first run is slow (give
-  `go test` a `-timeout` of 60m); delete the folder to reclaim the space.
-  The test servers' entries there are pruned when no other test process is
-  using the folder (a file lock; not on Windows). If the folder is reached
-  through a link or junction, is not a folder, has a space in its path or
-  cannot be locked, each test process uses a private cache in the temp
-  folder instead, removed at the end; if that cannot be made either (a temp
-  folder with a space: set `TMPDIR`), the integration tests stop rather than
-  use your cache. A `COURSIER_CACHE` you set is replaced for the run.
+  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and
+  `-Dsbt.coursier.home`, `-Dcoursier.cache`, sbt's Maven local repository
+  (`-Dmaven.repo.local`) and its boot, Ivy and global folders
+  (`-Dsbt.boot.directory`, `-Dsbt.ivy.home`, `-Dsbt.global.base`, so that
+  sbt takes no lock in `~/.sbt` or `~/.ivy2`) last in `SBT_OPTS` (which win
+  over an sbtopts file), to `jvmup-integration-tests/coursier` in your user
+  cache folder (`~/Library/Caches` on macOS, `~/.cache` on Linux), and
+  leaves those properties out of your `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` and `JAVA_OPTS` for the run; an
+  argument file (`@file`) in `JDK_JAVA_OPTIONS` stops the tests. Public
+  dependencies are downloaded into that folder once, so the first run is
+  slow (give `go test` a `-timeout` of 60m); delete the folder to reclaim
+  the space. The test servers' entries there are pruned when no other test
+  process is using the folder (a file lock; not on Windows). If the folder
+  is reached through a link or junction, is not a folder, has a space in
+  its path or cannot be locked, each test process uses a private cache in
+  the temp folder instead, removed at the end; if that cannot be made
+  either (a temp folder with a space: set `TMPDIR`), the integration tests
+  stop rather than use your cache. A `COURSIER_CACHE` you set is replaced
+  for the run.
+
   Maven gets a user home of each test process's own in the temp folder,
   removed at the end: `-Duser.home` and `-Dmaven.repo.local` last in
   `MAVEN_OPTS` (yours are left out) and `MAVEN_USER_HOME` for `./mvnw`, so
   Maven reads no `~/.m2/settings.xml` of yours and downloads its plugins
   afresh each run, as on CI, without touching `~/.m2`. Tests that run Maven
   against a test repository give it a local repository of their own (a
-  `mvnw` in the build passes it to your Maven on its command line), and the
-  tests that run Mill (jvmup itself starts no Mill daemon; tests that run
-  Mill directly, as a user does, do) keep its daemon in the build's own
-  `out` folder and stop it when they end, if one was started there. A
-  `go test -timeout` panic or a signal skips the tests' cleanups, so a
-  child process of each test process
-  waits for it to end and then stops those Mill daemons and removes the
-  private cache and the tests' copies of the fixtures
-  (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
-  test binary, so `go test` can still remove its work folder. Each test
-  process also lists what it registered in a record folder under
+  `mvnw` in the build passes it to your Maven on its command line).
+
+* The tests that run Mill (jvmup itself starts no Mill daemon; tests that
+  run Mill directly, as a user does, do) keep its daemon in the build's own
+  `out` folder and stop it when they end, if one was started there.
+  A daemon left some other way stops itself after a minute without a client
+  (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
+
+  Gradle runs without a daemon (`-Dorg.gradle.daemon=false` in
+  `GRADLE_OPTS`; the Gradle exporter's tests also pass `--no-daemon`, since
+  a Gradle wrapper takes `systemProp.org.gradle.daemon=true` from your
+  `gradle.properties` over `GRADLE_OPTS`; one test checks this with the
+  real wrapper and a temporary Gradle user home, into which it copies a
+  Gradle distribution already on your machine, and is skipped when there is
+  none). CI runs the same way. Even so Gradle may run the build in a daemon
+  that ends with it, a moment after the `gradle` command: give a test that
+  needs a Gradle user home of its own `extracttest.GradleHome`, not
+  `t.TempDir`, whose cleanup fails the test while that daemon still writes
+  there.
+
+* A `go test -timeout` panic or a signal skips the tests' cleanups, so a
+  child process of each test process waits for it to end and then stops
+  those Mill daemons and removes the private cache and the tests' copies of
+  the fixtures (`testcache.RemoveAtExit`). On Windows that child runs from
+  a copy of the test binary, so `go test` can still remove its work folder.
+
+  Three terms are used below. The *record* of a test process is the list of
+  paths it registered. A process *claims* a record by holding it, and a
+  record that no process holds is *unheld*. To *hand a record over* is to
+  give up the claim and leave the record, listing only what was kept, to a
+  later cleanup.
+
+  Each test process also lists what it registered in a record folder under
   `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in your user cache
   folder (`~/Library/Caches` on macOS, `~/.cache` on Linux,
   `%LocalAppData%` on Windows; the temp folder without one), the same for
   every test process whatever its temp folder, which it and its child hold
-  while
-  they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list.
-  Neither that removal nor the child's own at the end removes a path that
-  a running test process's record also lists (a fixed path two test
-  processes use: register one before using it). The child that keeps such
-  a path checks it again for two seconds (when the other test process ends
+  while they run; when both are killed (say `kill -9` on the process
+  group), the child of a later test process removes what the unheld records
+  list.
+
+  Neither that removal nor the child's own at the end removes a path that a
+  running test process's record also lists (a fixed path two test processes
+  use: register one before using it). The child that keeps such a path
+  checks it again for two seconds (when the other test process ends
   meanwhile, its child removes the path, and the first child its record),
   then hands its record over, listing only what it kept: the next child to
-  end that finds no running test process listing the path any more
-  removes it and that record. The later removal of a killed test
-  process's paths hands its record over the same way when it keeps some
-  of them. A path whose removal fails (on Windows, a file another process
-  still holds open) is kept the same way, so a later cleanup tries it
-  again. This has two costs. When a removal fails after the tests have
-  run, the child tries it again for those two seconds, and the test
-  process waits for its child before it exits. A path that can never be
-  removed (say a folder made read-only) leaves one handed-over record for
-  each test process that registered it, with no age limit, and every
-  cleanup that ends claims each of them and tries the path again: delete
-  such a path by hand, and the next cleanup removes the records. A
-  registration waits for a removal of a
-  path it may overlap that
-  is under way (up to two minutes, once each: a suspended run's removal is
-  then reported as an error), and for no other. In one folder, two
-  patterns overlap unless they cannot match the same name: `a` and `b` do
-  not, but any two parts with wildcards count as overlapping (`*.jar` and
-  `*.pom` do). That
-  folder must be the user's own (on Windows: inside the user profile, where
-  `%LocalAppData%` is by default); else no record is kept, and only that
-  later removal is lost. Records that older versions of these tests kept
-  in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
-  cache folder's, once their test processes have ended, and removed the
-  same way; that folder itself stays, and is made (empty) when it is not
-  there. Every removal also takes the lock file (`.lock`) of that old
-  folder, which those older test processes take while they register a
-  path, so one registering a path being removed waits for it; the very
-  first versions take no lock and are not protected, nor are older ones
-  started with another temp folder. A
-  daemon left some other way stops itself after a minute without a client
-  (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
-  Gradle runs without a daemon
-  (`-Dorg.gradle.daemon=false` in `GRADLE_OPTS`; the Gradle exporter's
-  tests also pass `--no-daemon`, since a Gradle wrapper takes
-  `systemProp.org.gradle.daemon=true` from your `gradle.properties` over
-  `GRADLE_OPTS`; one test checks this with the real wrapper and a temporary
-  Gradle user home, into which it copies a Gradle distribution already on
-  your machine, and is skipped when there is none). CI runs the same way.
-  Even so Gradle may run the build in a daemon that ends with it, a moment
-  after the `gradle` command: give a test that needs a Gradle user home of
-  its own `extracttest.GradleHome`, not `t.TempDir`, whose cleanup fails
-  the test while that daemon still writes there.
+  end that finds no running test process listing the path any more removes
+  it and that record. The later removal of a killed test process's paths
+  hands its record over the same way when it keeps some of them. A path
+  whose removal fails (on Windows, a file another process still holds open)
+  is kept the same way, so a later cleanup tries it again.
+
+  This has two costs. When a removal fails after the tests have run, the
+  child tries it again for those two seconds, and the test process waits
+  for its child before it exits. A path that can never be removed (say a
+  folder made read-only) leaves one handed-over record for each test
+  process that registered it, with no age limit, and every cleanup that
+  ends claims each of them and tries the path again: delete such a path by
+  hand, and the next cleanup removes the records.
+
+  A registration waits for a removal of a path it may overlap that is under
+  way (up to two minutes, once each: a suspended run's removal is then
+  reported as an error), and for no other. In one folder, two patterns
+  overlap unless they cannot match the same name: `a` and `b` do not, but
+  any two parts with wildcards count as overlapping (`*.jar` and `*.pom`
+  do). That folder must be the user's own (on Windows: inside the user
+  profile, where `%LocalAppData%` is by default); else no record is kept,
+  and only that later removal is lost.
+
+  Records that older versions of these tests kept in `jvmup-at-exit-<uid>`
+  in the temp folder are moved into the user cache folder's, once their
+  test processes have ended, and removed the same way; that folder itself
+  stays, and is made (empty) when it is not there. Every removal also takes
+  the lock file (`.lock`) of that old folder, which those older test
+  processes take while they register a path, so one registering a path
+  being removed waits for it; the very first versions take no lock and are
+  not protected, nor are older ones started with another temp folder.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

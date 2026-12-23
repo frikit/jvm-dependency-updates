@@ -3444,23 +3444,27 @@ Proxy credentials:
   the other scheme or a legacy `proxyHost`, and `https.` ones win over
   `http.` ones there (checked with Gradle 9.9.4 through a logging proxy).
 * They go with the bytes the tool sends (`Proxy-Authorization`), on a
-  CONNECT tunnel too: Gradle (9.9.4) US-ASCII, every non-ASCII character
-  `?`; Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
-  `credentialEncoding` of [Maven's resolver options](#non-ascii-characters-on-the-wire);
-  Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII; Mill
-  (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
-  once the proxy's 407 challenge asks for `charset="UTF-8"` (of several
-  Basic challenges, the last one, as `HttpURLConnection` keeps it). The JDK
-  answers each 407 in that 407's charset and keeps it for the next
-  requests: after a 407 for UTF-8, a later 407 that names no charset is
-  answered in ISO-8859-1 again (observed with JDK 21 and 25,
-  `HttpURLConnection` and `HttpClient`, through a logging proxy). For Mill,
-  scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
-  once more only when that 407's charset changes their bytes, never the
-  same bytes twice in a row, where the tools repeat them while the proxy
-  keeps refusing. Gradle and Maven ignore the charset. Credentials in
-  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8;
-  Leiningen's `http_proxy` is read as Leiningen reads it (above).
+  CONNECT tunnel too:
+  * Gradle (9.9.4) US-ASCII, every non-ASCII character `?`;
+  * Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
+    `credentialEncoding` of [Maven's resolver
+    options](#non-ascii-characters-on-the-wire);
+  * Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII;
+  * Mill (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and
+    UTF-8 once the proxy's 407 challenge asks for `charset="UTF-8"` (of
+    several Basic challenges, the last one, as `HttpURLConnection` keeps
+    it). The JDK answers each 407 in that 407's charset and keeps it for
+    the next requests: after a 407 for UTF-8, a later 407 that names no
+    charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
+    `HttpURLConnection` and `HttpClient`, through a logging proxy). For
+    Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to credentials
+    it sent once more only when that 407's charset changes their bytes,
+    never the same bytes twice in a row, where the tools repeat them while
+    the proxy keeps refusing.
+
+  Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or
+  `HTTP_PROXY` are jvmup's own and go as UTF-8; Leiningen's `http_proxy`
+  is read as Leiningen reads it (above).
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
@@ -3807,159 +3811,179 @@ jvmup reads the rules_jvm_external version from `bazel_dep` and
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
 takes the latest when it cannot tell. `jvmup export` records it as
 `rulesJvmExternal`, so `check --model` follows the same version (a model
-written without it takes the latest). Bazel picks a later version than
-the root module's `bazel_dep` when another module asks for one; jvmup
-takes the version Bazel selected from `MODULE.bazel.lock` (added in
-0.17.0) when the root
-module has that `bazel_dep` (other modules pull rules_jvm_external in
-too, so the lock file of a `WORKSPACE` build names one it does not use)
-and a lock file (the root's dependency in `moduleDepGraph` for Bazel 7.0 and 7.1,
-else the version whose `source.json` the lock file records; checked
-against `bazel mod graph` with Bazel 7.1.2, 7.7.3, 8.9.0 and 9.3.3). An
-override wins over it, and a locked version older than the `bazel_dep`
-is out of date: jvmup warns and takes the `bazel_dep`. So is a Bazel 7.0
-or 7.1 `moduleDepGraph` whose `moduleFileHash` or `localOverrideHashes`
-no longer match the SHA-256 of `MODULE.bazel` or of a
-`local_path_override` module's `MODULE.bazel`, or whose `flags` differ
-from the resolution options of the `.bazelrc` files (`--registry`,
-`--override_module`, `--allow_yanked_versions`, `--ignore_dev_dependency`,
-`--check_direct_dependencies`, `--check_bazel_compatibility`) and
-`BZLMOD_ALLOW_YANKED_VERSIONS` (Bazel 7.0.2 and 7.1.2 then resolve again;
-checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
-"no longer up-to-date"; boolean options take Bazel's values, `true`, `t`,
-`yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
-7.1 stop at such a lock file, also when an override sets the
-rules_jvm_external version, and so does every lookup, with Bazel's
-message; with `--lockfile_mode=off` jvmup does not use the lock file.
-Bazel 6 reads the lock file only with `--enable_bzlmod` and
-`--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
-6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
-messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
-read any schema, which jvmup does not model: it warns and takes the
-`bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
-ignores even a broken one).
-Each Bazel release reads only the lock file schema of its own
-(`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
-not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. With `--incompatible_use_plus_in_repo_names` in
-the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
-(14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
-7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
-own schema for another when a repository its module extensions generate
-has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
-8.9.0, 9.2.0 and 9.3.3). jvmup checks a file of the schema of Bazel 7.2
-to 9.3 as that release reads it (for a track, its newest release;
-checked with 7.2.1, 7.7.3, 8.0.0, 8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). They stop at a file
-with a null module extension or repository, or a module extension
-without `generatedRepoSpecs`, and at a top-level `lockFileVersion` that
-is not an `int` in any of its occurrences. They also stop at a map in it
-(`moduleExtensions`, an extension's eval factors, `generatedRepoSpecs`,
-`selectedYankedVersions`, and where the release reads them `facts`
-from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2, and
-`recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in 7.2
-to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl` is
-`//:a.bzl`, and from 7.3 a version's build metadata does not count)
-unless its first value was `null`, or holds `null` (other than in
-`envVariables`), at a module extension without `bzlTransitiveDigest`,
-`usagesDigest`, `recordedInputs` (from 8.8 and 9.0) or the three maps
-above (7.2 to 8.7), at a digest that is not Base64, at a 7.x repository
-without `ruleClassName` or `attributes`, at a null `repoRuleId` (8.0 and
-later) or one whose `.bzl` file is no label, and at a value of the wrong
-JSON type: a map, extension or repository that is no object, a string
-that is an object or array (or `null` or a boolean, from 8.8 and 9.0), a
-`recordedInputs` that is no array, a `recordedRepoMappingEntries` that is
-no array of a row, column and value (or names a row and column twice),
-`moduleExtensionMetadata`, `attributes` or a `facts` value that are no
-object, a `factsVersions` value that is no `int`. Bazel crashes (an
-internal error, which it does not catch) at a key it cannot read: an
-extension ID in `moduleExtensions`, `facts` or `factsVersions` without
-`%`, whose `.bzl` file is no canonical label (with a `~` in its
-repository name from 8.0, a `+` in 7.2) or whose isolation key is no
-module and usage, and a module in `selectedYankedVersions` without `@` or
-with a version Bazel cannot parse; jvmup stops with that. Bazel before
-7.6, and 8.0 and 8.1, stop instead at a version number beyond Java's
-`int`, which later releases read up to an unsigned `long`. jvmup does not
-check the syntax of recorded inputs or attribute values, a non-ASCII
-character in a label (which Bazel before 9 refuses in part), nor a map
-written as an array of pairs, which Gson also reads; nor does it check
-schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6. Bazel takes `lockFileVersion` from the file's
-text, as jvmup does: the first `"lockFileVersion":`
-followed by digits anywhere in the file, also in a nested object, with
-no space before the colon; without one it is -1. It parses the JSON only
-when that is its own schema, and stops at a file it cannot parse then,
-such as a merge conflict or a cut-off file, or at a `lockFileVersion`
-beyond Java's `int` range (the first match, or the top-level field),
-in every `--lockfile_mode` in which it reads
-the file: jvmup stops with it, and so does every lookup. Bazel 6.4 to
-7.1 crash at a first match beyond the `int` range instead (checked with
-6.5.0, 7.0.2 and 7.1.2). With
-`--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
-file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
-7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its
-`registryFileHashes` as with `update`, and stop at a wrong hash, but
-never update it (checked with 7.7.3 and 8.9.0 and a local HTTP
-registry), so jvmup does not take the rules_jvm_external version it
-records. With `--noenable_bzlmod` in the
-`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
-(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3); when jvmup cannot
-tell the Bazel version, `--lockfile_mode=error` then gives a warning, not
-a stop.
+written without it takes the latest).
+
+Bazel picks a later version than the root module's `bazel_dep` when another
+module asks for one; jvmup takes the version Bazel selected from
+`MODULE.bazel.lock` (added in 0.17.0) when the root module has that
+`bazel_dep` (other modules pull rules_jvm_external in too, so the lock file
+of a `WORKSPACE` build names one it does not use) and a lock file (the
+root's dependency in `moduleDepGraph` for Bazel 7.0 and 7.1, else the
+version whose `source.json` the lock file records; checked against `bazel
+mod graph` with Bazel 7.1.2, 7.7.3, 8.9.0 and 9.3.3). An override wins over
+it, and a locked version older than the `bazel_dep` is out of date: jvmup
+warns and takes the `bazel_dep`.
+
+* Bazel 7.0 and 7.1: jvmup also takes as out of date a `moduleDepGraph`
+  whose `moduleFileHash` or `localOverrideHashes` no longer match the
+  SHA-256 of `MODULE.bazel` or of a `local_path_override` module's
+  `MODULE.bazel`, or whose `flags` differ from the resolution options of
+  the `.bazelrc` files (`--registry`, `--override_module`,
+  `--allow_yanked_versions`, `--ignore_dev_dependency`,
+  `--check_direct_dependencies`, `--check_bazel_compatibility`) and
+  `BZLMOD_ALLOW_YANKED_VERSIONS` (Bazel 7.0.2 and 7.1.2 then resolve again;
+  checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
+  "no longer up-to-date"; boolean options take Bazel's values, `true`, `t`,
+  `yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0
+  and 7.1 stop at such a lock file, also when an override sets the
+  rules_jvm_external version, and so does every lookup, with Bazel's
+  message; with `--lockfile_mode=off` jvmup does not use the lock file.
+* Bazel 6 reads the lock file only with `--enable_bzlmod` and
+  `--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
+  6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
+  messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
+  read any schema, which jvmup does not model: it warns and takes the
+  `bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
+  ignores even a broken one).
+* Each Bazel release reads only the lock file schema of its own
+  (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
+  not use another, and with `--lockfile_mode=error` it stops at one, as
+  every lookup does then. With `--incompatible_use_plus_in_repo_names` in
+  the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
+  (14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
+  7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
+  own schema for another when a repository its module extensions generate
+  has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
+  8.9.0, 9.2.0 and 9.3.3).
+
+jvmup checks a file of the schema of Bazel 7.2 to 9.3 as that release reads
+it (for a track, its newest release; checked with 7.2.1, 7.7.3, 8.0.0,
+8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). Those releases stop at:
+
+* a null module extension or repository, or a module extension without
+  `generatedRepoSpecs`;
+* a top-level `lockFileVersion` that is not an `int` in any of its
+  occurrences;
+* a map in it (`moduleExtensions`, an extension's eval factors,
+  `generatedRepoSpecs`, `selectedYankedVersions`, and where the release
+  reads them `facts` from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2,
+  and `recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in
+  7.2 to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl`
+  is `//:a.bzl`, and from 7.3 a version's build metadata does not count)
+  unless its first value was `null`, or holds `null` (other than in
+  `envVariables`);
+* a module extension without `bzlTransitiveDigest`, `usagesDigest`,
+  `recordedInputs` (from 8.8 and 9.0) or the three maps above (7.2 to 8.7);
+* a digest that is not Base64;
+* a 7.x repository without `ruleClassName` or `attributes`;
+* a null `repoRuleId` (8.0 and later) or one whose `.bzl` file is no label;
+  and
+* a value of the wrong JSON type: a map, extension or repository that is no
+  object, a string that is an object or array (or `null` or a boolean, from
+  8.8 and 9.0), a `recordedInputs` that is no array, a
+  `recordedRepoMappingEntries` that is no array of a row, column and value
+  (or names a row and column twice), `moduleExtensionMetadata`,
+  `attributes` or a `facts` value that are no object, a `factsVersions`
+  value that is no `int`.
+
+Bazel crashes (an internal error, which it does not catch) at a key it
+cannot read: an extension ID in `moduleExtensions`, `facts` or
+`factsVersions` without `%`, whose `.bzl` file is no canonical label (with
+a `~` in its repository name from 8.0, a `+` in 7.2) or whose isolation key
+is no module and usage, and a module in `selectedYankedVersions` without
+`@` or with a version Bazel cannot parse; jvmup stops with that.
+
+Bazel before 7.6, and 8.0 and 8.1, stop instead at a version number beyond
+Java's `int`, which later releases read up to an unsigned `long`. jvmup
+does not check the syntax of recorded inputs or attribute values, a
+non-ASCII character in a label (which Bazel before 9 refuses in part), nor
+a map written as an array of pairs, which Gson also reads; nor does it
+check schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6.
+
+Bazel takes `lockFileVersion` from the file's text, as jvmup does: the
+first `"lockFileVersion":` followed by digits anywhere in the file, also in
+a nested object, with no space before the colon; without one it is -1. It
+parses the JSON only when that is its own schema, and stops at a file it
+cannot parse then, such as a merge conflict or a cut-off file, or at a
+`lockFileVersion` beyond Java's `int` range (the first match, or the
+top-level field), in every `--lockfile_mode` in which it reads the file:
+jvmup stops with it, and so does every lookup. Bazel 6.4 to 7.1 crash at a
+first match beyond the `int` range instead (checked with 6.5.0, 7.0.2 and
+7.1.2).
+
+With `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
+file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1, 7.7.3,
+8.9.0, 9.2.0 and 9.3.3). They check registry files against its
+`registryFileHashes` as with `update`, and stop at a wrong hash, but never
+update it (checked with 7.7.3 and 8.9.0 and a local HTTP registry), so
+jvmup does not take the rules_jvm_external version it records.
+
+With `--noenable_bzlmod` in the `.bazelrc` files Bazel 7 and 8 do not read
+it, while 9.0 and later do (checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and
+9.3.3); when jvmup cannot tell the Bazel version, `--lockfile_mode=error`
+then gives a warning, not a stop.
+
 jvmup parses the file as Bazel's Gson parser does (checked with Bazel
-7.7.3, 8.9.0 and 9.3.3): a byte order mark at the start, comments (`//`,
-`#`, `/* */`), unquoted or single-quoted names and strings, `=` or `=>`
-after a name, `;` between members or elements, a missing array element
-and control characters in strings pass. Bazel stops at anything but
-whitespace after the top-level object, at a top-level value that is no
-object, at a `registryFileHashes` that names a URL twice or holds `null`,
-and at a top-level `lockFileVersion` that Gson does not read as an `int`
-(a quoted `" 28 "` it does read, and so are the decimal digits of other
-scripts, such as `"٢٨"` or `"２８"`, but not those beyond the Basic
-Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3 and 9.3.3). Bazel
-7.2 and later crash at a `registryFileHashes` value that is neither 64
-hexadecimal digits, in any case, nor `"not found"`, also with
-`--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
-the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup stops
-with that, and a `source.json` recorded as `"not found"` names no
-selected version. A file with no JSON value, only comments
-or `null`, crashes the releases without the check above in every mode in
-which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
-jvmup stops with that. Other values of the wrong type in the fields jvmup
-reads make jvmup warn that it cannot read the file and take the
-`bazel_dep`.
-jvmup knows the schema of each release from 6.0
-to 9.3; with `--lockfile_mode=error` and no exact version in
-`.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
-Without an exact version and without `--lockfile_mode=error`, jvmup
-takes the `bazel_dep`, with a warning, for a lock file that no Bazel the
-selector can mean reads: one without `lockFileVersion`, or, for a
-Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
-release of Bazel N that jvmup knows, and for `latest` or no version at
-all, than the newest release jvmup knows (`bazelbuild/` before a version
-is Bazel's own, as for Bazelisk); and for a lock file it cannot parse,
-which Bazel stops at when the schema is its own. For
-another it keeps the lock file's
-version and, when that is above the `bazel_dep`, warns that it cannot
-tell whether Bazel reads the lock file.
+7.7.3, 8.9.0 and 9.3.3).
+
+* A byte order mark at the start, comments (`//`, `#`, `/* */`), unquoted
+  or single-quoted names and strings, `=` or `=>` after a name, `;` between
+  members or elements, a missing array element and control characters in
+  strings pass.
+* Bazel stops at anything but whitespace after the top-level object, at a
+  top-level value that is no object, at a `registryFileHashes` that names a
+  URL twice or holds `null`, and at a top-level `lockFileVersion` that Gson
+  does not read as an `int` (a quoted `" 28 "` it does read, and so are the
+  decimal digits of other scripts, such as `"٢٨"` or `"２８"`, but not those
+  beyond the Basic Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3
+  and 9.3.3).
+* Bazel 7.2 and later crash at a `registryFileHashes` value that is neither
+  64 hexadecimal digits, in any case, nor `"not found"`, also with
+  `--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
+  the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup
+  stops with that, and a `source.json` recorded as `"not found"` names no
+  selected version.
+* A file with no JSON value, only comments or `null`, crashes the releases
+  without the check above in every mode in which they read it (checked with
+  7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0): jvmup stops with that.
+* Other values of the wrong type in the fields jvmup reads make jvmup warn
+  that it cannot read the file and take the `bazel_dep`.
+
+jvmup knows the schema of each release from 6.0 to 9.3; with
+`--lockfile_mode=error` and no exact version in `.bazelversion` or
+`USE_BAZEL_VERSION`, every lookup fails (from 0.17.0). Without an exact
+version and without `--lockfile_mode=error`, jvmup takes the `bazel_dep`,
+with a warning, for a lock file that no Bazel the selector can mean reads:
+one without `lockFileVersion`, or, for a Bazelisk track `N.x` or `N.*`, one
+of an older schema than the newest release of Bazel N that jvmup knows, and
+for `latest` or no version at all, than the newest release jvmup knows
+(`bazelbuild/` before a version is Bazel's own, as for Bazelisk); and for a
+lock file it cannot parse, which Bazel stops at when the schema is its own.
+For another it keeps the lock file's version and, when that is above the
+`bazel_dep`, warns that it cannot tell whether Bazel reads the lock file.
+
 `jvmup export` records each of these lock file stops in the model as
 `stop`, so `check --model` stops the same way: one report error, and every
 dependency unchecked with it, BOM-managed ones too (a model from an older
 jvmup has none and looks the dependencies up). When Bazelisk stops, `jvmup
-export` still reads the lock file, for a Bazel version it cannot tell:
-with `--lockfile_mode=error`, also when only the `BAZELRC` files the
-latest Bazel reads give it or a `try-import-if-bazel-version` may, the
-model's `stop` says that the version was not known, with Bazelisk's
-reason. `check --model` reports Bazelisk's own
-stop while Bazelisk still stops, and the model's once it does not; export
-the model again then.
+export` still reads the lock file, for a Bazel version it cannot tell: with
+`--lockfile_mode=error`, also when only the `BAZELRC` files the latest
+Bazel reads give it or a `try-import-if-bazel-version` may, the model's
+`stop` says that the version was not known, with Bazelisk's reason. `check
+--model` reports Bazelisk's own stop while Bazelisk still stops, and the
+model's once it does not; export the model again then.
+
 A Bazel 7.2 or later lock file records no module hashes: it shows the
-selection of the last Bazel run (Bazel drops the `source.json` of a
-version it no longer selects when it next resolves; observed with
-8.9.0), so after editing `MODULE.bazel` run `bazel mod deps` before
-jvmup. jvmup keeps the version such a lock file selects; when it is above
-the root module's `bazel_dep`, it warns with both versions, as it cannot
-tell a raise from another module from a stale lock file. Command-line options are not seen. `-Dscala-cli.config` in
-`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS` names the
-scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
+selection of the last Bazel run (Bazel drops the `source.json` of a version
+it no longer selects when it next resolves; observed with 8.9.0), so after
+editing `MODULE.bazel` run `bazel mod deps` before jvmup. jvmup keeps the
+version such a lock file selects; when it is above the root module's
+`bazel_dep`, it warns with both versions, as it cannot tell a raise from
+another module from a stale lock file.
+
+Command-line options are not seen. `-Dscala-cli.config` in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS`
+names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
@@ -4375,18 +4399,23 @@ other resolvers ask again as follows, by the rules_jvm_external version
 of the build (an unknown one is taken as the latest):
 
 * The maven resolver from 7.1 reads through its own `HttpDownloader` on
-  the JDK's `HttpClient`: an HTTP 500, 502, 503 or 504 is asked again
-  without end, and a request that got no answer (a reset, a timeout, a TLS
-  failure) until 4 attempts in all, counted with the HTTP ones; before
-  each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
-  so on) and reads no `Retry-After`. Each attempt starts over at the
-  repository's URL, and below it the JDK sends a request once more at once
-  when its connection was reset, and connects 3 more times when it was
-  refused (twice on each of two connections; once in all when the pin
-  JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`, as for
-  [Maven's JDK transport](#maven)). A refused connection or an
-  unknown host is not tried again by rules_jvm_external itself. jvmup does the same, and stops within
-  its own limit (15 s of waiting). rules_jvm_external then takes any
+  the JDK's `HttpClient`, which asks again:
+  * an HTTP 500, 502, 503 or 504, with no limit on the attempts;
+  * a request that got no answer (a reset, a timeout, a TLS failure) only
+    while fewer than 4 attempts were made in all, those after an HTTP status
+    counted too;
+  * not a refused connection or an unknown host.
+
+  Before each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s
+  and so on) and reads no `Retry-After`. Each attempt starts over at the
+  repository's URL. Below it, the JDK sends a request once more at once when
+  its connection was reset, and connects 3 more times when it was refused
+  (twice on each of two connections; once in all when the pin JVM's
+  `jdk.httpclient.disableRetryConnect` is empty or `true`, as for [Maven's
+  JDK transport](#maven)). jvmup does the same, and stops within its own
+  limit (15 s of waiting).
+
+  rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
   (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 403 (it logs
@@ -4641,21 +4670,24 @@ count of 0 over `https://` may see one request more than Maven.
 **HTTP/2 refused streams.** Over HTTP/2 (`https://` only), Go's client
 sends a request again by itself when the server refuses its stream
 (`RST_STREAM` with `REFUSED_STREAM`) or closes the connection with a
-`GOAWAY` before taking it: up to 8 sends in all, the second at once and
-the later ones after about 1, 2, 4, 8, 16 and 32 s. jvmup counts these sends
-as the tool's, but cannot stop them: Go only gives up such a re-send for
-a request with a body it cannot replay, and then every HTTP/2 `GET`
-carries an empty `DATA` frame after its headers, which none of the tools
-sends (measured with Go 1.27: a server that refuses every stream saw 4
-requests in 4 s, and 1 request with such a body). So a server that
-refuses streams may see more requests from jvmup than from the tool. Of
-the tools jvmup follows, only those that read through the JDK's
+`GOAWAY` before taking it: up to 8 sends in all, the second at once and the
+later ones after about 1, 2, 4, 8, 16 and 32 s. jvmup counts these sends as
+the tool's, but cannot stop them, so a server that refuses streams may see
+more requests from jvmup than from the tool.
+
+Go only gives up such a re-send for a request with a body it cannot replay,
+and then every HTTP/2 `GET` carries an empty `DATA` frame (a part of the
+request body with no bytes in it) after its headers, which none of the
+tools sends (measured with Go 1.27: a server that refuses every stream saw
+4 requests in 4 s, and 1 request with such a body).
+
+Of the tools jvmup follows, only those that read through the JDK's
 `HttpClient` speak HTTP/2 (JeKa, Maven 4's JDK transport and
-rules_jvm_external's maven resolver from 7.1); that client sends a
-refused stream once more, as it does a request whose connection was
-refused (`MultiExchange` in JDK 21). Maven 3 and Gradle (Apache
-HttpClient 4) and coursier (the JDK's `HttpURLConnection`) speak
-HTTP/1.1, where a server has no streams to refuse.
+rules_jvm_external's maven resolver from 7.1); that client sends a refused
+stream once more, as it does a request whose connection was refused
+(`MultiExchange` in JDK 21). Maven 3 and Gradle (Apache HttpClient 4) and
+coursier (the JDK's `HttpURLConnection`) speak HTTP/1.1, where a server has
+no streams to refuse.
 
 #### The transport Maven uses
 
