@@ -119,9 +119,12 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 	// The port of a cut variable stays when another setting gives the
 	// proxy's host (#158).
 	for _, name := range []string{"http_proxy", "HTTP_PROXY"} {
-		for _, u := range []string{"http://puser:40417/x@proxy.example:3128", "http://puser:99917171/x@proxy.example:3128", "http://puser:40417/x@", "http://puser:40417/x@:3128"} {
+		for _, u := range []string{"http://puser:40417/x@proxy.example:3128", "http://puser:99917171/x@proxy.example:3128", "http://puser:40417/x@", "http://puser:40417/x@:3128",
+			// Hexadecimal, as the JVM reads it too: 48879 is 0xBEEF.
+			"http://puser:0xBEEF/x@proxy.example:3128", "http://puser:#BEEF/x@proxy.example:3128", "http://puser:#c0ffee1/x@proxy.example:3128", "http://puser:-0x1F5/x@proxy.example:3128", "http://puser:+40417/x@proxy.example:3128"} {
 			const want = "the proxy's port from -Dhttp.proxyPort ("
 			cases = append(cases,
+				testCase{name: "Bazel " + name + " alone " + u, tool: "bazel", env: map[string]string{name: u}},
 				testCase{name: "Bazel " + name + " and _JAVA_OPTIONS " + u, tool: "bazel", env: map[string]string{name: u, "_JAVA_OPTIONS": "-Dhttp.proxyHost=good.example.invalid"}, want: want},
 				testCase{name: "Bazel " + name + " and settings.xml " + u, tool: "bazel", env: map[string]string{name: u},
 					files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>good.example.invalid</host></proxy></proxies></settings>"}, want: want})
@@ -172,7 +175,7 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 			for format, out := range checkModel(t, tc.tool, tc.client, "http://repo.example.invalid/m2") {
 				// The temporary folder has the test's name.
 				out = strings.ReplaceAll(out, filepath.Base(filepath.Dir(home)), "home")
-				for _, secret := range []string{"Zq9", "99917171", "40417"} {
+				for _, secret := range []string{"Zq9", "99917171", "40417", "48879", "BEEF", "c0ffee1", "0x1F5"} {
 					if strings.Contains(out, secret) {
 						t.Errorf("%s shows %s:\n%s", format, secret, out)
 					}

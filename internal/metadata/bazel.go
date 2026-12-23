@@ -1455,53 +1455,41 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 	return nil
 }
 
-// hideRJEProxyHost puts the variable's whole value in place of a proxy host
-// that rjeProxyProperties made of it, when that host, or its port, is a
-// part of the user or password: requests then fail with a message that
-// shows neither (proxyDef.unusable). A password with a / may give the port
-// its first digits, and before 2.9 the host is the user (#115). That port is
-// marked (cutProxyPort), as _JAVA_OPTIONS or coursier's settings.xml proxy
-// may still give another host and leave the port as it is (#158).
+// hideRJEProxyHost hides what rjeProxyProperties took from the user or
+// password of a proxy variable. A password with a / may give the port its
+// first characters, and before 2.9 the host is the user (#115). The host and
+// port as written are those after the last @. Another host is replaced by the
+// variable's whole value, so that requests fail with a message that shows
+// nothing of it (proxyDef.unusable). Another port that the JVM reads as a
+// number (jvmInteger, also hexadecimal) is marked (cutProxyPort), as
+// _JAVA_OPTIONS or coursier's settings.xml proxy may still give another host
+// and leave the port as it is (#158); no other port is used or shown.
 func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
 	const suffix = ", through rules_jvm_external"
 	for _, scheme := range []string{"http", "https"} {
-		host, port := props[scheme+".proxyHost"], props[scheme+".proxyPort"]
-		// A value with nothing after its last @ gives a port only.
-		hostName, hostRead := strings.CutSuffix(host.source, suffix)
-		portName, portRead := strings.CutSuffix(port.source, suffix)
-		name := hostName
-		if !hostRead {
-			if !portRead {
+		for _, key := range []string{scheme + ".proxyHost", scheme + ".proxyPort"} {
+			p := props[key]
+			name, ok := strings.CutSuffix(p.source, suffix)
+			if !ok {
 				continue
 			}
-			name, host.value = portName, ""
-		}
-		raw, _ := lookupEnv(name)
-		n := -1
-		if portRead {
-			digits := port.value
-			if i := strings.IndexAny(digits, "/?#"); i >= 0 {
-				digits = digits[:i]
-			}
-			if p, err := strconv.Atoi(digits); err == nil {
-				n = p
-			}
-		}
-		if n == -1 {
-			// A port that is no number is not used: only the host counts.
-			after, _, _ := strings.Cut(raw[strings.LastIndexByte(raw, '@')+1:], ":")
-			if !strings.Contains(raw, "@") || after == host.value {
+			raw, _ := lookupEnv(name)
+			at := strings.LastIndexByte(raw, '@')
+			if at < 0 {
 				continue
 			}
-		}
-		if !proxyURLCut(raw, host.value, n) {
-			continue
-		}
-		if hostRead {
-			props[scheme+".proxyHost"] = jvmProperty{raw, host.source}
-		}
-		if portRead {
-			props[scheme+".proxyPort"] = jvmProperty{cutProxyPort, port.source}
+			authority := raw[at+1:]
+			if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+				authority = authority[:i]
+			}
+			host, port, _ := strings.Cut(authority, ":")
+			if key == scheme+".proxyHost" {
+				if p.value != host {
+					props[key] = jvmProperty{raw, p.source}
+				}
+			} else if _, number := jvmInteger(p.value); number && p.value != port {
+				props[key] = jvmProperty{cutProxyPort, p.source}
+			}
 		}
 	}
 }

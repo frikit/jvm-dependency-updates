@@ -1509,3 +1509,33 @@ func TestBazelOptionsAlwaysLines(t *testing.T) {
 		}
 	}
 }
+
+// What rules_jvm_external takes from the user or password is hidden, for
+// both variables; what is written after the last @ is kept (#115, #158).
+func TestHideRJEProxyHost(t *testing.T) {
+	for _, tc := range []struct{ rje, value, host, port string }{
+		{"6.7", "http://proxy.example:3128", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example:3128", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example:0xC38", "proxy.example", "0xC38"},
+		{"6.7", "http://u:p@proxy.example:3128/", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example", "proxy.example", ""},
+		{"6.7", "http://u:40417/x@proxy.example:3128", "proxy.example", cutProxyPort},
+		{"6.7", "http://proxy.example:0xBEEF/x@proxy.example:3128", "proxy.example", cutProxyPort},
+		{"6.7", "http://u:#BEEF/x@proxy.example", "proxy.example", cutProxyPort},
+		{"6.7", "http://u:40417/x@", "", cutProxyPort},
+		// Before 2.9 the port is all that follows the first colon: no number.
+		{"2.8", "http://u:p@proxy.example:3128", "http://u:p@proxy.example:3128", "p@proxy.example:3128"},
+	} {
+		for _, scheme := range []string{"http", "https"} {
+			env := func(k string) (string, bool) { return tc.value, k == scheme+"_proxy" }
+			props := map[string]jvmProperty{}
+			if err := rjeProxyProperties(props, env, tc.rje); err != nil {
+				t.Fatal(err)
+			}
+			hideRJEProxyHost(props, env)
+			if h, p := props[scheme+".proxyHost"].value, props[scheme+".proxyPort"].value; h != tc.host || p != tc.port {
+				t.Errorf("%s %s_proxy=%s: host %q port %q, want %q and %q", tc.rje, scheme, tc.value, h, p, tc.host, tc.port)
+			}
+		}
+	}
+}
