@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.49.0
+VERSION=0.50.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.49.1-0.20261222120000-abcdef123456`.
+`0.50.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -5367,7 +5367,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.49.0
+          VERSION: 0.50.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5432,8 +5432,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.49.0/jvmup_0.49.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.49.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.49.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.50.0/jvmup_0.50.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.50.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.50.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7189,6 +7189,32 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.50.0 — 2026-12-23
+
+### Changed
+
+- Mill: when the `--version` probe of a `--command` or a `mill` on `PATH`
+  fails, the version the build pins no longer chooses the flag that runs
+  Mill without a daemon: the commands get `-i` first, as for a Mill of
+  unknown version. With `MILL_VERSION=0.12.17` over a pin of 1.4.1 and
+  `--no-daemon` in `.mill-opts`, Mill 0.12 no longer starts its server
+  (checked with Mill 0.12.17 and 1.4.1). The pin is still the reported
+  tool version. When the meta-build cannot be shown then, the build
+  header is read as for Mill 1.0.x, except for values that use
+  `$MILL_VERSION`, which a pin later than 1.0.x does not give (#112).
+- Mill: a Mill of unknown version that refuses `-i` next to the build's
+  `mill-opts` `--no-daemon` is refused once per export; the later
+  commands get `--no-daemon` at once (checked with Mill 1.4.1) (#112).
+
+### Fixed
+
+- Mill on Windows, version unknown: the `showNamed` runs no longer hold
+  commas, which `mill.bat` turned into spaces, so the export no longer
+  falls back to `mvnDeps` only with a "Mill task listing failed" warning.
+  Each task name is shown in a run of its own (`__.mvnDeps`, ...), which
+  selects the same tasks (checked with Mill 1.0.0, 1.0.6 and 1.4.1;
+  `mill.bat` itself through the test double only) (#112).
 
 ## 0.49.0 — 2026-12-22
 

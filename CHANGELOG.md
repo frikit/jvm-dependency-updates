@@ -6,6 +6,32 @@ change behaviour.
 
 ## Unreleased
 
+## 0.50.0 — 2026-12-23
+
+### Changed
+
+- Mill: when the `--version` probe of a `--command` or a `mill` on `PATH`
+  fails, the version the build pins no longer chooses the flag that runs
+  Mill without a daemon: the commands get `-i` first, as for a Mill of
+  unknown version. With `MILL_VERSION=0.12.17` over a pin of 1.4.1 and
+  `--no-daemon` in `.mill-opts`, Mill 0.12 no longer starts its server
+  (checked with Mill 0.12.17 and 1.4.1). The pin is still the reported
+  tool version. When the meta-build cannot be shown then, the build
+  header is read as for Mill 1.0.x, except for values that use
+  `$MILL_VERSION`, which a pin later than 1.0.x does not give (#112).
+- Mill: a Mill of unknown version that refuses `-i` next to the build's
+  `mill-opts` `--no-daemon` is refused once per export; the later
+  commands get `--no-daemon` at once (checked with Mill 1.4.1) (#112).
+
+### Fixed
+
+- Mill on Windows, version unknown: the `showNamed` runs no longer hold
+  commas, which `mill.bat` turned into spaces, so the export no longer
+  falls back to `mvnDeps` only with a "Mill task listing failed" warning.
+  Each task name is shown in a run of its own (`__.mvnDeps`, ...), which
+  selects the same tasks (checked with Mill 1.0.0, 1.0.6 and 1.4.1;
+  `mill.bat` itself through the test double only) (#112).
+
 ## 0.49.0 — 2026-12-22
 
 ### Added
