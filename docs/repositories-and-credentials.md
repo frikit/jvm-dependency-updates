@@ -3157,13 +3157,16 @@ use:
     `a{`, `a{2,1}`; observed: `{x}` and `a{` stop Leiningen with "Illegal
     repetition"; the rest checked with JDK 21's `java.util.regex`). Any
     other entry Go cannot read matches no host, so the hosts it may name
-    go through the proxy, and a warning quotes it, with any credentials
-    in it masked: Leiningen may send them direct, or stop if Java cannot
-    read it either (`\p{Foo}`). jvmup sends no repository credentials on
-    that guess: while such an entry is set, a lookup of a plain `http`
-    repository that would send its credentials through the proxy fails
-    and names the entry; lookups without credentials, and `https` ones,
-    whose credentials only the repository sees, go on. In an
+    go through the proxy, and a warning names it: Leiningen may send them
+    direct, or stop if Java cannot read it either (`\p{Foo}`). jvmup sends
+    no repository credentials on that guess: while such an entry is set, a
+    lookup of a plain `http` repository that would send its credentials
+    through the proxy fails and names the entry; lookups without
+    credentials, and `https` ones, whose credentials only the repository
+    sees, go on. These messages quote an entry only when the whole list has
+    no `@`, `%`, `/`, `:` or `=` (but `(?:`, `(?=` and `(?<=`); any other
+    list may hold a user and password, so they give the entry's place in
+    it. In an
     `http_proxy` whose user or password holds a `/`, `?` or `#`, Leiningen
     takes what stands before that character for the host and port
     (`http://user/x:pw@proxy.example`): jvmup sends nothing through such a

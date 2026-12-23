@@ -129,7 +129,7 @@ func TestLeiningenNoProxyEntryMasked(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		run([]string{"check", "--tool", "leiningen", "--format", format, dir}, &stdout, &stderr)
 		out := stdout.String() + stderr.String()
-		if strings.Contains(out, "Zq9") || !strings.Contains(out, "cred.example.test:3128") || !strings.Contains(out, "uses regular expression syntax jvmup cannot read") {
+		if strings.Contains(out, "Zq9") || strings.Contains(out, "cred.example.test") || !strings.Contains(out, "no_proxy entry 1 (not shown, as the list may hold a password)") || !strings.Contains(out, "uses regular expression syntax jvmup cannot read") {
 			t.Errorf("%s:\n%s", format, out)
 		}
 	}

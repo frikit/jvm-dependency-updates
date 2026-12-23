@@ -61,7 +61,12 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 	// host (observed with no_proxy naming that host): no host bypasses
 	// that error.
 	case bad != "":
-		d.err = "Leiningen cannot read " + strconv.Quote(redact.URL(bad)) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
+		list := leiningenNonProxySource(getenv)
+		what := strconv.Quote(redact.URL(bad)) + " in " + list
+		if n, hidden := leiningenHiddenEntry(getenv, bad); hidden {
+			what = "entry " + strconv.Itoa(n) + " of " + list + " (" + leiningenEntryNotShown + ")"
+		}
+		d.err = "Leiningen cannot read " + what + " as a regular expression, so it stops"
 		d.nonProxyMatch = nil
 	case !good:
 		d.err = "Leiningen cannot read http_proxy as a URL, so it stops"
@@ -89,14 +94,18 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 	}
 	if d.nonProxyMatch != nil && len(unread) > 0 {
 		var quoted []string
+		why := ""
 		for _, e := range unread {
-			// An entry may hold a URL with credentials.
+			// An entry may hold a user and password, or a part of them.
 			q := strconv.Quote(redact.URL(e))
+			if n, hidden := leiningenHiddenEntry(getenv, e); hidden {
+				q, why = strconv.Itoa(n), " ("+leiningenEntryNotShown+")"
+			}
 			quoted = append(quoted, q)
-			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+q+
+			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+q+why+
 				" uses regular expression syntax jvmup cannot read (Java's lookaround, backreferences, possessive quantifiers and the like): jvmup sends no host direct for it, while Leiningen may; a lookup through http_proxy that would send a plain http repository's credentials fails instead")
 		}
-		d.unreadNonProxy = leiningenNonProxySource(getenv) + " entry " + strings.Join(quoted, ", ")
+		d.unreadNonProxy = leiningenNonProxySource(getenv) + " entry " + strings.Join(quoted, ", ") + why
 	}
 	return d, warnings, true
 }
@@ -200,6 +209,26 @@ func leiningenNonProxySource(getenv func(string) string) string {
 		return "no_proxy"
 	}
 	return "http_no_proxy"
+}
+
+// leiningenEntryNotShown says why a message names an entry by its place.
+const leiningenEntryNotShown = "not shown, as the list may hold a password"
+
+// leiningenHiddenEntry is the place, from 1, of the entry written in the
+// list leiningenNonProxy read, and whether a message names the entry by
+// that place alone. It does when anything in the list, as written, may
+// belong to a URL or to a user and password: the list is split at its
+// separator before it is read, so an entry may be a part of a password that
+// holds one, with nothing in the entry that says so (#183).
+func leiningenHiddenEntry(getenv func(string) string, written string) (place int, hidden bool) {
+	name, sep := leiningenNonProxySource(getenv), "|"
+	if name == "no_proxy" {
+		sep = ","
+	}
+	list := getenv(name)
+	// The groups of Java's syntax that hold a colon or an equals sign.
+	plain := strings.NewReplacer("(?:", "", "(?=", "", "(?<=", "").Replace(list)
+	return slices.Index(strings.Split(list, sep), written) + 1, strings.ContainsAny(plain, "@%/:=")
 }
 
 // leinSplit is Java's String.split with a literal separator: the parts,

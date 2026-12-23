@@ -43,7 +43,7 @@ func checkModel(t *testing.T, tool, client, repoURL string) map[string]string {
 // A proxy's host that holds a user and password, or a part of them, is never
 // shown, whatever sets it: the lookups fail with a message that names the
 // setting. The parts of the credentials here all hold Zq9, 99917171 or
-// 40417 (#115, #142, #158, #173).
+// 40417 (#115, #142, #158, #173, #183).
 func TestProxyCredentialsNotShown(t *testing.T) {
 	hosts := []string{
 		"puser:Zq9secret@proxy.example",
@@ -118,6 +118,18 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 	}
 	for _, h := range hosts {
 		cases = append(cases, testCase{name: "environment " + h, tool: "sbt", env: map[string]string{"HTTP_PROXY": "http://" + strings.TrimPrefix(h, "http://") + "/x@y:3128"}, want: "from HTTPS_PROXY / HTTP_PROXY"})
+	}
+	// The entries of the hosts that go direct which stop Leiningen, or
+	// which jvmup cannot read.
+	for _, e := range []string{
+		"puser:pa(Zq9word@proxy.example:3128", "nuser:Zq9pa++word@h++", "nuser:Zq9pw@h(?<=x)", `nuser:Zq9(a)\1@h`,
+		"http:/user:Zq9pw@host(", "//user:Zq9pw@host(", "http://user:Zq9pw@host(", "Zq9token@host(", "h(?token=Zq9secret",
+		"localhost,user:Zq9pw@h(?<=x)", "user:pa(Zq9,w0rd@h", "user:pa(Zq9|w0rd@h", "user:pa,Zq9++,rd@h", "localhost|user:Zq9pw(@h",
+		"user%3AZq9pw%40h(",
+	} {
+		for _, name := range []string{"no_proxy", "http_no_proxy"} {
+			cases = append(cases, testCase{name: "Leiningen " + name + " " + e, tool: "leiningen", env: map[string]string{"http_proxy": "http://127.0.0.1:1", name: e}, want: name})
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

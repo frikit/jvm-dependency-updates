@@ -404,8 +404,8 @@ func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
 }
 
 // An entry jvmup cannot read matches no host, while the others still
-// send theirs direct; one warning names each such entry, as written but
-// with any credentials in it masked, and its variable. An entry that
+// send theirs direct; one warning names each such entry and its variable:
+// as written, or by its place when the list may hold a password. An entry that
 // stops Leiningen fails the lookups instead, with no warning (#183).
 func TestLeiningenUnreadNonProxy(t *testing.T) {
 	env := map[string]string{"http_proxy": "http://proxy.example:3128", "no_proxy": "(?=repo)repo.example.test,other.test,(?=repo)repo.example.test,http://user:pa++word@cred.example.test:3128"}
@@ -417,11 +417,16 @@ func TestLeiningenUnreadNonProxy(t *testing.T) {
 	if d.nonProxyMatch("repo.example.test") || !d.nonProxyMatch("x.other.test") {
 		t.Error("want repo.example.test through the proxy and x.other.test direct")
 	}
-	if len(warnings) != 2 || !strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) ||
-		!strings.Contains(warnings[1], `no_proxy entry "http://cred.example.test:3128"`) {
+	if len(warnings) != 2 || !strings.Contains(warnings[0], "no_proxy entry 1 (not shown") || !strings.Contains(warnings[1], "no_proxy entry 4 (not shown") {
 		t.Errorf("warnings %q", warnings)
 	}
-	if all := strings.Join(warnings, "\n") + d.unreadNonProxy; strings.Contains(all, "pa++word") || !strings.Contains(d.unreadNonProxy, "(?=repo)") {
+	if all := strings.Join(warnings, "\n") + d.unreadNonProxy; strings.Contains(all, "pa++word") || !strings.HasPrefix(d.unreadNonProxy, "no_proxy entry 1, 4 (not shown") {
+		t.Errorf("warnings %q, unread %q", warnings, d.unreadNonProxy)
+	}
+	// A list that can hold no user and password: the entries as written.
+	env["no_proxy"] = "(?=repo)repo.example.test,other.test,a++"
+	if d, warnings, _ = leiningenProxy(getenv); len(warnings) != 2 || d.unreadNonProxy != `no_proxy entry "(?=repo)repo.example.test", "a++"` ||
+		!strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) || !strings.Contains(warnings[1], `no_proxy entry "a++"`) {
 		t.Errorf("warnings %q, unread %q", warnings, d.unreadNonProxy)
 	}
 	env["http_no_proxy"] = `\h|(`
