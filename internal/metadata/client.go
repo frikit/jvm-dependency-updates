@@ -2593,9 +2593,10 @@ type Relocation struct {
 // Relocation reads the POM of group:artifact:version in a Maven-layout
 // repository and returns its distributionManagement relocation, or nil when
 // the POM declares none. Coordinates the relocation omits, or whose
-// ${...} placeholders cannot be resolved, keep their values.
+// ${...} placeholders cannot be resolved, keep their values. Parent POMs
+// are looked for in parentRepos, in order (repo first when they lack it).
 // The POM is read once per client and shared with MavenPrerequisite.
-func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string) (*Relocation, error) {
+func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (*Relocation, error) {
 	if repo.Ivy() {
 		return nil, nil
 	}
@@ -2622,7 +2623,7 @@ func (c *Client) Relocation(ctx context.Context, repo model.Repository, group, a
 		}
 		if strings.Contains(v, "${") {
 			// A parent POM that cannot be read leaves the value unresolved.
-			if v, _ = c.resolve(ctx, repo, group, artifact, version, doc, v); v == "" {
+			if v, _ = c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc, v); v == "" {
 				return original
 			}
 		}

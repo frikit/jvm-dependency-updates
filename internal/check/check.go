@@ -27,15 +27,17 @@ type MetadataClient interface {
 
 // RelocationClient is implemented by metadata clients that can read a
 // version's POM. It returns nil, nil when the POM declares no relocation.
+// The POM's parents are looked for in its repository, then in the
+// repositories that follow the coordinates.
 type RelocationClient interface {
-	Relocation(context.Context, model.Repository, string, string, string) (*metadata.Relocation, error)
+	Relocation(context.Context, model.Repository, string, string, string, ...model.Repository) (*metadata.Relocation, error)
 }
 
 // MavenRequirementClient is implemented by metadata clients that can read the
 // Maven version a plugin version's POM requires (<prerequisites><maven>). It
 // returns "" when the POM names none or it cannot be resolved.
 type MavenRequirementClient interface {
-	MavenPrerequisite(context.Context, model.Repository, string, string, string) (string, error)
+	MavenPrerequisite(context.Context, model.Repository, string, string, string, ...model.Repository) (string, error)
 }
 
 // ScalaLibraryClient is implemented by metadata clients that can read the
@@ -43,7 +45,7 @@ type MavenRequirementClient interface {
 // scala3-library_3). A field is "" when the POM names none or it cannot be
 // resolved.
 type ScalaLibraryClient interface {
-	ScalaLibrary(context.Context, model.Repository, string, string, string) (metadata.ScalaLibraries, error)
+	ScalaLibrary(context.Context, model.Repository, string, string, string, ...model.Repository) (metadata.ScalaLibraries, error)
 }
 
 // ModuleStopClient is implemented by metadata clients that know the build
@@ -384,7 +386,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// and answeredCross those of each of its cross artifacts.
 	answered := make([][]*lookup, len(sources))
 	answeredCross := make([][][]*lookup, len(sources))
+	// parents holds, per result, where the parents of its POMs are looked for.
+	parents := make([]pomParents, len(sources))
 	for i, deps := range sources {
+		parents[i] = parentsOf(append([][]*lookup{deps}, crossSources[i]...), append([][]*model.RepositoryContent{contents[i]}, crossContents[i]...))
 		deps = served(deps, contents[i])
 		answered[i] = deps
 		switch {
@@ -415,7 +420,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// Both read POMs; the metadata client reads each POM once for both.
 	var poms sync.WaitGroup
 	if rc, ok := client.(RelocationClient); ok {
-		poms.Go(func() { relocations(ctx, rc, report.Results, latest, opts.Concurrency) })
+		poms.Go(func() { relocations(ctx, rc, report.Results, latest, parents, opts.Concurrency) })
 	}
 	if wc, ok := client.(WarningClient); ok {
 		// The export may have warned about the same file already.
@@ -430,7 +435,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	}
 	if mc, ok := client.(MavenRequirementClient); ok && p.Tool == "maven" && strings.TrimSpace(p.ToolVersion) != "" {
 		poms.Go(func() {
-			mavenRequirements(ctx, mc, strings.TrimSpace(p.ToolVersion), report.Results, answered, opts.Concurrency)
+			mavenRequirements(ctx, mc, strings.TrimSpace(p.ToolVersion), report.Results, answered, parents, opts.Concurrency)
 		})
 	}
 	if sc, ok := client.(ScalaLibraryClient); ok {
@@ -439,7 +444,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			artifacts[i] = append([][]*lookup{answered[i]}, answeredCross[i]...)
 		}
 		poms.Go(func() {
-			scalaRequirements(ctx, sc, scalaRule{p.Tool, strings.TrimSpace(p.ToolVersion)}, report.Results, artifacts, scalaOf, opts.Concurrency)
+			scalaRequirements(ctx, sc, scalaRule{p.Tool, strings.TrimSpace(p.ToolVersion)}, report.Results, artifacts, scalaOf, parents, opts.Concurrency)
 		})
 	}
 	poms.Wait()
@@ -449,19 +454,23 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 // mavenRequirements labels the updates of Maven plugins whose POM requires a
 // newer Maven than the build's. Only the offered versions' POMs are read, at
 // most three per plugin; a failed read leaves the update unlabelled.
-func mavenRequirements(ctx context.Context, client MavenRequirementClient, buildMaven string, results []Result, answered [][]*lookup, n int) {
+func mavenRequirements(ctx context.Context, client MavenRequirementClient, buildMaven string, results []Result, answered [][]*lookup, parents []pomParents, n int) {
 	type key struct {
 		repo                     model.Repository
 		group, artifact, version string
+		parents                  string
 	}
 	required := map[key]string{}
 	var keys []key
+	parentRepos := map[string][]model.Repository{}
 	// slot finds the repository that offered v to results[i], the first
 	// that lists it; an Ivy repository has no POM to read.
 	slot := func(i int, v string) (key, bool) {
 		for _, job := range answered[i] {
 			if job.err == nil && slices.Contains(job.versions, v) {
-				return key{job.repo, job.group, job.artifact, v}, !job.repo.Ivy()
+				p := parents[i]
+				parentRepos[p.key] = p.repos
+				return key{job.repo, job.group, job.artifact, v, p.key}, !job.repo.Ivy()
 			}
 		}
 		return key{}, false
@@ -495,7 +504,7 @@ func mavenRequirements(ctx context.Context, client MavenRequirementClient, build
 				if ctx.Err() != nil {
 					continue
 				}
-				if req, err := client.MavenPrerequisite(ctx, k.repo, k.group, k.artifact, k.version); err == nil && req != "" {
+				if req, err := client.MavenPrerequisite(ctx, k.repo, k.group, k.artifact, k.version, parentRepos[k.parents]...); err == nil && req != "" {
 					mu.Lock()
 					required[k] = req
 					mu.Unlock()
@@ -524,20 +533,23 @@ func mavenRequirements(ctx context.Context, client MavenRequirementClient, build
 // relocations marks results whose newest version is a relocation POM, such
 // as org.hibernate:hibernate-core 6 and later. A failed POM read is not an
 // error: the result is reported as it is.
-func relocations(ctx context.Context, client RelocationClient, results []Result, latest []*lookup, n int) {
+func relocations(ctx context.Context, client RelocationClient, results []Result, latest []*lookup, parents []pomParents, n int) {
 	type key struct {
 		repo                     model.Repository
 		group, artifact, version string
+		parents                  string
 	}
 	found := map[key]*metadata.Relocation{}
 	var keys []key
+	parentRepos := map[string][]model.Repository{}
 	// Results are read by field: mavenRequirements fills another field meanwhile.
 	for i := range results {
 		r := &results[i]
 		if latest[i] == nil || r.Latest == "" || latest[i].repo.Ivy() {
 			continue
 		}
-		k := key{latest[i].repo, latest[i].group, latest[i].artifact, r.Latest}
+		parentRepos[parents[i].key] = parents[i].repos
+		k := key{latest[i].repo, latest[i].group, latest[i].artifact, r.Latest, parents[i].key}
 		if _, ok := found[k]; !ok {
 			found[k] = nil
 			keys = append(keys, k)
@@ -555,7 +567,7 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 				if ctx.Err() != nil {
 					continue
 				}
-				if rel, err := client.Relocation(ctx, k.repo, k.group, k.artifact, k.version); err == nil && rel != nil {
+				if rel, err := client.Relocation(ctx, k.repo, k.group, k.artifact, k.version, parentRepos[k.parents]...); err == nil && rel != nil {
 					mu.Lock()
 					found[k] = rel
 					mu.Unlock()
@@ -570,9 +582,39 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 	workers.Wait()
 	for i := range results {
 		if latest[i] != nil && results[i].Latest != "" {
-			results[i].Relocation = found[key{latest[i].repo, latest[i].group, latest[i].artifact, results[i].Latest}]
+			results[i].Relocation = found[key{latest[i].repo, latest[i].group, latest[i].artifact, results[i].Latest, parents[i].key}]
 		}
 	}
+}
+
+// pomParents lists the repositories a POM's parents are looked for in, as
+// Maven reads a parent from any repository of the build: those a result's
+// lookups were declared with, once each and in order, except Ivy
+// repositories and those with content filters, which are not asked for a
+// parent's coordinates they may exclude. key identifies the list.
+type pomParents struct {
+	key   string
+	repos []model.Repository
+}
+
+// parentsOf builds the pomParents of lookups, whose content filters are
+// filters (in step with them; a missing one is no filter).
+func parentsOf(lookups [][]*lookup, filters [][]*model.RepositoryContent) pomParents {
+	var p pomParents
+	var b strings.Builder
+	for i, list := range lookups {
+		for j, job := range list {
+			filtered := i < len(filters) && j < len(filters[i]) && filters[i][j] != nil
+			if filtered || job.repo.Ivy() || slices.Contains(p.repos, job.repo) {
+				continue
+			}
+			p.repos = append(p.repos, job.repo)
+			r := job.repo
+			fmt.Fprintf(&b, "%q %q %q %q %q %q %t;", r.ID, r.URL, r.Layout, r.Client, r.QueryCredentials, r.Scope, r.URLUserinfo)
+		}
+	}
+	p.key = b.String()
+	return p
 }
 
 // failures returns one line per repository and failure, not per coordinate:
