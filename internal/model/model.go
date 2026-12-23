@@ -432,6 +432,14 @@ const (
 	// the credentials keyed to it with this client (Credential.Client),
 	// on the first request, and coursier's own; not the build's others.
 	ClientScalafmtDynamic = "scalafmt-dynamic"
+	// ClientJBang and ClientKotlinScript mark, in a scripts build, the
+	// repositories that JBang and Kotlin's script runner read. Both read
+	// them as the tool's usual client does (maven-resolver over Apache
+	// HttpClient), but in JVMs of their own, which their launchers start
+	// with options of their own (JBANG_JAVA_OPTIONS, kotlinc's
+	// JAVA_OPTS) that may name a SOCKS proxy.
+	ClientJBang        = "jbang"
+	ClientKotlinScript = "kotlin-script"
 )
 
 // ReadByIvy reports whether the build tool reads the repository through

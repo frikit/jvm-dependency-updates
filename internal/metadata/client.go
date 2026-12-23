@@ -188,7 +188,7 @@ func (c *Client) mixedRoutes(repo model.Repository) error {
 		if m.err != nil {
 			return "error"
 		}
-		rt, err := m.s.routeVia(u, repo.ID, repo.ReadByIvy())
+		rt, err := m.s.routeVia(u, repo)
 		if err != nil {
 			return "error"
 		}
@@ -1268,7 +1268,11 @@ type repoID struct {
 
 func repoKey(repo model.Repository) repoID {
 	client := repo.Client
-	if !repo.ReadByIvy() && client != model.ClientScalafmtDynamic {
+	switch client {
+	case model.ClientIvy, model.ClientIvyHTTPClient, model.ClientScalafmtDynamic:
+	case model.ClientJBang, model.ClientKotlinScript:
+		// Their JVMs may take different SOCKS proxies (#173).
+	default:
 		client = ""
 	}
 	layout := repo.Layout
@@ -1879,9 +1883,9 @@ func keptOnRedirect(cred server, u, to *url.URL) bool {
 type hopsKey struct{}
 
 // knownClient returns repo with the client jvmup reads it with: one it
-// does not know (a model a later jvmup wrote), or scalafmt-dynamic for a
-// tool other than sbt, whose exporter alone writes it, is the tool's usual
-// one, as wire.forRepository and repoKey read it. So such a repository
+// does not know (a model a later jvmup wrote), or scalafmt-dynamic, jbang
+// or kotlin-script for a tool whose extractor does not write it (sbt's
+// alone writes the first, scripts' the others), is the tool's usual one, as wire.forRepository and repoKey read it. So such a repository
 // gets the requests, redirects and credentials of one without a client,
 // coursier's hops included, and shares its lookups (#151).
 func (c *Client) knownClient(repo model.Repository) model.Repository {
@@ -1889,6 +1893,10 @@ func (c *Client) knownClient(repo model.Repository) model.Repository {
 	case model.ClientIvy, model.ClientIvyHTTPClient:
 	case model.ClientScalafmtDynamic:
 		if c.opts.Tool != "sbt" {
+			repo.Client = ""
+		}
+	case model.ClientJBang, model.ClientKotlinScript:
+		if c.opts.Tool != "scripts" {
 			repo.Client = ""
 		}
 	default:

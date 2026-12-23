@@ -133,7 +133,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   credentials, credentials of sbt before 1.3, passwords in Maven 4's
   encryption format, scala-cli `config.json` credentials, and (with
   `--model`) anything but the files and variables jvmup reads; use
-  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
+  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` (`http_proxy` for Leiningen) for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.

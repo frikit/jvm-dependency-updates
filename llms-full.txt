@@ -142,7 +142,7 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   credentials, credentials of sbt before 1.3, passwords in Maven 4's
   encryption format, scala-cli `config.json` credentials, and (with
   `--model`) anything but the files and variables jvmup reads; use
-  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` for those.
+  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` (`http_proxy` for Leiningen) for those.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
@@ -636,7 +636,7 @@ failure.
 | Variable | Used by | Meaning |
 |---|---|---|
 | `JVMUP_REPO_<ID>_USERNAME`, `JVMUP_REPO_<ID>_PASSWORD` | binary | repository credentials, see [repositories and credentials](repositories-and-credentials.md) |
-| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external and its resolver read them, `.bazelrc` `--repo_env` included); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external and its resolver read them, `.bazelrc` `--repo_env` included; for Leiningen only `http_proxy`, with `http_no_proxy` or `no_proxy`, read as Leiningen reads them); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
 
@@ -4687,13 +4687,14 @@ with that option.
 
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
-Bazel builds: rules_jvm_external reads these variables its own way, or
-not at all, and jvmup does the same (see [Bazel](#bazel)). A proxy whose
-host is not a host name, such as
-`-Dhttp.proxyHost=user:password@proxy.example.com`, or whose URL has a `/`,
-`?` or `#` in its user or password, is not used: the lookups that need it
-fail with a message that names the setting and leaves out its value,
-whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
+Bazel and Leiningen builds: rules_jvm_external and Leiningen read these
+variables their own way, or not at all, and jvmup does the same (see
+[Bazel](#bazel) and Leiningen below). A proxy whose host is not a host
+name, such as `-Dhttp.proxyHost=user:password@proxy.example.com`, or whose
+URL has a `/`, `?` or `#` in its user or password, is not used: the lookups
+that need it fail with a message that names the setting and leaves out its
+value, whatever sets it. Otherwise jvmup uses the proxy the build tool would
+use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -4945,20 +4946,25 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `-Dhttp(s).proxyHost`, whether it comes from `JAVA_TOOL_OPTIONS` or
     from their launchers' own variables, `JBANG_JAVA_OPTIONS` and
     kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
-    the same. Their connections take the JVM's `-DsocksProxyHost` from
-    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
-    do, to the repository and to a `settings.xml` proxy alike, with the
-    host name resolved first (observed with JBang 0.145.0 and Kotlin
-    2.5.0 through a logging SOCKS proxy). `-DsocksProxyHost` in
-    `JBANG_JAVA_OPTIONS` sends JBang's connections through SOCKS too
-    (observed with 0.145.0), and kotlinc's `JAVA_OPTS` would do so for
-    Kotlin scripts, but jvmup reads neither: each reaches only one of the
-    two runners, and jvmup does not tell a scripts build's repositories
-    apart by runner. With a SOCKS proxy set only there, jvmup connects
-    directly; set it in `JAVA_TOOL_OPTIONS` instead. On Windows,
-    `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java` as one argument
-    (0.145.0), so the JVM reads it as a single option, while `jbang` and
-    `jbang.cmd` split it at white space;
+    the same. Their connections take the JVM's `-DsocksProxyHost`, as
+    Maven's do, to the repository and to a `settings.xml` proxy alike,
+    with the host name resolved first, from `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS`, then the variable their launcher puts on `java`'s
+    command line unquoted, then `_JAVA_OPTIONS`: `JBANG_JAVA_OPTIONS` for
+    JBang, `JAVA_OPTS` for Kotlin scripts (`kotlinc`, which `kotlin` and
+    `kotlinr` run). Each runner's variable reaches only its own
+    repositories: jvmup marks each script's repositories with the runner
+    that reads them (`client` in the [model](integration/model.md)) and
+    looks them up through that runner's SOCKS proxy (observed with JBang
+    0.145.0 and Kotlin 2.5.0, `kotlin` and `kotlinc -script`, through a
+    logging SOCKS proxy). Both variables are split at white space, with
+    their quotes kept. On Windows `jbang.cmd` and `kotlinc.bat` put them
+    on `java`'s command line unquoted, and jvmup splits them as the `java`
+    launcher does, while `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java`
+    as one argument (0.145.0), so the JVM reads it as a single option
+    (from the scripts; not run on Windows). With `JBANG_USE_NATIVE=true`
+    JBang's native binary runs instead, which gets none of these options;
+    jvmup does not read that variable;
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
@@ -4967,16 +4973,39 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `JAVA_TOOL_OPTIONS` (observed through a logging proxy);
   * Leiningen: none. Leiningen (2.13.1) ignores `settings.xml` proxies and
     `-Dhttp(s).proxyHost`, and takes its proxy only from `http_proxy`
-    (lower case), also for `https` repositories (observed through a
-    logging proxy). Leiningen sends the URL's user and password as
-    written, without percent-decoding, in ISO-8859-1 and only after a 407;
-    jvmup takes the proxy variables as described at the start of this
-    section, so it sends them decoded, in UTF-8, at once. Leiningen and the
-    Clojure CLI take `-DsocksProxyHost` as JBang does (observed through a
-    logging SOCKS proxy), from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+    (lower case; Windows ignores the case of variable names), for `http`
+    and `https` repositories alike, and jvmup does the same:
+    `https_proxy`, `HTTPS_PROXY` and `HTTP_PROXY` are not read for a
+    Leiningen build. Leiningen reads the value with `java.net.URL`, again
+    with `http://` in front when that fails (a value without a scheme,
+    `proxy.example.com:3128`), and keeps its host and port; the port is 80
+    when none is given, whatever the scheme, and the proxy is always
+    spoken to in plain HTTP. The user and password are taken as written,
+    without percent-decoding, split at every `:`: the user before the
+    first, the password up to the second (`u:p:q` sends `u:p`), and a user
+    without a password sends `null` as the password. They go in
+    ISO-8859-1 (`€` as `?`) only in answer to a 407, again on each new
+    connection (Leiningen opened one for every request). The hosts that go direct come from `http_no_proxy`, else from
+    `no_proxy`, split at `,` with `*` put before each entry (so
+    `example.com` also covers `repo.example.com`, and an empty entry
+    covers every host); the list is split at `|`, `*` matches any text and
+    the whole host must match, case ignored. Nothing is trimmed: in
+    `a, b` the second entry is ` b`, which no host matches. A value
+    Leiningen cannot read stops it before it resolves anything, whatever
+    the repository's host, and jvmup then fails every lookup: an
+    `http_proxy` that is no URL even with `http://` in front
+    (`proxy.example.com:abc`), or a host entry such as `(` that is no
+    regular expression. A proxy Leiningen cannot connect to (two `@`, a
+    `file:` URL, port 0 or out of range) fails only the lookups that go
+    through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
+    through a logging proxy, and read in `leiningen.core.classpath` and
+    maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
+    Clojure CLI take `-DsocksProxyHost` as JBang does, also to
+    `http_proxy`'s proxy, from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
     then the variable their script puts on `java`'s command line unquoted
-    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI;
-    from the scripts), then `_JAVA_OPTIONS`.
+    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI),
+    then `_JAVA_OPTIONS` (observed with the `lein` script of 2.13.1 and the
+    `clojure` script of 1.12.8.1686 through a logging SOCKS proxy).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -5066,7 +5095,8 @@ Proxy credentials:
   once more only when that 407's charset changes their bytes, never the
   same bytes twice in a row, where the tools repeat them while the proxy
   keeps refusing. Gradle and Maven ignore the charset. Credentials in
-  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
+  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8;
+  Leiningen's `http_proxy` is read as Leiningen reads it (above).
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
@@ -5403,8 +5433,10 @@ and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
 `_JAVA_OPTIONS` of the repository rule's environment wins over all of
 them, as the JVM reads it after its command line; Bazel's client passes
 it on, as it does `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, and only
-its own server ignores the three (`blaze.cc` in 8.4.2; not run through
-Bazel).
+its own server ignores the three (`blaze.cc` in 8.4.2; observed with
+Bazel 8.4.2 and rules_jvm_external 6.7 through a logging proxy: an
+`-Dhttp.proxyHost` in `_JAVA_OPTIONS` wins over the one in
+`COURSIER_OPTS`).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
@@ -6312,7 +6344,8 @@ property names (`providers.gradleProperty("artifactoryUser")`) need the
 
 The build works but jvmup reports `metadata request timed out` or
 `connection refused` for every repository. jvmup uses `HTTPS_PROXY` /
-`HTTP_PROXY` when set, else the proxy the build tool uses: Maven's
+`HTTP_PROXY` when set (for Leiningen only `http_proxy`, as Leiningen reads
+it), else the proxy the build tool uses: Maven's
 `settings.xml` `<proxies>` (and `-DsocksProxyHost`, for example in
 `MAVEN_OPTS`); for
 Gradle and sbt the proxy properties of the JVM jvmup ran them in, wherever
@@ -6327,7 +6360,8 @@ error names the proxy used and where it was set,
 `(through proxy proxy.example.com:3128 from settings.xml proxy corp)` or
 `(through proxy 127.0.0.1:3128 from -Dhttps.proxyHost (Gradle's JVM))`,
 or why a proxy was skipped. If your proxy is set somewhere jvmup does not
-read, set `HTTPS_PROXY` for the run:
+read, set `HTTPS_PROXY` for the run (for a Bazel build the variables as
+rules_jvm_external reads them, for a Leiningen build `http_proxy`):
 
 ```sh
 HTTPS_PROXY=http://proxy.example.com:3128 jvmup
@@ -7035,7 +7069,7 @@ See [version rules](../version-rules.md#cross-built-scala-modules).
 | `queryCredentials` | no | the names, comma-separated, of the credential parameters jvmup took out of the query of `url` (never their values). A model read back without them asks the repository without them, and a dependency that only this repository could have is **unchecked**, not missing. Added in 0.13.0. |
 | `layout` | no | `maven` (default), `ivy` (sbt's Ivy-style patterns) or `ivy-orgpath` (an Ivy repository whose revisions are `org/path/module/<version>/` folders, as a Mill Ivy repository with `[orgPath]`; listed without reading `maven-metadata.xml` or POMs) |
 | `content` | no | which modules the build looks up here (Gradle content filters); absent means all. See below. |
-| `client` | no | how the build tool reads this repository, when it is not the `tool`'s usual way: `ivy` (Apache Ivy through the JDK: credentials go as ISO-8859-1, or UTF-8 when the challenge asks for it, and Ivy's own `<credentials>` only after a 401 for their realm) `ivy-httpclient` (Ivy with Apache HttpClient: US-ASCII) or `scalafmt-dynamic` (the coursier with which sbt-scalafmt before 2.6 downloads scalafmt: only coursier's credentials and those jvmup's sbt export keys to the repository for it, none of the build's others). jvmup's exporters set it for sbt projects that resolve with Ivy, sbt-scalafmt's scalafmt lookups, Groovy Grape and Ant's Ivy; absent means the tool's usual client. Other values, and `scalafmt-dynamic` for a `tool` other than `sbt`, are read as the tool's usual client, for every request, redirect and credential of the lookup. See [non-ASCII characters on the wire](../repositories-and-credentials.md#non-ascii-characters-on-the-wire). Added in 0.14.0. |
+| `client` | no | how the build tool reads this repository, when it is not the `tool`'s usual way: `ivy` (Apache Ivy through the JDK: credentials go as ISO-8859-1, or UTF-8 when the challenge asks for it, and Ivy's own `<credentials>` only after a 401 for their realm) `ivy-httpclient` (Ivy with Apache HttpClient: US-ASCII), `scalafmt-dynamic` (the coursier with which sbt-scalafmt before 2.6 downloads scalafmt: only coursier's credentials and those jvmup's sbt export keys to the repository for it, none of the build's others), or, in a `scripts` build, `jbang` or `kotlin-script` (read by JBang or by Kotlin's script runner as usual, in a JVM that takes the SOCKS proxy of `JBANG_JAVA_OPTIONS` or `JAVA_OPTS`; these two values added in 0.85.0). jvmup's exporters set it for sbt projects that resolve with Ivy, sbt-scalafmt's scalafmt lookups, Groovy Grape, Ant's Ivy, JBang and Kotlin scripts; absent means the tool's usual client. Other values, `scalafmt-dynamic` for a `tool` other than `sbt`, and `jbang` and `kotlin-script` for one other than `scripts`, are read as the tool's usual client, for every request, redirect and credential of the lookup. See [non-ASCII characters on the wire](../repositories-and-credentials.md#non-ascii-characters-on-the-wire). The field and its first values added in 0.14.0. |
 
 `content` has `include` and `exclude` lists of rules and two flags. A
 dependency is looked up in the repository only when its `group` and
