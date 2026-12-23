@@ -3633,9 +3633,9 @@ Proxy credentials:
   JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
   Ivy reads the same properties, by its bytecode). jvmup does the same for
   the repositories Ivy reads, and a 407 says why nothing was sent.
-* sbt's coursier and the tools not named in this list send none of these
-  credentials, and neither does jvmup, except Maven 3.10's native transport
-  (see [Proxies](#proxies)).
+* sbt's coursier sends none of these properties' credentials, and neither
+  does jvmup. Of Maven, only 3.10's native transport sends them (see
+  [Proxies](#proxies)). Tools not named in this list send none.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name
