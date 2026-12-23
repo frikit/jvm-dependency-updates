@@ -260,8 +260,8 @@ corp.pass-on-redirect=false
   with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
   their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
-  does the same; for builds that do not resolve with coursier, jvmup
-  ignores the case.
+  does the same; for a model of a tool jvmup does not know, it ignores
+  the case.
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
@@ -272,7 +272,7 @@ corp.pass-on-redirect=false
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for builds that do not resolve with coursier. Bazel's maven and
+  `true` for a model of a tool jvmup does not know. Bazel's maven and
   gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
   (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does.
@@ -2262,8 +2262,8 @@ them, so there is no such reason: a dependency the repository lacks is
 missing. So may an entry for another host, when the tool picks the
 credentials of each host a redirect leads to (coursier's entries for
 Mill, scala-cli, bleep, Pants and Bazel's coursier, sbt's credentials,
-Ivy's over the JDK, and for other tools coursier's entries without a
-realm, sent with the request a redirect leads to; see
+Ivy's over the JDK, and for a model of a tool jvmup does not know
+coursier's entries without a realm, sent with the request a redirect leads to; see
 [redirects](#redirects)): a repository without
 credentials of its own that redirects to that host gets the entry there. Some of those go only when the repository asks for them, such
 as a coursier entry or sbt credential for a realm, which goes only to a
