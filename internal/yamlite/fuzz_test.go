@@ -31,6 +31,12 @@ func FuzzParse(f *testing.F) {
 		if (err == nil) != (err2 == nil) {
 			t.Fatalf("not deterministic: %v, %v", err, err2)
 		}
+		// LibYAML only refuses more: what it reads reads the same without.
+		if l, lerr := ParseWith([]byte(src), Options{LibYAML: true}); lerr == nil && (err != nil || dump(l) != dump(n)) {
+			t.Fatalf("LibYAML read what Parse does not: %v", err)
+		} else if e, ok := lerr.(*Error); lerr != nil && (!ok || e.Line < 1 || e.Line > lines) {
+			t.Fatalf("LibYAML error %#v outside the input", lerr)
+		}
 		if err != nil {
 			e, ok := err.(*Error)
 			if !ok || e.Line < 1 || e.Line > lines {

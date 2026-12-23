@@ -74,7 +74,7 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		if err != nil {
 			return optionSource{}, err
 		}
-		m, err := readTOML(path, string(data))
+		m, err := readConfigTOML(path, string(data))
 		var unread map[string]unreadValue
 		if err == nil {
 			var w []string
@@ -111,7 +111,11 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		var te *tomlError
 		if errors.As(err, &te) {
 			// Pants fails to parse it, as it does pants.toml.
-			warnings = append(warnings, fmt.Sprintf(stopPrefix+"Pants config file %s (PANTS_CONFIG_FILES) is not valid TOML (line %d)", f, te.line))
+			what := " is not valid TOML"
+			if te.why != "" {
+				what = ": " + te.why
+			}
+			warnings = append(warnings, fmt.Sprintf(stopPrefix+"Pants config file %s (PANTS_CONFIG_FILES)%s (line %d)", f, what, te.line))
 			continue
 		}
 		if err != nil {

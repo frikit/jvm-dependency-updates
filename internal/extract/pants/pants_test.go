@@ -607,3 +607,53 @@ func TestInvalidTOMLEscape(t *testing.T) {
 		}
 	}
 }
+
+// Pants 2.33.2 fails on a config file whose top level holds a value that
+// is not a table ("Expected the config file pants.toml to contain tables
+// per section, but section x contained a integer: 1"), also an [[array]]
+// of tables: in pants.toml or an rc file jvmup fails too, and a file
+// PANTS_CONFIG_FILES adds stops the lookups (#122).
+func TestConfigTablesPerSection(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	for _, k := range []string{"PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_COURSIER_REPOS", "PANTS_CONFIG_FILES"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	build := "jvm_artifact(group='com.example', artifact='a', version='1.0')\n"
+	for _, tc := range []struct{ files map[string]string }{
+		{map[string]string{"pants.toml": "x = 'secret'\n[coursier]\nrepos = ['https://a.example/m2']\n"}},
+		{map[string]string{"pants.toml": "[coursier]\nrepos = ['https://a.example/m2']\n[[x]]\n"}},
+		{map[string]string{"pants.toml": "", ".pants.rc": "\nx = 1\n"}},
+		// Pants names the key; jvmup does not, as a key may hold a password.
+		{map[string]string{"pants.toml": "\"https://user:secret@repo.example/m2\" = 1\n"}},
+	} {
+		dir := t.TempDir()
+		tc.files["BUILD"] = build
+		write(t, dir, tc.files)
+		_, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+		if err == nil || !strings.Contains(err.Error(), "Expected the config file to contain tables per section, but a top-level key holds a") || strings.Contains(err.Error(), "secret") {
+			t.Errorf("%v: %v", slices.Sorted(maps.Keys(tc.files)), err)
+		}
+	}
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"pants.toml": "", "pants.ci.toml": "# c\n\n\nx = 1\n[coursier]\nrepos = ['https://a.example/m2']\n", "BUILD": build})
+	t.Setenv("PANTS_CONFIG_FILES", "+['pants.ci.toml']")
+	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Pants stops: Pants config file pants.ci.toml (PANTS_CONFIG_FILES): Expected the config file to contain tables per section, but a top-level key holds a number (line 4)"
+	if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != want {
+		t.Errorf("dependencies %+v", deps)
+	}
+	// Tables made by dotted keys or inline tables pass.
+	write(t, dir, map[string]string{"pants.ci.toml": "coursier.repos = ['https://a.example/m2']\nx = {}\n"})
+	p, err = Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deps, repos := p.Modules[0].Dependencies, p.Modules[0].Repositories; len(deps) != 1 || deps[0].UncheckedReason != "" || len(repos) != 1 || repos[0].URL != "https://a.example/m2" {
+		t.Errorf("dependencies %+v, repositories %+v", deps, repos)
+	}
+}
