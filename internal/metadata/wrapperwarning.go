@@ -44,9 +44,7 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		return "the Maven wrapper's mvnw reads no distributionUrl line in " + props + " (it reads a line only when a line feed ends it, and only distributionUrl=… as written) and stops: jvmup reads no global settings for this build"
 	}
 	// The file name of the URL's path, without a query or a fragment
-	// (PathAssembler.getBaseName of maven-wrapper.jar), which the warning
-	// shows: a signed URL's token or the URL's user information is never
-	// part of it.
+	// (PathAssembler.getBaseName of maven-wrapper.jar).
 	base, _, _ := strings.Cut(dist, "#")
 	base, _, _ = strings.Cut(base, "?")
 	if u, err := url.Parse(base); err == nil && u.Host != "" {
@@ -63,8 +61,29 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		}
 		folder := filepath.Join(cache, "wrapper", "dists", d)
 		if _, err := os.ReadDir(folder); err != nil && !errors.Is(err, os.ErrNotExist) {
+			if !wrapperFolderShown(dist, d) {
+				folder = "in " + filepath.Dir(folder)
+			}
 			return "the Maven wrapper's distribution folder " + folder + " cannot be listed, and no folder in it named by the hash of distributionUrl holds conf/settings.xml: jvmup reads no global settings for this build, so mirrors, servers and proxies that the wrapper's Maven reads there are not used"
 		}
 	}
 	return ""
+}
+
+// wrapperFolderShown reports whether a warning may name the folder that a
+// wrapper names after dist, the distributionUrl: only when the name starts
+// the file name at the end of the URL's path, and nothing says that this
+// file name may be a part of the user information, of a parameter or of the
+// query. A value the wrapper cannot use may put any of these there (a ?, #
+// or / in a password, no scheme, no path), and the name alone does not tell,
+// so the value as written decides (#159).
+func wrapperFolderShown(dist, folder string) bool {
+	urlPath, rest := dist, ""
+	if i := strings.IndexAny(dist, "?#"); i >= 0 {
+		urlPath, rest = dist[:i], dist[i:]
+	}
+	_, urlPath, _ = strings.Cut(urlPath, "://")
+	i := strings.LastIndex(urlPath, "/")
+	file := urlPath[i+1:]
+	return i >= 0 && strings.HasPrefix(file, folder) && !strings.ContainsAny(file, "@:;&=%") && !strings.Contains(rest, "@")
 }
