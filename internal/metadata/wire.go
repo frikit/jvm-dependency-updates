@@ -85,6 +85,10 @@ type wire struct {
 	// Basic challenge from the scheme, host and port that Location names
 	// (locationUserinfo); without it, the tool never sends it.
 	locationAfterBasic bool
+	// locationAfterOwn says that this userinfo also goes after a 401 to the
+	// repository's own credentials, when they had answered the repository's
+	// 401 before the redirect (Maven before 4, Wagon and native) (#187).
+	locationAfterOwn bool
 	// location is how the tool's client reads a redirect's Location
 	// (locationReader), and locationKept how long it keeps what a
 	// Location's userinfo gave (locationKeep) (#161).
@@ -314,6 +318,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// native transport (observed with 3.8.8 and 3.10.3), and the
 		// Location read by Apache HttpClient.
 		w.locationAfterBasic, w.location = true, locationHTTPClient
+		// After a 401 to the server's credentials on a redirect to the
+		// repository's own host too: Apache HttpClient then picks from its
+		// credentials provider again, where the userinfo took their place
+		// (observed with 3.8.8, 3.9.11, 3.9.11 over Wagon, 3.10.2 and
+		// 3.10.3). Maven 4 is not measured (#187).
+		w.locationAfterOwn = toolVersion != "" && version.Compare(toolVersion, "4.0.0-alpha-1") < 0
 		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
 		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
 		// refuses: refusesQuery) appends the path to the URL as text;

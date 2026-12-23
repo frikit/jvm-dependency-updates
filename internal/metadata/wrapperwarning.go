@@ -51,7 +51,7 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 			if !wrapperFolderShown(dist, filepath.Base(folder)) {
 				// On Windows a \ in the value splits the folder's name, and
 				// filepath.Dir would keep its start.
-				if strings.Contains(dist, `\`) {
+				if filepath.Separator == '\\' && strings.Contains(dist, `\`) {
 					folder = "in the wrapper's cache"
 				} else {
 					folder = "in " + filepath.Dir(folder)

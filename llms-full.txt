@@ -4267,14 +4267,23 @@ and Gradle 9.9.4 against a local server):
   redirect to that host without userinfo; a later `Location`'s userinfo
   for that host goes with the first request (observed with Maven 3.9.11
   and 3.10.3). In the lookup where they were accepted after the
-  repository's 401, they stay on such a redirect. jvmup sends them with
-  the first request, and cannot tell whether the repository would have
-  asked: they fill its cache only with `preemptiveAuth`, so a repository
-  that never asks for them fills no cache (as in Maven), and one that
-  asks for them gets them, not a later `Location`'s userinfo, on a
-  redirect to the same host (Maven sends that userinfo there). A 401 to
-  them forgets the host. An `Authorization` header the repository
-  configures stays on every such request.
+  repository's 401, they stay on such a redirect, and the userinfo
+  answers a 401 to them there (observed with Maven 3.8.8 too, over
+  Wagon). jvmup does the same for a server's username and password, with
+  one difference: Maven 3.10 forgets the host when the repository refuses
+  that userinfo for the file's checksum, which jvmup does not ask for, so
+  for 3.10 jvmup always lets them go first on such a redirect. A 401 to
+  them forgets the host.
+* When the redirect of a repository that asked for nothing gets a 401 at
+  the repository's own scheme, host and port, Maven 3.8 and 3.9 answer it
+  with the `Location`'s userinfo, Maven 3.10 with the repository's own
+  credentials, if it has any, and none sends the other ones after a second
+  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2 and 3.10.3); so does
+  jvmup. `JVMUP_REPO_<ID>_*`, which Maven does not know, go with the first
+  request: they fill the cache only with `preemptiveAuth`, and stay on a
+  redirect to the same host, whose userinfo then does not go. An
+  `Authorization` header the repository configures stays on every such
+  request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
