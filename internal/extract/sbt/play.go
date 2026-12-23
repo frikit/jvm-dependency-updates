@@ -487,8 +487,8 @@ type playFile struct {
 	// scala3 is set for a build definition in Scala 3 (sbt 2), where a
 	// deeper-indented line may open a body.
 	scala3 bool
-	// objects are the paths of the objects the file defines.
-	objects map[string]bool
+	// named are the object blocks by name.
+	named map[string][]int
 }
 
 // playBlock is a body: of an object (kind 'o'), a class or trait ('t') or
@@ -527,7 +527,7 @@ var importKeyword = regexp.MustCompile(`\bimport\b`)
 
 func newPlayFile(src playSource, scala3 bool) playFile {
 	f := playFile{playSource: src, lits: scalaSource(src.text, keepLiterals), mask: scalaSource(src.text, blankLiterals),
-		code: scalaSource(src.text, blankPlain), scala3: scala3, objects: map[string]bool{}}
+		code: scalaSource(src.text, blankPlain), scala3: scala3, named: map[string][]int{}}
 	if src.scala {
 		for _, m := range packageClause.FindAllStringSubmatch(f.mask, -1) {
 			f.pkg = append(f.pkg, splitPath(m[1])...)
@@ -536,8 +536,8 @@ func newPlayFile(src playSource, scala3 bool) playFile {
 	}
 	f.blocks = playBlocks(f.mask, scala3)
 	for b, k := range f.blocks {
-		if path, ok := f.owner(b); ok && k.kind == 'o' {
-			f.objects[strings.Join(path, ".")] = true
+		if k.kind == 'o' {
+			f.named[k.name] = append(f.named[k.name], b)
 		}
 	}
 	for _, m := range importKeyword.FindAllStringIndex(f.mask, -1) {
@@ -1179,6 +1179,9 @@ func expression(s string) string {
 type playSrc struct {
 	files     []playFile
 	constants map[string]string
+	// playNames are the names of all members of PlayVersion, constants
+	// or not.
+	playNames map[string]bool
 	// scala3 is set for a build definition in Scala 3 (isScala3).
 	scala3 bool
 	// defs are the vals and defs of the sources, indexed once; byName
@@ -1188,10 +1191,14 @@ type playSrc struct {
 	// memo holds the constant each def resolves to ("" for none); one
 	// being resolved is in it as "\x00".
 	memo map[int]string
-	// known are the paths of the objects and packages of the sources;
-	// clauses the paths each import clause names (clausePaths).
-	known   map[string]bool
-	clauses map[[2]int][][]string
+	// packages are the paths of the packages of the sources, objects the
+	// files that define each path of an object; clauses the paths of the
+	// sources each import clause names (clausePaths) and quals its path
+	// (clauseQual).
+	packages map[string]bool
+	objects  map[string][]int
+	clauses  map[[2]int][][]string
+	quals    map[[2]int][]string
 	// refs are where the sources name a constant (references).
 	refs []playRef
 }
@@ -1212,18 +1219,20 @@ var definition = regexp.MustCompile(`\b(?:val|var|def)\s+([A-Za-z_][A-Za-z0-9_]*
 // index records the vals and defs of the sources.
 func (s *playSrc) index() {
 	s.defs, s.byName, s.memo = nil, map[string][]int{}, map[int]string{}
-	s.known, s.clauses, s.refs = map[string]bool{}, map[[2]int][][]string{}, nil
+	s.packages, s.objects, s.refs = map[string]bool{}, map[string][]int{}, nil
+	s.clauses, s.quals = map[[2]int][][]string{}, map[[2]int][]string{}
 	for i := range s.files {
 		f := &s.files[i]
 		for b, k := range f.blocks {
 			if path, ok := f.owner(b); ok && k.kind == 'o' {
-				for n := range path {
-					s.known[strings.Join(path[:n+1], ".")] = true
+				p := strings.Join(path, ".")
+				if !slices.Contains(s.objects[p], i) {
+					s.objects[p] = append(s.objects[p], i)
 				}
 			}
 		}
 		for n := range f.pkg {
-			s.known[strings.Join(f.pkg[:n+1], ".")] = true
+			s.packages[strings.Join(f.pkg[:n+1], ".")] = true
 		}
 		for _, m := range definition.FindAllStringSubmatchIndex(f.mask, -1) {
 			d := playDef{file: i, block: f.blockAt(m[0]), at: m[4], expr: expression(f.lits[m[4]:])}
@@ -1319,165 +1328,56 @@ func (s *playSrc) resolveDef(i int) (string, bool) {
 	return v, ok
 }
 
-// isPlay reports whether the path qual names Play's play.core.PlayVersion:
-// in full, or as PlayVersion where no object of the sources outside
-// play.core has that name. qual has its imported first name replaced
-// (unalias).
-func (s *playSrc) isPlay(qual []string) bool {
-	if len(qual) > 0 && qual[0] == "_root_" {
-		qual = qual[1:]
+// playVersionPath is the path of Play's object of constants.
+var playVersionPath = []string{"play", "core", "PlayVersion"}
+
+// rooted returns path without a leading _root_.
+func rooted(path []string) []string {
+	if len(path) > 0 && path[0] == "_root_" {
+		return path[1:]
 	}
-	if slices.Equal(qual, []string{"play", "core", "PlayVersion"}) {
-		return true
-	}
-	if !slices.Equal(qual, []string{"PlayVersion"}) {
-		return false
-	}
-	for _, f := range s.files {
-		for b, k := range f.blocks {
-			// A local object (in a block or a def body) counts too.
-			if path, ok := f.owner(b); k.kind == 'o' && k.name == "PlayVersion" && (!ok || !slices.Equal(path, []string{"play", "core", "PlayVersion"})) {
-				return false
-			}
-		}
-	}
-	return true
+	return path
+}
+
+// playBinding is what a name stands for where the sources use it (lookup).
+type playBinding struct {
+	// objects are the paths of the objects and packages of the sources it
+	// names, cands the vals, defs and PlayVersion constants.
+	objects [][]string
+	cands   []playCand
+	// paths are the paths that an import gives it, unaliased
+	// (play.core.PlayVersion after import play.core.{PlayVersion => PV}),
+	// and Play's PlayVersion that import play.core._ brings.
+	paths [][]string
+	// bound is set when something binds the name that jvmup cannot follow:
+	// a member of PlayVersion that is no version constant.
+	bound bool
+}
+
+func (b *playBinding) found() bool {
+	return b.bound || len(b.objects) > 0 || len(b.cands) > 0 || len(b.paths) > 0
 }
 
 // playAt reports whether the path qual, at offset at of file f, names
-// Play's PlayVersion (isPlay, through the first n import clauses), unless
-// it is the bare name PlayVersion that a wildcard import (import
-// play.core._) brings and a library's wildcard of an inner scope may hide
-// (objectPaths).
+// Play's play.core.PlayVersion: in full, or through what its first name
+// binds to (lookup), an import of Play's object (also renamed) or of
+// play.core (import play.core._). A bare PlayVersion that nothing jvmup
+// reads binds is not Play's: Play's sbt plugin does not import it (sbt
+// 1.11.7 and 2.1.1 find no PlayVersion without an import), so a library or
+// another plugin brings it. Only the first n import clauses of f count.
 func (s *playSrc) playAt(f, at int, qual []string, n int) bool {
-	file := &s.files[f]
-	if u := file.unalias(at, qual, n); !s.isPlay(u) {
-		return false
-	} else if !slices.Equal(u, []string{"PlayVersion"}) {
-		return true
-	}
-	libs := s.libraries(f, at, "PlayVersion", n)
-	for _, k := range file.visible(at, n) {
-		c := file.imports[k]
-		if !c.wildcard || c.selected["PlayVersion"] || !file.inner(libs, c.block) {
-			continue
-		}
-		q := file.unalias(c.at, c.qual, k)
-		if len(q) > 0 && q[0] == "_root_" {
-			q = q[1:]
-		}
-		if slices.Equal(q, []string{"play", "core"}) {
-			return false
-		}
-	}
-	return true
-}
-
-// unalias returns qual with its first name replaced by the path that a
-// visible import of that name (among the first n clauses of the file)
-// gives it, itself unaliased: PV.x after import play.core.{PlayVersion =>
-// PV} is play.core.PlayVersion.x.
-func (f *playFile) unalias(at int, qual []string, n int) []string {
-	for _, k := range f.visible(at, n) {
-		c := f.imports[k]
-		if from, ok := c.names[qual[0]]; ok {
-			return slices.Concat(f.unalias(c.at, c.qual, k), []string{from}, qual[1:])
-		}
-	}
-	return qual
-}
-
-// objectPaths returns the paths of the objects and packages of the sources
-// that the path qual, at offset at of file f, may name, as Scala binds its
-// first name: an import of that name; else a member of an enclosing
-// object, of the file's package (each package clause's), a top-level
-// name, one a wildcard import brings or, in a .sbt file, an AutoPlugin
-// object, which sbt imports by name, and a member of its autoImport. Only
-// the first n import clauses of f count. A path that names nothing of the
-// sources is left out.
-//
-// None is returned when a wildcard import of a library (libraries) may
-// hide the first name, which Scala then binds to the library's (observed
-// with sbt 1.11.7 and 2.1.1): in Scala 3 (sbt 2) a member of a package
-// that another file defines, and in both a name that a wildcard import or
-// sbt's import of an autoImport brings, from a scope around the library's.
-func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
-	file := &s.files[f]
-	var out [][]string
-	add := func(prefix []string, qual ...string) bool {
-		p := slices.Concat(prefix, qual)
-		if !s.known[strings.Join(p, ".")] {
-			return false
-		}
-		if !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, p) }) {
-			out = append(out, p)
-		}
-		return true
-	}
 	if qual[0] == "_root_" {
-		add(nil, qual[1:]...)
-		return out
+		return slices.Equal(qual[1:], playVersionPath)
 	}
-	libs := s.libraries(f, at, qual[0], n)
-	shadowed := false
-	visible := file.visible(at, n)
-	named := false
-	for _, k := range visible {
-		if from, ok := file.imports[k].names[qual[0]]; ok {
-			named = true
-			for _, p := range s.clausePaths(f, k) {
-				add(p, slices.Concat([]string{from}, qual[1:])...)
-			}
-		}
+	b, ok := s.lookup(f, at, qual[0], n)
+	if !ok || !b.found() {
+		// Nothing jvmup reads binds it: play is the top-level package.
+		return slices.Equal(qual, playVersionPath)
 	}
-	if named {
-		// An import of the name hides the others.
-		return out
-	}
-	for b := file.blockAt(at); b >= 0; b = file.blocks[b].parent {
-		if path, ok := file.owner(b); ok && file.blocks[b].kind == 'o' {
-			add(path, qual...)
-		}
-	}
-	for _, p := range append(slices.Clone(file.pkgs), nil) {
-		// A member of the package that this file defines binds before any
-		// import; one that another file defines, after a wildcard (Scala
-		// 3; Scala 2.12 binds it as this file's).
-		if add(p, qual...) && s.scala3 && len(libs) > 0 && !file.objects[strings.Join(append(slices.Clone(p), qual[0]), ".")] {
-			shadowed = true
-		}
-	}
-	for _, k := range visible {
-		if c := file.imports[k]; c.wildcard && !c.selected[qual[0]] {
-			for _, p := range s.clausePaths(f, k) {
-				if add(p, qual...) && file.inner(libs, c.block) {
-					shadowed = true
-				}
-			}
-		}
-	}
-	if !file.scala {
-		for _, g := range s.files {
-			for b, k := range g.blocks {
-				path, ok := g.owner(b)
-				switch {
-				case !ok || !g.scala:
-				case k.parent < 0 && k.kind == 'o' && k.name == qual[0] && strings.Contains(k.head, "AutoPlugin"):
-					// Imported by name: no wildcard hides it.
-					add(path[:len(path)-1], qual...)
-				case g.autoImport(b):
-					// sbt imports it with the file's own imports.
-					if add(path, qual...) && file.inner(libs, -1) {
-						shadowed = true
-					}
-				}
-			}
-		}
-	}
-	if shadowed {
-		return nil
-	}
-	return out
+	paths := slices.Concat(b.paths, b.objects)
+	return len(b.cands) == 0 && len(paths) > 0 && !slices.ContainsFunc(paths, func(p []string) bool {
+		return !slices.Equal(slices.Concat(rooted(p), qual[1:]), playVersionPath)
+	})
 }
 
 // sbtImports are the wildcard imports sbt adds to every .sbt file (sbt
@@ -1486,39 +1386,279 @@ func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
 // every .sbt file.
 var sbtImports = [][]string{{"sbt"}, {"sbt", "Keys"}, {"Keys"}, {"sbt", "nio", "Keys"}, {"sbt", "BareBuildSyntax"}}
 
-// libraries returns the wildcard imports, among the first n clauses of file
-// f and in effect at offset at, that may bring name from a library: their
-// path names no object or package of the sources, nor Play's PlayVersion
-// (whose members jvmup knows), nor what sbt imports itself (sbtImports),
-// and they do not hide name.
-func (s *playSrc) libraries(f, at int, name string, n int) []int {
-	file := &s.files[f]
-	var out []int
-	for _, k := range file.visible(at, n) {
-		c := file.imports[k]
-		if !c.wildcard || c.selected[name] {
-			continue
-		}
-		qual := file.unalias(c.at, c.qual, k)
-		if len(qual) > 0 && qual[0] == "_root_" {
-			qual = qual[1:]
-		}
-		if s.isPlay(qual) || slices.ContainsFunc(sbtImports, func(p []string) bool { return slices.Equal(p, qual) }) || len(s.clausePaths(f, k)) > 0 {
-			continue
-		}
-		out = append(out, k)
-	}
-	return out
+// known reports whether path names a package of the sources or an object
+// that file f sees: one of a .scala file, or of f itself.
+func (s *playSrc) known(f int, path []string) bool {
+	p := strings.Join(path, ".")
+	return s.packages[p] || slices.ContainsFunc(s.objects[p], func(g int) bool { return g == f || s.files[g].scala })
 }
 
-// inner reports whether one of the import clauses libs is in a scope
-// inside block b's, not b's own: Scala binds a name to what an import of
-// an inner scope brings, before an outer wildcard's.
-func (f *playFile) inner(libs []int, b int) bool {
-	return slices.ContainsFunc(libs, func(k int) bool {
-		c := f.imports[k].block
-		return c != b && f.within(c, b)
-	})
+// lookup returns what name stands for at offset at of file f, as Scala
+// binds it (observed with sbt 1.11.7 and 2.1.1): the first scope around
+// it, from the innermost, that binds the name gives it. In a scope a
+// definition binds first (a val, def or object of the block, or a member
+// of the object whose body it is), then an import by name, then a
+// wildcard import; a .sbt file also has sbt's imports of AutoPlugins of a
+// package by name and of their autoImport objects. A member of the file's
+// packages (each package clause's; the empty package's only from a file
+// in it) or a top-level package, defined elsewhere, binds last, after
+// every import; Scala 2.12 (sbt 1) binds it before the imports of the file
+// itself, but after those of a block. Only the first n import clauses of
+// f count.
+//
+// It is not ok when nothing binds the name, or when a wildcard import of a
+// library (library), which may bring names jvmup does not see, may bind
+// it first: one of a scope inside the binding's hides a wildcard import
+// and a package member of another file. A definition or an import by name
+// of a scope around it is not hidden: Scala refuses that build as
+// ambiguous, as it does two wildcard imports of one scope that bring the
+// name.
+func (s *playSrc) lookup(f, at int, name string, n int) (playBinding, bool) {
+	file := &s.files[f]
+	visible := file.visible(at, n)
+	result := func(b playBinding, hidden bool) (playBinding, bool) {
+		if hidden {
+			return playBinding{}, false
+		}
+		return b, true
+	}
+	// lib is set once a scope inside has a library's wildcard import.
+	lib := false
+	for blk := file.blockAt(at); ; blk = file.blocks[blk].parent {
+		var b playBinding
+		defined := false
+		for _, i := range s.byName[name] {
+			if d := s.defs[i]; d.file == f && d.block == blk {
+				b.cands = append(b.cands, playCand{def: i})
+				defined = true
+			}
+		}
+		for _, k := range file.named[name] {
+			if file.blocks[k].parent == blk {
+				defined = true
+				if path, ok := file.owner(k); ok {
+					b.objects = append(b.objects, path)
+				}
+			}
+		}
+		if defined {
+			return b, true
+		}
+		if blk < 0 && !s.scala3 {
+			// sbt 1.11.7 warns: "This wildcard import imports X, which is
+			// shadowed by Y. This is not according to the language
+			// specification".
+			if pb, ok := s.packageMember(f, name); ok {
+				return result(pb, lib)
+			}
+		}
+		named := false
+		for _, k := range visible {
+			if from, ok := file.imports[k].names[name]; ok && file.imports[k].block == blk {
+				named = true
+				s.imported(&b, f, k, from)
+			}
+		}
+		if blk < 0 && !file.scala && s.pluginByName(&b, name) {
+			named = true
+		}
+		if named {
+			return b, true
+		}
+		here := false
+		for _, k := range visible {
+			if c := &file.imports[k]; c.block == blk && c.wildcard && !c.selected[name] {
+				s.brought(&b, f, k, name)
+				here = here || s.library(f, k)
+			}
+		}
+		if blk < 0 && !file.scala {
+			s.autoImported(&b, f, name)
+		}
+		if b.found() {
+			return result(b, lib)
+		}
+		lib = lib || here
+		if blk < 0 {
+			break
+		}
+	}
+	if s.scala3 {
+		if pb, ok := s.packageMember(f, name); ok {
+			return result(pb, lib)
+		}
+	}
+	return playBinding{}, false
+}
+
+// pluginByName adds to b the AutoPlugin object of a package named name,
+// which sbt imports into .sbt files by name (import _root_.a.Plugin;
+// sbt.internal.DetectedPlugins, sbt 1.11.7 and 2.x), and reports whether
+// there is one. An AutoPlugin of the empty package is not imported: it is
+// a member of the empty package (packageMember).
+func (s *playSrc) pluginByName(b *playBinding, name string) bool {
+	found := false
+	for g := range s.files {
+		other := &s.files[g]
+		if !other.scala {
+			continue
+		}
+		for _, k := range other.named[name] {
+			if path, ok := other.owner(k); ok && other.blocks[k].parent < 0 && len(path) > 1 && strings.Contains(other.blocks[k].head, "AutoPlugin") {
+				found = true
+				b.objects = append(b.objects, path)
+				b.paths = append(b.paths, path)
+			}
+		}
+	}
+	return found
+}
+
+// autoImported adds to b the members named name of the autoImport objects
+// of AutoPlugins, which sbt imports into the .sbt file f with wildcards
+// (import a.Plugin.autoImport._).
+func (s *playSrc) autoImported(b *playBinding, f int, name string) {
+	for g := range s.files {
+		other := &s.files[g]
+		if !other.scala {
+			continue
+		}
+		for k := range other.blocks {
+			path, ok := other.owner(k)
+			if !ok || !other.autoImport(k) {
+				continue
+			}
+			if p := slices.Concat(path, []string{name}); s.known(f, p) {
+				b.objects = append(b.objects, p)
+			}
+			for _, i := range s.byName[name] {
+				if d := s.defs[i]; d.file == g && d.block == k {
+					b.cands = append(b.cands, playCand{def: i})
+				}
+			}
+		}
+	}
+}
+
+// packageMember returns what name stands for as a member of a package
+// around file f that another file defines: of each package of its package
+// clauses, the innermost first, then of the empty package (from a file in
+// it) or a top-level package.
+func (s *playSrc) packageMember(f int, name string) (playBinding, bool) {
+	file := &s.files[f]
+	scopes := slices.Clone(file.pkgs)
+	slices.Reverse(scopes)
+	scopes = append(scopes, nil)
+	for _, p := range scopes {
+		var b playBinding
+		path := append(slices.Clone(p), name)
+		key := strings.Join(path, ".")
+		// sbt 1.11.7 and 2.1.1 do not find an object of the empty package
+		// from a file of another package.
+		visible := len(p) > 0 || len(file.pkgs) == 0
+		if s.packages[key] || visible && slices.ContainsFunc(s.objects[key], func(g int) bool { return g != f && s.files[g].scala }) {
+			b.objects = append(b.objects, path)
+		}
+		for _, i := range s.byName[name] {
+			if d := s.defs[i]; visible && d.file != f && d.block < 0 && d.member && s.files[d.file].scala && slices.Equal(d.path, p) {
+				b.cands = append(b.cands, playCand{def: i})
+			}
+		}
+		if slices.Equal(path, playVersionPath) {
+			// Play's, from its sbt plugin.
+			b.paths = append(b.paths, path)
+		}
+		if b.found() {
+			return b, true
+		}
+	}
+	return playBinding{}, false
+}
+
+// imported adds to b what import clause k of file f gives the name it
+// imports as from.
+func (s *playSrc) imported(b *playBinding, f, k int, from string) {
+	q := s.clauseQual(f, k)
+	b.bound = true
+	b.paths = append(b.paths, slices.Concat(q, []string{from}))
+	if slices.Equal(q, playVersionPath) {
+		b.cands = append(b.cands, playCand{constant: from, def: -1})
+		return
+	}
+	paths := s.clausePaths(f, k)
+	for _, p := range paths {
+		if path := slices.Concat(p, []string{from}); s.known(f, path) {
+			b.objects = append(b.objects, path)
+		}
+	}
+	b.cands = append(b.cands, s.members(f, paths, from)...)
+}
+
+// brought adds to b what wildcard import clause k of file f brings named
+// name: a member of PlayVersion, Play's PlayVersion from play.core, or a
+// member of the objects and packages of the sources its path names.
+func (s *playSrc) brought(b *playBinding, f, k int, name string) {
+	q := s.clauseQual(f, k)
+	switch {
+	case slices.Equal(q, playVersionPath):
+		if _, ok := s.constants[name]; ok {
+			b.cands = append(b.cands, playCand{constant: name, def: -1})
+		} else if s.playNames[name] {
+			b.bound = true
+		}
+	case slices.Equal(q, playVersionPath[:2]) && name == "PlayVersion":
+		b.paths = append(b.paths, playVersionPath)
+	default:
+		paths := s.clausePaths(f, k)
+		for _, p := range paths {
+			if path := slices.Concat(p, []string{name}); s.known(f, path) {
+				b.objects = append(b.objects, path)
+			}
+		}
+		b.cands = append(b.cands, s.members(f, paths, name)...)
+	}
+}
+
+// library reports whether wildcard import clause k of file f may bring
+// names jvmup does not see: its path names no object of the sources (a
+// library may add members to a package of theirs; observed with sbt 1.11.7
+// and 2.1.1), nor Play's PlayVersion, nor what sbt imports itself
+// (sbtImports).
+func (s *playSrc) library(f, k int) bool {
+	q := s.clauseQual(f, k)
+	if slices.Equal(q, playVersionPath) || slices.ContainsFunc(sbtImports, func(p []string) bool { return slices.Equal(p, q) }) {
+		return false
+	}
+	paths := s.clausePaths(f, k)
+	return len(paths) == 0 || slices.ContainsFunc(paths, func(p []string) bool { return s.packages[strings.Join(p, ".")] })
+}
+
+// objectPaths returns the paths of the objects and packages of the sources
+// that the path qual, at offset at of file f, may name: its first name as
+// lookup binds it, through the first n import clauses of f. A path that
+// names nothing of the sources is left out, and none is returned when
+// lookup finds no binding it can follow.
+func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
+	var out [][]string
+	add := func(p []string) {
+		if s.known(f, p) && !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, p) }) {
+			out = append(out, p)
+		}
+	}
+	if qual[0] == "_root_" {
+		if len(qual) > 1 {
+			add(qual[1:])
+		}
+		return out
+	}
+	b, ok := s.lookup(f, at, qual[0], n)
+	if !ok {
+		return nil
+	}
+	for _, p := range b.objects {
+		add(slices.Concat(p, qual[1:]))
+	}
+	return out
 }
 
 // clausePaths returns the paths of the sources that the path of import
@@ -1532,6 +1672,27 @@ func (s *playSrc) clausePaths(f, k int) [][]string {
 	p := s.objectPaths(f, c.at, c.qual, k)
 	s.clauses[key] = p
 	return p
+}
+
+// clauseQual returns the path of import clause k of file f without
+// _root_, its first name replaced by the path that an import of it gives
+// (lookup): play.core.PlayVersion for PV in import PV._ after import
+// play.core.{PlayVersion => PV}.
+func (s *playSrc) clauseQual(f, k int) []string {
+	key := [2]int{f, k}
+	if q, ok := s.quals[key]; ok {
+		return q
+	}
+	c := s.files[f].imports[k]
+	q := rooted(c.qual)
+	if c.qual[0] != "_root_" {
+		// An import repeated gives the same path twice.
+		if b, ok := s.lookup(f, c.at, c.qual[0], k); ok && len(b.paths) > 0 && !slices.ContainsFunc(b.paths, func(p []string) bool { return !slices.Equal(p, b.paths[0]) }) {
+			q = slices.Concat(rooted(b.paths[0]), c.qual[1:])
+		}
+	}
+	s.quals[key] = q
+	return q
 }
 
 // autoImport reports whether block b is the autoImport object of an
@@ -1555,27 +1716,22 @@ func (s *playSrc) members(f int, paths [][]string, name string) []playCand {
 }
 
 // resolve returns the PlayVersion constant that the expression expr at
-// offset at of file f stands for, as Scala binds its names:
+// offset at of file f stands for, as Scala binds its names (lookup):
 //   - PlayVersion.x, also through a renamed or imported object;
 //   - a path to a val or def of an object of the sources (Versions.pekko);
-//   - a name defined in a block around it, which hides imports;
-//   - a name imported by name, then one a wildcard import brings (of
-//     PlayVersion's members or of an object of the sources);
-//   - in a .sbt file, a member of a plugin's autoImport object, or a
-//     top-level definition of a .scala file (Scala 3).
+//   - a name: a val or def, also imported, or a constant imported from
+//     PlayVersion.
 //
 // A name or path with several definitions resolves only when all of them
 // hold the same constant; a cycle resolves to none, and so does a name
-// that a library's wildcard import may bind instead (objectPaths).
+// that a library's wildcard import may bind instead.
 func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	if expr == "" || expr[0] == '"' {
 		return "", false
 	}
-	file := &s.files[f]
 	segs := strings.Split(expr, ".")
 	name := segs[len(segs)-1]
-	all := len(file.imports)
-	visible := file.visible(at, all)
+	all := len(s.files[f].imports)
 	if len(segs) > 1 {
 		qual := segs[:len(segs)-1]
 		// Play's object, also imported or renamed.
@@ -1585,79 +1741,11 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		}
 		return s.agree(s.members(f, s.objectPaths(f, at, qual, all), name))
 	}
-	for b := file.blockAt(at); ; b = file.blocks[b].parent {
-		var cands []playCand
-		for _, i := range s.byName[name] {
-			if d := s.defs[i]; d.file == f && d.block == b {
-				cands = append(cands, playCand{def: i})
-			}
-		}
-		if len(cands) > 0 {
-			return s.agree(cands)
-		}
-		if b < 0 {
-			break
-		}
+	b, ok := s.lookup(f, at, name, all)
+	if !ok {
+		return "", false
 	}
-	named := false
-	var cands []playCand
-	for _, k := range visible {
-		c := file.imports[k]
-		if from, ok := c.names[name]; ok {
-			named = true
-			if s.playAt(f, c.at, c.qual, k) {
-				cands = append(cands, playCand{constant: from, def: -1})
-			} else {
-				cands = append(cands, s.members(f, s.clausePaths(f, k), from)...)
-			}
-		}
-	}
-	if named {
-		// An import of the name from elsewhere hides the wildcards.
-		return s.agree(cands)
-	}
-	// A library's wildcard import may hide what the sources bring
-	// (objectPaths).
-	libs := s.libraries(f, at, name, all)
-	for _, k := range visible {
-		c := file.imports[k]
-		if !c.wildcard || c.selected[name] {
-			continue
-		}
-		n := len(cands)
-		if s.playAt(f, c.at, c.qual, k) {
-			if _, ok := s.constants[name]; ok {
-				cands = append(cands, playCand{constant: name, def: -1})
-			}
-		} else {
-			cands = append(cands, s.members(f, s.clausePaths(f, k), name)...)
-		}
-		if len(cands) > n && file.inner(libs, c.block) {
-			return "", false
-		}
-	}
-	if len(cands) > 0 {
-		return s.agree(cands)
-	}
-	for _, i := range s.byName[name] {
-		d := s.defs[i]
-		other := &s.files[d.file]
-		if !other.scala || d.file == f || !d.member {
-			continue
-		}
-		// A top-level definition of the empty package or of the file's,
-		// in another file; a member of an autoImport, which sbt imports
-		// with the file's own imports.
-		top := d.block < 0 && (len(d.path) == 0 || slices.ContainsFunc(file.pkgs, func(p []string) bool { return slices.Equal(p, d.path) }))
-		auto := d.block >= 0 && !file.scala && other.autoImport(d.block)
-		if top && s.scala3 && len(libs) > 0 || auto && file.inner(libs, -1) {
-			return "", false
-		}
-		if top || auto {
-			cands = append(cands, playCand{def: i})
-		}
-	}
-	return s.agree(cands)
+	return s.agree(b.cands)
 }
 
 // isScala3 reports whether a build definition is Scala 3: its meta-build's
@@ -1674,7 +1762,10 @@ func isScala3(meta *rawMeta, sbtVersion string) bool {
 // projects are modules (indexes of raw's) and whose meta-build is meta, for
 // Play's constants.
 func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, meta *rawMeta, modules []int, base string) *playSrc {
-	src := &playSrc{constants: constants, scala3: isScala3(meta, raw.SbtVersion)}
+	src := &playSrc{constants: constants, playNames: map[string]bool{}, scala3: isScala3(meta, raw.SbtVersion)}
+	for n := range meta.PlayVersion {
+		src.playNames[n] = true
+	}
 	for _, s := range sources {
 		src.files = append(src.files, newPlayFile(s, src.scala3))
 	}
