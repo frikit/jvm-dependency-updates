@@ -820,6 +820,11 @@ func removeUnless(p string, inUse func(string) bool, lock func() (func(), bool))
 // only what is still kept, and a cleanup that ends later, such as the child
 // of the test process that kept it, finishes it at once (#146).
 //
+// A sweep may claim rec between passes and hand it over listing only what
+// it kept (#156). A registration waits only for what a claimed record
+// lists, so once the child finds rec handed over it removes only that: the
+// matches rec lists now, and of those it kept, the ones rec still lists.
+//
 // Every child with a record ends by finishing the records handed over
 // (sweepHanded), its own too: one that hands over first and checks after,
 // and one that lets go of its record first and checks after, cannot both
@@ -843,7 +848,14 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 		if err != nil {
 			return
 		}
-		if pass == 1 {
+		if unclaimedName(filepath.Base(f.Name())) == handedFile {
+			// A sweep handed rec over between passes, listing only what it
+			// kept (#156): a registration waits only for what the claim
+			// lists now, and the rest is no longer this child's to remove.
+			list, _ := readEntries(f)
+			entries = list
+			kept = slices.DeleteFunc(kept, func(p string) bool { return !listedIn(list, p) })
+		} else if pass == 1 {
 			// The record is written before the child is sent an entry: it
 			// lists one more when the test process ended in between.
 			if list, _ := readEntries(f); len(list) > len(entries) {
@@ -877,6 +889,14 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 	}
 }
 
+// listedIn reports whether p is a match of an entry of list, as a record
+// handed over lists it (handOver): in its folder, by its name.
+func listedIn(list []atExitEntry, p string) bool {
+	return slices.ContainsFunc(list, func(e atExitEntry) bool {
+		return e.Dir == filepath.Dir(p) && match(e.Pattern, filepath.Base(p))
+	})
+}
+
 // removeKept removes the paths of kept that are there and that inUse no
 // longer reports, under lock (removeUnless), and returns those it keeps.
 func removeKept(kept []string, inUse func(string) bool, lock func() (func(), bool)) []string {
@@ -893,7 +913,8 @@ func removeKept(kept []string, inUse func(string) bool, lock func() (func(), boo
 }
 
 // handedFile is the entries file of a record handed over (handOver): its
-// child has ended its removals, and what it lists is only what they kept.
+// test process has ended, and what it lists is only what the last removals
+// of its matches kept, its child's or a sweep's (#156).
 // Test binaries before #146 take it for an entries file like any other.
 const handedFile = entriesFile + ".handed"
 
@@ -912,12 +933,17 @@ func handedOver(entries []string) bool {
 	return len(entries) == 1 && unclaimedName(filepath.Base(entries[0])) == handedFile
 }
 
-// handOver ends a child's removals that kept paths, under the claim f of its
-// record rec: rec comes to list only kept, in handedFile, and the entries
-// file f goes. A cleanup finishes a record handed over without waiting
-// sweepGrace (sweep), while a record not handed over may be of a child
-// between its passes, which a removal of its record would end. When the
-// list cannot be written, rec stays as it is, for a later sweep.
+// handOver ends removals that kept paths, a child's of its own record or a
+// sweep's of an ended one, under the claim f of the record rec: rec comes
+// to list only kept, in handedFile, and the entries file f goes. A cleanup
+// finishes a record handed over without waiting sweepGrace (sweep), while
+// a record not handed over may be of a child between its passes, which a
+// removal of its record would end. A sweep may hand over the record of
+// such a child, as it may remove one whose matches it removed all of: the
+// child goes on, under a claim of the record handed over, with only what
+// it lists now (removeOwn), and in the end removes the record or hands it
+// over again listing what it keeps itself. When the list cannot be
+// written, rec stays as it is, for a later sweep.
 func handOver(f *os.File, rec string, kept []string) {
 	var data bytes.Buffer
 	enc := json.NewEncoder(&data)
@@ -987,14 +1013,23 @@ func claimOwn(rec string) (*os.File, error) {
 
 // entriesFiles are the entries files in rec: entriesFile, or one a cleanup
 // claimed under a new name. rec is read as it is, not as a pattern: the user
-// cache folder may have [ in its name.
+// cache folder may have [ in its name. Once rec has been handed over
+// (handOver), only its handed file counts: the entries file it replaced
+// stays when the cleanup that handed it over was killed before removing
+// it, and lists what is no longer rec's (#156).
 func entriesFiles(rec string) []string {
 	des, _ := os.ReadDir(rec)
-	var files []string
+	var files, handed []string
 	for _, de := range des {
 		if strings.HasPrefix(de.Name(), entriesFile) {
 			files = append(files, filepath.Join(rec, de.Name()))
+			if unclaimedName(de.Name()) == handedFile {
+				handed = append(handed, files[len(files)-1])
+			}
 		}
+	}
+	if len(handed) > 0 {
+		return handed
 	}
 	return files
 }
@@ -1013,7 +1048,8 @@ func entriesFiles(rec string) []string {
 // lists the same path. So a match is left when it is, holds or lies in what
 // a record this sweep did not claim lists (inUse): its own, one still held
 // (also by another sweep) or made a moment ago. Its record then stays too,
-// for a later sweep to finish once that path is no longer listed. Records
+// handed over listing only the matches kept (handOver, #156), for a later
+// cleanup to finish once they are no longer listed. Records
 // are claimed before any is checked, and a registration waits for a claim
 // that may remove its path (waitClaims): one made before its path is used
 // is seen. Nothing else waits for a sweep, which may take a while to remove
@@ -1043,14 +1079,15 @@ var handedWait = 5 * time.Second
 
 // sweepRecords is sweep, of the records handed over only with handedOnly.
 // contested reports whether one handed over could not be claimed. A record
-// handed over that keeps a path is handed over again, listing only what it
-// keeps (handOver): a match removed now and made again later is not its.
+// that keeps a path is handed over, again for one handed over before,
+// listing only what it keeps (handOver, #156): a match removed now and made
+// again later is not its. A record a sweep claims is of a test process
+// that has ended, and its child has ended or is between passes (handOver).
 func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (contested bool) {
 	type claim struct {
-		rec    string
-		f      *os.File
-		list   []atExitEntry
-		handed bool
+		rec  string
+		f    *os.File
+		list []atExitEntry
 	}
 	var claims []claim
 	claimed := map[string]bool{}
@@ -1077,7 +1114,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 				continue
 			}
 			list, _ := readEntries(f)
-			claims = append(claims, claim{rec, f, list, handed})
+			claims = append(claims, claim{rec, f, list})
 			claimed[rec] = true
 		}
 	}
@@ -1088,11 +1125,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 	lock := legacyLock(bases)
 	for _, c := range claims {
 		if _, kept := removePass(c.list, listed, lock); len(kept) > 0 {
-			if c.handed {
-				handOver(c.f, c.rec, kept)
-			} else {
-				c.f.Close()
-			}
+			handOver(c.f, c.rec, kept)
 			continue
 		}
 		dropClaimed(c.f, c.rec)

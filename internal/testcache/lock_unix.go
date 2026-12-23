@@ -42,17 +42,30 @@ func holdRecord(path string, flag int) (*os.File, error) {
 
 // claimRecord opens a record's entries file under the exclusive lock, which
 // it gets only when neither the test process nor its child holds it: both
-// have ended.
+// have ended. The file locked must still be the one at path: a cleanup
+// that hands the record over (handOver) or removes it lets go of its
+// claim only after the file is replaced or gone, and a lock of that file
+// would be a claim nobody else sees (#156).
 func claimRecord(path string) (*os.File, bool) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, false
 	}
-	if !tryExclusive(f) {
+	if !tryExclusive(f) || !samePath(f, path) {
 		f.Close()
 		return nil, false
 	}
 	return f, true
+}
+
+// samePath reports whether f is the file at path now.
+func samePath(f *os.File, path string) bool {
+	fi, err := f.Stat()
+	if err != nil {
+		return false
+	}
+	now, err := os.Stat(path)
+	return err == nil && os.SameFile(fi, now)
 }
 
 // readShared reads the entries file at path.

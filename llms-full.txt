@@ -6801,7 +6801,9 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   meanwhile, its child removes the path, and the first child its record),
   then hands its record over, listing only what it kept: the next child to
   end that finds no running test process listing the path any more
-  removes it and that record. A registration waits for a removal of a
+  removes it and that record. The later removal of a killed test
+  process's paths hands its record over the same way when it keeps some
+  of them. A registration waits for a removal of a
   path it may overlap that
   is under way (up to two minutes, once each: a suspended run's removal is
   then reported as an error), and for no other. In one folder, two

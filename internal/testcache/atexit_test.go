@@ -1796,6 +1796,132 @@ func TestHandedOverKeepsOnlyWhatIsKept(t *testing.T) {
 	}
 }
 
+// A sweep that keeps only some matches of an ended test process's record,
+// as a running one's record lists them, hands the record over listing only
+// those (#156), as one adopted from the old folder of records: a match it
+// removed and that is made again later is not the record's, and the next
+// cleanup to end finishes it once no running test process lists the rest.
+func TestSweepPartlyKept(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	for _, adopted := range []bool{false, true} {
+		t.Run(fmt.Sprint("adopted=", adopted), func(t *testing.T) {
+			base := ownBase(t)
+			bases := []string{base}
+			shared, free, pats := t.TempDir(), t.TempDir(), t.TempDir()
+			keep, gone := filepath.Join(pats, "keep"), filepath.Join(pats, "gone")
+			mkdirs(t, keep, gone)
+			es := []atExitEntry{{Dir: shared, Pattern: "."}, {Dir: free, Pattern: "."}, {Dir: pats, Pattern: "*"}}
+			now := time.Now()
+			var dead string
+			if adopted {
+				if err := adoptRecord(base, es, now); err != nil {
+					t.Fatal(err)
+				}
+				recs := records(t, base)
+				if len(recs) != 1 {
+					t.Fatalf("records %v, want the adopted one", recs)
+				}
+				dead = recs[0]
+			} else {
+				dead = writeRecord(t, filepath.Join(base, "dead"), es...)
+				old := now.Add(-2 * sweepGrace)
+				os.Chtimes(dead, old, old)
+			}
+			live := filepath.Join(writeRecord(t, filepath.Join(base, "live"), es[0], atExitEntry{Dir: pats, Pattern: "keep"}), entriesFile)
+			held, err := holdRecord(live, os.O_RDONLY)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer held.Close()
+			sweep(bases, "", now)
+			if !exists(shared) || !exists(keep) || exists(free) || exists(gone) {
+				t.Fatalf("removed what a running process lists (%v, %v), or kept what none does (%v, %v)", !exists(shared), !exists(keep), exists(free), exists(gone))
+			}
+			if list := handedList(t, dead); len(list) != 2 || !matchesOnly(list[0], shared) || !matchesOnly(list[1], keep) {
+				t.Fatalf("handed over %v, want only %s then %s", list, shared, keep)
+			}
+			// Made again, free and gone are not the record's any more.
+			mkdirs(t, free, gone)
+			held.Close()
+			os.RemoveAll(filepath.Dir(live))
+			sweepHanded(bases)
+			if exists(shared) || exists(keep) || exists(dead) {
+				t.Errorf("kept %v, %v or the record %v", exists(shared), exists(keep), exists(dead))
+			}
+			if !exists(free) || !exists(gone) {
+				t.Errorf("removed what was made again (%v, %v)", !exists(free), !exists(gone))
+			}
+		})
+	}
+}
+
+// A sweep may hand over the record of a child between its passes (#156):
+// the child goes on under a claim of the record handed over with only what
+// it lists, as a registration waits only for that, and hands it over again
+// listing what it keeps. What the sweep removed and another test process
+// has made again stays.
+func TestRemoveOwnAfterSweepHandedOver(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := keptWait
+	keptWait = 50 * time.Millisecond
+	t.Cleanup(func() { keptWait = saved })
+	base := ownBase(t)
+	bases := []string{base}
+	shared, mine := t.TempDir(), t.TempDir()
+	es := []atExitEntry{{Dir: shared, Pattern: "."}, {Dir: mine, Pattern: "."}}
+	own := writeRecord(t, filepath.Join(base, "own"), es...)
+	now := time.Now()
+	old := now.Add(-2 * sweepGrace)
+	os.Chtimes(own, old, old)
+	live := filepath.Join(writeRecord(t, filepath.Join(base, "live"), es[0]), entriesFile)
+	held, err := holdRecord(live, os.O_RDONLY)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Close()
+	sweep(bases, "", now)
+	if list := handedList(t, own); len(list) != 1 || !matchesOnly(list[0], shared) {
+		t.Fatalf("handed over %v, want only %s", list, shared)
+	}
+	// Made again by a test process that registered it once the record no
+	// longer listed it, and that has not written its record yet.
+	mkdirs(t, mine)
+	removeOwn(bases, own, es, true, time.Millisecond)
+	if !exists(shared) || !exists(mine) {
+		t.Fatalf("removed what a running process lists (%v), or what the record no longer lists (%v)", !exists(shared), !exists(mine))
+	}
+	if list := handedList(t, own); len(list) != 1 || !matchesOnly(list[0], shared) {
+		t.Errorf("handed over %v, want only %s", list, shared)
+	}
+}
+
+// A cleanup killed while it handed a record over, after it wrote the list
+// of what it kept but before it removed the entries file that list
+// replaced, leaves both: only the list handed over counts (#156).
+func TestHandedOverStaleEntries(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	base := ownBase(t)
+	kept, remade := t.TempDir(), t.TempDir()
+	rec := writeRecord(t, filepath.Join(base, "rec"), atExitEntry{Dir: kept, Pattern: "."}, atExitEntry{Dir: remade, Pattern: "."})
+	line, _ := json.Marshal(atExitEntry{Dir: kept, Pattern: "."})
+	if err := os.WriteFile(filepath.Join(rec, handedFile), append(line, '\n'), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if files := entriesFiles(rec); !handedOver(files) {
+		t.Fatalf("entries files %v, want only the one handed over", files)
+	}
+	sweepHanded([]string{base})
+	if exists(kept) || exists(rec) || !exists(remade) {
+		t.Errorf("kept %v or the record %v, or removed what it no longer lists %v", exists(kept), exists(rec), !exists(remade))
+	}
+}
+
 // A record handed over that another cleanup has claimed is tried again
 // once that cleanup lets it go, up to handedWait (#146).
 func TestSweepHandedContested(t *testing.T) {
