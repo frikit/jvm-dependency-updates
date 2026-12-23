@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.52.0
+VERSION=0.53.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.52.1-0.20261223120000-abcdef123456`.
+`0.53.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -5977,7 +5977,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.52.0
+          VERSION: 0.53.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -6042,8 +6042,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.52.0/jvmup_0.52.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.52.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.52.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.53.0/jvmup_0.53.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.53.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.53.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7836,6 +7836,300 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.53.0 — 2026-12-23
+
+### Security
+
+- A credential with a user and no password (a token given as the user) is
+  now masked in all of jvmup's output, as written and as the Basic
+  authentication it is sent as, from every source: a `settings.xml` server
+  or proxy with an empty `<password>`, an inline coursier `host user:`, an
+  empty `.password` in `credentials.properties`, scala-cli's
+  `"password": "value:"`, a `~/.netrc` `login` without a `password`, a
+  build credential, and `JVMUP_REPO_<ID>_USERNAME` alone. Only a user
+  written into a repository URL was masked before (#135).
+- The user and password a redirect's `Location` carries
+  (`https://token@repo.example/...`) are now masked in all of jvmup's
+  output, as written and as the Basic authentication they are sent as,
+  whether the redirect is followed or not. They were not masked before
+  (#140).
+- An error for a redirect whose `Location` cannot be parsed no longer
+  quotes that `Location`, whose userinfo could show (#140).
+- A user without a password is now also masked as `user:null`, the Basic
+  authentication Apache HttpClient sends for it (#151).
+
+### Added
+
+- scala-cli's `repositories.credentials` (`scala-cli --power config
+  repositories.credentials`) are read for Mill, scala-cli, bleep, Pants
+  from 2.18 and rules_jvm_external from 5.0, before `COURSIER_CREDENTIALS`
+  and `credentials.properties`, as coursier 2.1.0-RC1 and later reads
+  them: `value:`, `env:` and `file:` users and passwords, `optional`
+  (`false` goes with the first request), `realm`, `httpsOnly`,
+  `matchHost` and `passOnRedirect`. A `command:` entry is not run and not
+  used, and a configuration coursier stops on sends none of them, with a
+  warning. sbt sends none of them, as for coursier's other entries
+  (observed with scala-cli 1.20.0, Mill 1.4.1 and sbt 1.9.9) (#120).
+
+### Changed
+
+- sbt Play: a name that a library's wildcard import may bind instead of
+  the build's own object is no longer followed to a Play constant, so the
+  module stays checked. With sbt 2 (Scala 3), `import com.example.lib._`
+  hides a top-level object or definition of another file
+  (`Versions.pekko` with `object Versions` in `project/`), as Scala 3 binds
+  it. With sbt 1 and 2, a library's wildcard import inside a block hides
+  what a wildcard import or a plugin's `autoImport` around it brings, and a
+  bare `PlayVersion` that `import play.core._` brings. sbt's
+  own imports (`sbt._`, `Keys._`) and a name the selector hides
+  (`import com.example.lib.{Versions => _, _}`) do not count (#138).
+- sbt Play: a bare `PlayVersion` counts as Play's `play.core.PlayVersion`
+  only when an import brings it (`import play.core.PlayVersion`, a renamed
+  import, or `import play.core._`). Play's sbt plugin does not import it, so
+  without such an import a library or another plugin provides the name, and
+  a dependency declared with it stays checked (#150).
+- sbt Play: the build's sources are now only what sbt compiles into the
+  build. jvmup reads `project/*.scala` and the `.scala` files under
+  `project/src/main/scala` and the folders of the meta-build's Scala
+  version (`scala-2.12`, `scala-2`, `scala-sbt-1.0` with sbt 1; `scala-3`,
+  `scala-sbt-2` with sbt 2), in subfolders too. It no longer reads a
+  subfolder of `project/` (`project/foo/X.scala`), `project/src/test`,
+  `project/project`, hidden files, or `project/*.sbt` (the meta-build's
+  own settings, whose dependencies are not the build's) (#160).
+- sbt Play: a parent class or trait that jvmup cannot read, such as a
+  library's, may bring the name. Inside such an object, class or trait, a
+  name bound by an import or a package member around it (with sbt 1 also a
+  definition around it) is no longer followed to a Play constant. A wildcard
+  import of such an object counts as a library's (#160).
+- A Pants model without a coursier version now takes the default coursier
+  of its Pants version (2.1.0-M5 for Pants 2.12 to 2.17, 2.1.6 from 2.18,
+  2.1.24 from 2.31) for credentials and retries, and for the https-only
+  default of coursier's entries too: an entry without `https-only` also
+  goes over HTTP (#120).
+- The docs say that Pants reads scala-cli's configuration (its mirrors and
+  `repositories.credentials`) from the `-Dscala-cli.config` of
+  `[coursier].jvm_options` or the default file, never from
+  `SCALA_CLI_CONFIG`, since Pants runs coursier without the environment
+  (#135).
+- A redirect that coursier does not follow (a scheme not written in lower
+  case, or https to http) now says why, for example `metadata request
+  returned HTTP 302 (redirect not followed: coursier follows none from
+  https to http)`; POM errors now carry the same explanations as metadata
+  and listing errors (#140).
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
+  now requests a redirect's path and query as the JDK writes them: a
+  space and `|"{}^`<>[]` unescaped, a percent escape as it is, and each
+  byte beyond US-ASCII, read as an ISO-8859-1 character, as the UTF-8 of
+  that character. jvmup sent them percent-encoded. A relative `Location`
+  after such a redirect, the request that answers a 401 there and the one
+  that follows a 305 Use Proxy keep
+  that path; through an HTTP proxy the request names the whole URL (#176).
+- JeKa's native engine and the maven resolver of rules_jvm_external read
+  a `Location` as the JDK's HttpClient does: the first field, resolved as
+  `java.net.URI` does (`?t=x` and an empty `Location` go to the
+  directory, dot segments stay). A `Location` that `java.net.URI` does not
+  parse, or without a host, fails the lookup; one to another scheme than
+  http or https is not followed (#176).
+- Maven 3.9 and 3.10 with `preemptiveAuth`: the repository's own
+  credentials fill Maven's AuthCache as a `Location`'s userinfo does. A
+  later `Location`'s userinfo for that host goes with the first request,
+  and on a redirect to the same host takes the place of the repository's
+  own credentials, also on the next redirect to that host without
+  userinfo. A configured `Authorization` header stays (#176).
+- JeKa's native engine and the maven resolver of rules_jvm_external
+  follow 4 redirects of a request, and the fifth 3xx is the answer, as
+  the JDK's HttpClient does; JeKa does not follow one from https to http
+  (#176).
+
+### Fixed
+
+- sbt Play: a module that the sources name only in a helper
+  (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`)
+  is now marked as managed by Play's plugin only when the constant counts
+  for that module's project and is Play's own `play.core.PlayVersion`. A
+  helper or import in one project's folder no longer marks another
+  project's module, and a build's own `object PlayVersion` (a local one
+  too, or another object imported under that name) no longer counts as
+  Play's (#123).
+- sbt Play: the first name of a path such as `Versions.pekko` is now bound
+  as Scala binds it: an enclosing object, the file's package, a top-level
+  object, an import, or, in a `.sbt` file, an `AutoPlugin` object or an
+  object of its `autoImport`. An object of the build in a package that is
+  not imported no longer matches just because its name is the same, since
+  a library jvmup cannot see may bring that name. Scala 3 top-level `val`s
+  belong to their package (#123).
+- sbt Play: the indented body of a Scala 3 `def` or `val` is now its own
+  scope (also after a signature that ends in `) =` on its own line), so a
+  local `val` in it no longer counts as a member of the enclosing object,
+  and in a `.sbt` file the whole definition is one statement (#123).
+- sbt Play: a `val`, `def` or `import` in a `.sbt` file now counts only for the
+  projects its file gives settings to (the project based in that folder
+  and the projects the file defines), since sbt makes it visible only in
+  that file. It still counts for every project when the file also has a
+  `ThisBuild`/`Global` statement, or when jvmup cannot find where a project
+  is defined (#123).
+- sbt Play: the text of an interpolated string is no longer read as code.
+  `s"pekkoVersion"` after `import play.core.PlayVersion._` no longer counts
+  as a use of the constant; only `$name` and `${...}` do. Quotes and
+  comments inside `${...}` no longer end the string or hide the code, and
+  deeply nested interpolations are read in linear time (#138).
+- sbt Play: a `lazy val` named like a project counts as that project's
+  definition only when the project has no other definition and the val
+  may be a `Project` (declared as one, `project` in its value, or a helper
+  called with the project's id, not a collection). `lazy val api = Seq(...)`
+  does not narrow the projects that the other vals of its file count
+  for (#138).
+- sbt Play: sbt 1 builds are read as Scala 2. A line indented deeper after
+  a definition's value is a statement of its own (a setting in a `.sbt`
+  file, a member of the object in `project/`), not part of the
+  definition's body, unless the value goes on (`if (...)` and its
+  branches, `else`, `try`, `catch`). With sbt 2 (Scala 3) it is part
+  of the body. Each build is read by its own meta-build's Scala version
+  (#138).
+- sbt Play: a name in the build's sources now resolves to the first scope
+  that binds it, as Scala does, instead of to every object of that name.
+  An object or `val` of the enclosing object wins over an import of an outer
+  scope and over a same-named object in another file. An inner wildcard
+  import wins over an outer one. An object of the empty package is no
+  longer seen from a file in a named package. With sbt 1 (Scala 2.12), an
+  object of the package in another file still wins over the file's own
+  imports, but a block's imports win over it (#150).
+- sbt Play: a wildcard import of a package that the build's sources also
+  define (`import com.example._`) is now treated as a possible library
+  import too: a library can add members to the same package, so a name it
+  may hide is no longer followed to a Play constant (#150).
+- sbt Play: an object, class or trait now binds the members it inherits
+  from the classes and traits of the build's sources, as Scala does. This
+  covers `Deps.pekko`, `import Deps._` and a name in its body, and also an
+  `autoImport` object that extends a trait. An inherited member binds
+  before an import of the body or around it, and before a member of the
+  package in another file. Objects, classes and traits without a body and
+  anonymous classes are read too (Scala 3 `new Base:` included), as are
+  parents with named arguments, a path that goes on in the next line and
+  a Scala 3 head on two lines. A `val` or `var` parameter of a class is
+  one of its members and overrides an inherited one; other parameters
+  bind only in the class's body. An abstract member, or an inherited `def`
+  that reads a member the object overrides, is not followed (#160).
+- sbt Play: an object that extends sbt's `AutoPlugin` through a class or
+  trait of the sources is now an AutoPlugin, so its `autoImport` binds in
+  `.sbt` files. `AutoPlugin`'s own members (`projectSettings`,
+  `requires`, ...) bind as inherited ones (#160).
+- sbt Play: an object nested in a trait or class of the build's sources
+  is now followed through the objects that extend it. With
+  `trait Base { object Versions { ... } }` and `object Deps extends Base`,
+  `Deps.Versions.pekko`, `import Deps.Versions._` and `Versions.pekko` in
+  the body of `Deps` reach a Play constant, nested objects included. A
+  value that reads a member of the trait that `Deps` overrides is not
+  followed, also when the trait is nested in another that an object
+  further out extends and overrides (#174).
+- sbt Play: private members (`private`, `private[this]`, a `private val`
+  class parameter, a private object, class or trait) are not taken
+  as inherited, so a name in a subclass binds around it, as Scala does.
+  `private[p]` and `protected` members stay inherited, and so does a name
+  with a member that is not private beside a private overload (#174).
+- sbt Play: a parent's name binds as Scala binds a type. A class or
+  trait that an object around inherits, or that the object of a path
+  inherits (`extends Deps.Inner`), binds before an import or a class of
+  the package in another file. A `type` member, also one a wildcard
+  import brings, is not followed. A parent jvmup cannot read, such as a
+  library's, may hide a class around (#174).
+- sbt Play: `_root_.Versions.pekko` no longer names an object of the empty
+  package, which Scala rejects; nor does `_root_.Base` name a class of it
+  (#174).
+- sbt Play: a declaration in the body of a trait or class (or of an
+  object nested in one) whose version reads a member that an object or
+  class of the sources extending it overrides is not followed to a
+  Play constant: that object has its own value (#174).
+- Coursier before 2.1.27 (sbt before 1.13.2, sbt 2 before 2.1.1, Mill
+  before 1.4.0, scala-cli before 1.20.0, bleep, Pants, rules_jvm_external)
+  sends no credentials to a repository whose URL scheme is not written in
+  lower case (`HTTP://...`); jvmup sent them. It now keeps the scheme as
+  written, in the Mill, scala-cli, bleep, Pants and Bazel exports too, also for the entries of sbt's credentials files, and a
+  401 says why (observed with sbt 1.9.9 and 1.13.2) (#120).
+- For the builds that resolve with coursier (sbt, Mill, scala-cli, bleep,
+  Pants, rules_jvm_external), jvmup no longer follows a redirect whose
+  `Location` writes its scheme in upper case (`HTTPS://...`), or any
+  redirect from a repository written so (`HTTP://repo.example/`): coursier
+  compares both, as written, with `http://` and `https://` and takes the
+  3xx as its answer (coursier 2.1.0 to 2.1.27; observed with scala-cli
+  1.20.0 and Mill 1.1.10) (#135).
+- For the builds that resolve with coursier (sbt, Mill, scala-cli, bleep,
+  Pants, rules_jvm_external), jvmup no longer sends a `Location`'s userinfo
+  as Basic authentication: coursier never sends it, not even after a 401
+  (observed with scala-cli 1.20.0) (#140).
+- Maven, Gradle and the other builds over Apache HttpClient (Leiningen,
+  the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks,
+  the gradle resolver of rules_jvm_external) no longer send the userinfo of
+  a redirect's `Location` (`https://token@repo.example/...`) with the
+  request the redirect leads to. As Maven 3.8.8 and 3.10.3 and Gradle 9.9.4
+  do, it goes only after a 401 that asks for Basic authentication (or at
+  once to a host where it was accepted earlier in the build, for the tools
+  that keep it: see below) from the
+  host and port that `Location` names, percent-decoded, a user alone as
+  `user:null`, in the tool's charset, and along a chain of such redirects
+  to each host that asks. Whether a 401 asks for Basic authentication is
+  read as Apache HttpClient reads `WWW-Authenticate` (`Negotiate, Basic
+  realm="r"` in one field does not). Ivy, the JDK's clients and the tools not
+  measured never send it (#151).
+- For the builds that resolve with coursier, a redirect's `Location` is read
+  as coursier reads it with `java.net.URI`: one it cannot parse (a space,
+  `|` or `"` in the path, a malformed escape), or whose authority has more
+  than one `@`, now fails the lookup instead of being followed; one that does not start with `http://` or `https://`
+  once resolved (`http:/path`) is reported as the 3xx with the reason; and
+  bytes beyond US-ASCII are asked for as coursier asks for them (#151).
+- A saved model whose repository has a `client` value this jvmup does not
+  know, or `scalafmt-dynamic` for a tool other than sbt, is now looked up as
+  with the tool's usual client in every respect; for the builds that
+  resolve with coursier it could follow redirects and send a `Location`'s
+  userinfo as coursier does not (#151).
+- Maven, Gradle and the other builds over Apache HttpClient (Ivy over
+  HttpClient, Leiningen, the Clojure CLI, JBang and Kotlin scripts, the
+  Maven Resolver Ant Tasks, the gradle resolver of rules_jvm_external) now
+  read a redirect's `Location` as HttpClient does: the first field,
+  resolved as RFC 3986 says with `.` and `..` segments removed, path bytes
+  beyond US-ASCII read as UTF-8. A `Location` that `java.net.URI` refuses
+  (a space in the path) and a redirect back to a URL an earlier redirect of
+  the request went to (an empty `Location` included) now fail the lookup
+  as `failed to parse the Location header of a redirect` and
+  `circular redirect`. The circular check compares whole URLs, userinfo
+  and fragment included. A `Location` whose authority has more than one
+  `@` (`http://user:pw@a.example@host/`) now fails the lookup as naming no
+  host, for these tools and for Ivy over the JDK; jvmup followed it to the
+  host after the last `@` (#161).
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
+  now reads the last `Location` field and resolves it as `java.net.URL`
+  does: `?t=x` goes to the directory, dot segments stay, and an empty
+  `Location` redirects to the same URL until too many redirects (#161).
+- The builds that resolve with coursier now read the last `Location` field
+  and resolve it as `java.net.URI` does: `?t=x` and an empty `Location` go
+  to the directory, and dot segments of a path that starts with `/` stay.
+  An empty `Location` was taken as the answer (#161).
+- A `Location` whose userinfo has bytes beyond US-ASCII
+  (`http://u:p\xC3\xA9@host/`) is now followed for Maven and Gradle, as they
+  follow it, instead of failing in Go's HTTP client. After the 401, it is
+  sent in each tool's charset (#161).
+- Within one build, a `Location`'s userinfo is now kept as each tool keeps
+  it. Maven 3.9 (for the whole build) and Maven 3.10 (per repository) send
+  it at once to a host where it was accepted. Gradle answers the
+  repository's later Basic 401s from that host with it. Maven 3.8 keeps
+  nothing. A repository is its ID and URL, so two without an ID do not
+  share it. Userinfo sent at once is masked in all output like any
+  credentials, and any answer to it (a 403 too) is reported as the answer
+  to the `Location`'s userinfo (#161).
+- A 401 from a host that a redirect reached after the `Location`'s
+  userinfo was accepted is not reported as that userinfo being rejected
+  (#161).
+- Maven, Gradle and the other builds over Apache HttpClient request a
+  redirect's target without its empty path segments, a last one kept
+  (`/a//b` as `/a/b`, `/a//` as `/a/`), as HttpClient does. The circular
+  redirect check still compares the targets with them (#176).
+- Ivy over Apache HttpClient follows 50 redirects of a request, as it does
+  in the build; jvmup stopped at 9 (#176).
+- Tests: the cleanup tests that check what happens between two passes of a removal, such as `TestRemoveAfterWatchesAWhile`, now act at the pause itself instead of after a sleep, so a slow CI runner no longer fails them. They check more than before: a file that shows up at any of the first four pauses is removed, and the number of pauses is exact. Three other tests that needed something to happen within a second or less now wait for a signal, or have a much longer limit (#199).
+- Tests: Mill's launcher script is no longer downloaded once for each integration test, where one rate limit from Maven Central failed several tests at once. The tests use the `mill` on `PATH` when it is that very script (checked by its SHA-256), as on CI. Otherwise they download it once per test run, and try again after a 429, a 5xx or a failed connection, waiting as long as `Retry-After` asks, up to five minutes in all. The Mill versions that script would download, with a single try, are downloaded the same way, once each, to where the script looks for them (#199).
+- Tests: a Gradle integration test no longer fails because its temporary Gradle user home cannot be removed. Even with `--no-daemon`, Gradle can run the build in a daemon that goes on closing its caches after the `gradle` command has returned. The tests now wait for that daemon, stop it if it does not end, and leave a folder they cannot remove to the cleanup after the test process (#199).
+- Test cleanup: on Windows, two cleanups that ran at once could get in each other's way. While one read a record's folder, the other could not remove it, and the folder stayed behind, empty. While one removed it, the other could not read it, and could leave a path that nothing used any more. A sweep more than a minute later removed them, but `TestRunChildBaseWithPatternChars` and `TestRemoveAtExitLegacy` failed on the folder. A cleanup now opens these folders so that others can still remove them, and tries again for a moment when Windows refuses. A record that another cleanup only looks at is also claimed a moment later, on every system, and a record that cannot be read is no longer taken for an empty one (#199).
 
 ## 0.52.0 — 2026-12-23
 
