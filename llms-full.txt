@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.48.0
+VERSION=0.49.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.48.1-0.20261222120000-abcdef123456`.
+`0.49.1-0.20261222120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -2671,7 +2671,9 @@ own, and jvmup sends it the same way: see
   keeps the last challenge, across `WWW-Authenticate` headers and within
   one, so after `Basic realm="R1"` and `Basic realm="R2"` it sends the
   entry for `R2`, in the charset that challenge asks for; it answers
-  Digest, else NTLM, before Basic; a parameter given twice counts once,
+  Digest, else NTLM, before Basic, unless `-Dhttp.auth.preference` names
+  another scheme that is offered (see [proxy credentials](#proxies));
+  a parameter given twice counts once,
   the first (`realm="public", REALM="private"` is `public`); a quoted
   string without its end runs to the end of the header; and a header
   without a scheme (`realm="x"`) fails the request, so nothing is sent
@@ -2683,14 +2685,29 @@ own, and jvmup sends it the same way: see
   header, of a parameter given twice the last one counts, and a value runs
   to the next comma or semicolon outside quotes (`realm="p" realm="q"` is
   the realm `p realm=q`). jvmup reads them the same way (observed with Ivy
-  2.6.0 and HttpClient 4.5.14). Either way, Java reads each byte of the
+  2.6.0 and HttpClient 4.5.14), with one exception it cannot avoid: a
+  quoted realm without its end at the end of the header keeps any white
+  space after it in HttpClient (`Basic realm="corp ` asks for the entry for
+  `corp `), but Go's HTTP client drops white space at the end of every
+  header before jvmup sees it, so jvmup sends the entry for `corp`. Over
+  the JDK, and with the end quote, there is no difference: the JDK trims
+  the header, and HttpClient trims an unquoted value. Either way, Java reads each byte of the
   header as one ISO-8859-1 character, so a realm sent as the UTF-8 bytes
   of `é` asks for the entry for `Ã©`, and a realm that is empty or only
   white space (`realm=""`, `realm=" "`) asks for the entry without a
   realm, as does an entry whose `realm` is only white space (observed with
   Ivy 2.6.0 on JDK 21 and 25, also over HttpClient; sbt's Ivy keys its
   entries the same way). The entries of a host answer it on any port.
-  When no entry matches, nothing
+  Ivy looks the host up case-sensitively, as each entry writes it: over the
+  JDK the host as the repository's URL (or the redirect that asked) writes
+  it, so an entry for `repo.example.com` does not answer
+  `https://Repo.Example.com/`; over HttpClient only a repository whose URL
+  writes the host as an entry does is authenticated at all, and then with
+  the entry for that host in lower case, so an entry whose host has an
+  upper-case letter never answers there (observed with Ivy 2.6.0 over the
+  JDK and HttpClient 4.5.14; sbt's Ivy keys its entries the same way).
+  jvmup does the same, and a 401 names the entries it skipped for their
+  case. When no entry matches, nothing
   is sent and the 401 says why: `(credentials from ivysettings.xml
   credentials for host repo.example.com and realm "Nexus" not sent: Ivy
   sends an entry only for exactly the realm of the challenge; the entries
@@ -3810,15 +3827,13 @@ Proxy credentials:
   answers each 407 in that 407's charset and keeps it for the next
   requests: after a 407 for UTF-8, a later 407 that names no charset is
   answered in ISO-8859-1 again (observed with JDK 21 and 25,
-  `HttpURLConnection` and `HttpClient`, through a logging proxy). jvmup
-  sends them with the first request (Gradle and Maven 3.9 and later: see
-  below) and, for Mill, scala-cli, Pants and Bazel, once more after a 407
-  whose charset changes their bytes, never the same bytes twice in a row,
-  where the JDK, with an `Authenticator` that always answers, repeats them
-  up to its retry limit (Bazel checked with rules_jvm_external 6.7 on
-  Bazel 8.9.0 and 9.3.3, which sends them only after a 407; Pants not
-  checked on the wire). Gradle and Maven ignore the charset. Credentials in
-  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
+  `HttpURLConnection` and `HttpClient`, through a logging proxy). For Mill,
+  scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
+  once more only when that 407's charset changes their bytes, never the
+  same bytes twice in a row, where the JDK, with an `Authenticator` that
+  always answers, repeats them up to its retry limit. Gradle and Maven
+  ignore the charset. Credentials in `HTTPS_PROXY` or `HTTP_PROXY` are
+  jvmup's own and go as UTF-8.
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
@@ -3832,7 +3847,18 @@ Proxy credentials:
   why. The export does not pass HTTP header credentials on, so jvmup waits
   for a new 407 at each request to a repository that has only those.
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
-  (next section).
+  (next section), through the JDK's `HttpURLConnection`: never with the
+  first request, only in answer to the proxy's 407, already in the charset
+  it asks for, and then with every later request through that proxy, to
+  any repository, as long as the proxy takes them (the JVM's
+  authentication cache, keyed by the proxy's host and port; a proxy that
+  refuses a tunnel after taking them counts as taking them). A proxy that
+  never asks never sees them. jvmup does the same (observed with Mill
+  1.4.1 and scala-cli 1.20.0, and JDK 21 and 25 for plain requests and
+  CONNECT, through a logging proxy; Bazel with rules_jvm_external 6.7 on
+  Bazel 8.9.0 and 9.3.3; Pants not checked on the wire). Maven's
+  Wagon sends them with every request; Gradle waits for the 407, as the
+  bullet above says.
 * The JDK sends Basic proxy credentials on an https tunnel only when
   `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
   an http repository when `jdk.http.auth.proxying.disabledSchemes` does
@@ -3858,12 +3884,40 @@ Proxy credentials:
   other challenges as if those were not there (observed with JDK 21 and
   25). jvmup does the same and cannot send Negotiate, so when the build's
   JVM has a Kerberos login it may authenticate where jvmup's Basic
-  credentials are refused. That is the JDK's default order: jvmup does not
-  read `-Dhttp.auth.preference`, which makes the JDK answer the scheme it
-  names when it is offered (`negotiate` without checking for a Kerberos
-  login first, so it may then send nothing).
-* sbt and the other tools send no proxy credentials, and neither does
-  jvmup.
+  credentials are refused.
+* `-Dhttp.auth.preference` changes that order: when the proxy or
+  repository offers the scheme it names (any case; `spnego` and `kerberos`
+  name Negotiate), and the disabled schemes above do not name it, the JDK
+  answers that one first. So `basic` gets Basic from a proxy or repository
+  that also offers Digest, and `negotiate` picks Negotiate without looking
+  for a Kerberos login, which then sends nothing (observed with JDK 21 and
+  25, Mill 1.4.1 and Ivy 2.6.0 through a logging proxy and repository).
+  jvmup reads it as the JDK does, for Mill and Bazel's coursier and for
+  Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`),
+  from the same places as the proxy properties; a scheme it cannot send
+  gets nothing, and the error says so. scala-cli's native launcher ignores
+  the property (checked with scala-cli 1.20.0), and jvmup takes Pants'
+  native coursier to do the same (not checked); so does Ivy over Apache
+  HttpClient, which prefers Digest, then Basic (checked with Ivy 2.6.0
+  and HttpClient 4.5.14).
+* Ivy (Ant, Groovy Grape, sbt with `useCoursier := false`) answers a
+  proxy its own way. Over the JDK, its Authenticator gives
+  `-Dhttp.proxyUser` and `-Dhttp.proxyPassword` (empty when not set), as
+  written, for http and https repositories alike, unless the user is blank;
+  never `-Dhttps.proxyUser`. The JDK sends them as for coursier above:
+  after the proxy's 407, in the charset it asks for, then with every
+  request through that proxy; not through a tunnel while
+  `jdk.http.auth.tunneling.disabledSchemes` names `Basic`, as it does by
+  default. Over Apache HttpClient (Ant), Ivy ignores those properties and
+  answers with its own `<credentials>` entry for the proxy's host, in lower
+  case, and the realm of the proxy's Basic challenge, in US-ASCII, only for
+  a repository whose host it has an entry for (as the URL writes it), and
+  again for each request, a tunnel included (observed with Ivy 2.6.0 over
+  JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
+  Ivy reads the same properties, by its bytecode). jvmup does the same for
+  the repositories Ivy reads, and a 407 says why nothing was sent.
+* sbt's coursier and the other tools send no proxy credentials, and
+  neither does jvmup.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name
@@ -4866,6 +4920,11 @@ fails with HTTP 407 too. For Bazel, `https_proxy`'s credentials are never
 sent, as in rules_jvm_external. When the error adds `its credentials are
 not sent, as -Djdk.http.auth.tunneling.disabledSchemes ... disables Basic
 authentication`, remove `Basic` from that option: Mill fails the same way.
+For Ivy (Ant, Groovy Grape, sbt's Ivy) over the JDK, give
+`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, also for https
+repositories; over Apache HttpClient, a `<credentials>` entry for the
+proxy's host, in lower case, and its realm, next to one for the
+repository's host.
 
 `... has white space in its host name` means a proxy host property has a
 space or a line break around it, often at the end of a `gradle.properties`
@@ -5308,7 +5367,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.48.0
+          VERSION: 0.49.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5373,8 +5432,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.48.0/jvmup_0.48.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.48.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.48.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.49.0/jvmup_0.49.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.49.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.49.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7130,6 +7189,44 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.49.0 — 2026-12-22
+
+### Added
+
+- Ivy (Ant, Groovy Grape, sbt with `useCoursier := false`) now answers a
+  proxy's 407 as Ivy does. Over the JDK: `-Dhttp.proxyUser` and
+  `-Dhttp.proxyPassword` (empty when not set), for http and https
+  repositories, never `-Dhttps.proxyUser`; sent after the 407, in the
+  charset it asks for, then with every request through that proxy; not
+  through a tunnel while `jdk.http.auth.tunneling.disabledSchemes` names
+  Basic (the default). Over Apache HttpClient: Ivy's `<credentials>` entry
+  for the proxy's host (lower case) and the 407's realm, only for a
+  repository whose host has an entry. A 407 says why nothing was sent
+  (checked with Ivy 2.6.0 over JDK 21 and 25 and over HttpClient 4.5.14)
+  (#111).
+- Mill, Ant, Groovy scripts, sbt's Ivy and Bazel's coursier resolver read
+  `-Dhttp.auth.preference`, as `HttpURLConnection` does: `basic` answers a
+  repository or proxy that also offers Digest with Basic, and
+  `negotiate`, `spnego` or `kerberos` means nothing is sent (checked with
+  JDK 21 and 25 and Mill 1.4.1; scala-cli ignores it, as it does) (#111).
+
+### Changed
+
+- Mill, scala-cli, Pants and Bazel's coursier resolver no longer send proxy
+  credentials with the first request: they go in answer to the proxy's
+  407, in the charset it asks for, and then with every later request
+  through that proxy, to any repository, as the JDK keeps them (checked
+  with Mill 1.4.1, scala-cli 1.20.0 and JDK 21 and 25, plain and CONNECT)
+  (#111).
+
+### Fixed
+
+- Ivy: `<credentials>` hosts (in `ivysettings.xml` and sbt's credentials)
+  keep their case and are matched case-sensitively, as Ivy keys them; over
+  Apache HttpClient, the entry must be in lower case. An entry that
+  differs only in case is not sent and the 401 says why (checked with Ivy
+  2.6.0 over the JDK and HttpClient 4.5.14) (#111).
 
 ## 0.48.0 — 2026-12-22
 

@@ -441,11 +441,11 @@ func cancelled(ctx context.Context, err error) error {
 // proxy settings (extract.ProxyKeys), and what coursier's proxy setup and
 // the JDK's proxy authentication also read from them: where settings.xml
 // is (cs.maven.home, maven.home), the proxy protocols coursier sets, and
-// the schemes the JDK does not send to a proxy; and coursier's retry
-// settings (extract.CoursierRetryKeys).
+// the schemes the JDK does not send to a proxy or answers first
+// (extract.JDKAuthKeys); and coursier's retry settings
+// (extract.CoursierRetryKeys).
 var propertyKeys = slices.Concat(extract.ProxyKeys, []string{
-	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol",
-	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes"}, extract.CoursierRetryKeys)
+	"cs.maven.home", "maven.home", "http.proxyProtocol", "https.proxyProtocol"}, extract.JDKAuthKeys, extract.CoursierRetryKeys)
 
 // proxyProperties keeps the propertyKeys of the properties the plugin
 // wrote; nil when it wrote none.

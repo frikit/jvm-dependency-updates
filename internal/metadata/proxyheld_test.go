@@ -211,9 +211,9 @@ func (p *phaseProxy) got() []string {
 // stops at a 403 after one answer (observed with JDK 21 and 25,
 // HttpURLConnection and HttpClient, through a logging proxy). jvmup
 // follows that for the tools that answer through the JDK: Mill, whose
-// coursier sends the credentials with the first request, and Bazel's
-// maven resolver, whose HttpClient waits for the 407. It never sends the
-// same credentials twice in a row (#105).
+// coursier waits for the 407 too (#111), and Bazel's maven resolver, whose
+// HttpClient waits for the 407. It never sends the same credentials twice
+// in a row (#105).
 func TestProxyCharsetEach407(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
@@ -224,10 +224,10 @@ func TestProxyCharsetEach407(t *testing.T) {
 		// client each, then v and n with a new one.
 		want [][]string
 	}{
-		{"Mill", "mill", "http", [][]string{{"latin1", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"latin1"}, {"latin1", "utf8"},
-			{"latin1", "utf8"}, {"latin1"}}},
-		{"Mill CONNECT", "mill", "https", [][]string{{"CONNECT latin1", "CONNECT utf8"}, {"CONNECT utf8", "CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"},
-			{"CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"}, {"CONNECT latin1", "CONNECT utf8"}, {"CONNECT latin1"}}},
+		{"Mill", "mill", "http", [][]string{{"none", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"none", "utf8"}, {"none", "utf8"},
+			{"none", "utf8", "latin1"}, {"none", "latin1"}}},
+		{"Mill CONNECT", "mill", "https", [][]string{{"CONNECT none", "CONNECT utf8"}, {"CONNECT utf8", "CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"},
+			{"CONNECT none", "CONNECT utf8"}, {"CONNECT none", "CONNECT utf8"}, {"CONNECT none", "CONNECT utf8", "CONNECT latin1"}, {"CONNECT none", "CONNECT latin1"}}},
 		{"Bazel maven resolver", "bazel", "http", [][]string{{"none", "utf8"}, {"utf8", "latin1"}, {"latin1", "utf8"}, {"none", "utf8"}, {"none", "utf8"},
 			{"none", "utf8", "latin1"}, {"none", "latin1"}}},
 		{"Bazel maven resolver CONNECT", "bazel", "https", [][]string{{"CONNECT none", "CONNECT utf8"}, {"CONNECT utf8", "CONNECT latin1"}, {"CONNECT latin1", "CONNECT utf8"},

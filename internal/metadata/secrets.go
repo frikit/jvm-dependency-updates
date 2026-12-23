@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"maps"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -93,9 +94,12 @@ func (s *settings) registerSecrets() {
 		redact.Credential(c)
 	}
 	for _, p := range append(append([]proxyDef{}, s.proxies...), s.jvmProxies...) {
-		if p.proxy != nil && p.proxy.User != nil {
-			pass, _ := p.proxy.User.Password()
-			redact.Credentials(p.proxy.User.Username(), pass)
+		// Ivy's answer to the proxy (ivyUser) too (#111).
+		for _, u := range []*url.Userinfo{proxyUser(p), p.ivyUser} {
+			if u != nil {
+				pass, _ := u.Password()
+				redact.Credentials(u.Username(), pass)
+			}
 		}
 	}
 	for _, kv := range os.Environ() {
@@ -116,6 +120,14 @@ func (s *settings) registerSecrets() {
 			redact.Property(name, v)
 		}
 	}
+}
+
+// proxyUser is the credentials of p's proxy URL, nil for none.
+func proxyUser(p proxyDef) *url.Userinfo {
+	if p.proxy == nil {
+		return nil
+	}
+	return p.proxy.User
 }
 
 // projectSecrets takes the values of password-like -D options in the JVM

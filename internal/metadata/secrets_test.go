@@ -101,6 +101,21 @@ func TestRegisterSecretsMavenConfigReadings(t *testing.T) {
 	redact.ForgetSecrets()
 }
 
+// Ivy's answer to a proxy (-Dhttp.proxyUser, -Dhttp.proxyPassword) is
+// masked in the forms it goes on the wire, as a proxy may echo it (#111).
+func TestRegisterSecretsIvyProxy(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	RegisterSecrets(Options{Tool: "sbt", HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Build: &model.BuildConfig{ProxyProperties: model.JVMProperties{
+		"http.proxyHost": "proxy.example.invalid", "http.proxyPort": "3128", "http.proxyUser": "ivyuser", "http.proxyPassword": "IvyProxyPw1"}}})
+	basic := base64.StdEncoding.EncodeToString([]byte("ivyuser:IvyProxyPw1"))
+	if got := redact.Text("Proxy-Authorization: Basic " + basic); strings.Contains(got, basic) {
+		t.Errorf("%q", got)
+	}
+}
+
 // The settings that the rc files of the Maven --command names select
 // (MAVEN_ARGS=-s ...) are those whose secrets are masked (#44).
 func TestRegisterSecretsOfLauncher(t *testing.T) {

@@ -391,7 +391,9 @@ func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() [
 // later with Wagon) send US-ASCII, Maven 3.9.11 and 3.10.3 ISO-8859-1 or
 // their credentialEncoding, Mill 1.4.1 and scala-cli 1.19.0 (the JDK's
 // Authenticator) ISO-8859-1, or UTF-8 once the proxy asks for it. Neither
-// Gradle nor Maven follows that.
+// Gradle nor Maven follows that. The JDK answers only the proxy's 407, in
+// the charset it asks for (#111; observed with Mill 1.4.1 and scala-cli
+// 1.20.0).
 func TestProxyCredentialsOnTheWire(t *testing.T) {
 	clearProxyEnv(t)
 	const utf8Challenge, plain = `Basic realm="proxy", charset="UTF-8"`, `Basic realm="proxy"`
@@ -433,26 +435,35 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 		{name: "Maven 3.10.3 credentialEncoding CONNECT", tool: "maven", version: "3.10.3", maven: true, scheme: "https", mavenConfig: "-Daether.transport.http.credentialEncoding.corp=UTF-8", challenge: plain, accept: utf8, want: []string{"CONNECT ", "CONNECT " + utf8}},
 		{name: "Maven 3.10.3 Wagon", tool: "maven", version: "3.10.3", maven: true, mavenConfig: "-Dmaven.resolver.transport=wagon", want: []string{ascii}, ok: true},
 		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", maven: true, want: []string{ascii}, ok: true},
-		{name: "Mill", tool: "mill", want: []string{latin1}, ok: true},
-		{name: "Mill: UTF-8 when the proxy asks", tool: "mill", challenge: utf8Challenge, want: []string{latin1, utf8}, ok: true},
-		{name: "Mill CONNECT: UTF-8 when the proxy asks", tool: "mill", scheme: "https", challenge: utf8Challenge, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
-		{name: "scala-cli: no charset, no second try", tool: "scala-cli", challenge: `Basic realm="proxy"`, want: []string{latin1}},
+		{name: "Mill: none to a proxy that does not ask", tool: "mill", want: []string{""}, ok: true},
+		{name: "Mill: UTF-8 when the proxy asks", tool: "mill", challenge: utf8Challenge, want: []string{"", utf8}, ok: true},
+		{name: "Mill CONNECT: UTF-8 when the proxy asks", tool: "mill", scheme: "https", challenge: utf8Challenge, want: []string{"CONNECT ", "CONNECT " + utf8}},
+		{name: "Mill CONNECT: none to a proxy that does not ask", tool: "mill", scheme: "https", want: []string{"CONNECT "}},
+		{name: "scala-cli: no charset, no second try", tool: "scala-cli", challenge: `Basic realm="proxy"`, want: []string{"", latin1}},
 		// The JDK's HttpURLConnection keeps the last Basic challenge, with
 		// its charset (#74; observed with JDK 21.0.13 and 25).
-		{name: "Mill: the last Basic challenge asks for UTF-8", tool: "mill", challenge: "Basic realm=\"a\"\n" + utf8Challenge, want: []string{latin1, utf8}, ok: true},
-		{name: "Mill: an earlier Basic challenge's charset", tool: "mill", challenge: utf8Challenge + "\n" + plain, want: []string{latin1}},
+		{name: "Mill: the last Basic challenge asks for UTF-8", tool: "mill", challenge: "Basic realm=\"a\"\n" + utf8Challenge, want: []string{"", utf8}, ok: true},
+		{name: "Mill: an earlier Basic challenge's charset", tool: "mill", challenge: utf8Challenge + "\n" + plain, want: []string{"", latin1}},
 		// With Digest disabled, the JDK answers the Basic challenge of a
 		// proxy that offers both, in its charset (#98; observed with JDK
 		// 21.0.13 and 25 through a logging proxy).
-		{name: "Mill: Digest first", tool: "mill", challenge: digestFirst, want: []string{latin1}},
-		{name: "Mill: Digest disabled", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{latin1, utf8}, ok: true},
-		{name: "Mill: Digest disabled for tunnels only", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "Digest"}, want: []string{latin1}},
-		{name: "Mill CONNECT: Digest disabled", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "NTLM , digest ,"}, want: []string{"CONNECT " + latin1, "CONNECT " + utf8}},
+		{name: "Mill: Digest first", tool: "mill", challenge: digestFirst, want: []string{""}},
+		{name: "Mill: Digest disabled", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{"", utf8}, ok: true},
+		{name: "Mill: Digest disabled for tunnels only", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "Digest"}, want: []string{""}},
+		{name: "Mill CONNECT: Digest disabled", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": "NTLM , digest ,"}, want: []string{"CONNECT ", "CONNECT " + utf8}},
 		// The JDK splits the list at commas only: " digest" names no scheme.
-		{name: "Mill CONNECT: a space before Digest", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": " digest ,"}, want: []string{"CONNECT " + latin1}},
-		{name: "Mill CONNECT: Digest disabled for plain requests only", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{"CONNECT " + latin1}},
+		{name: "Mill CONNECT: a space before Digest", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.tunneling.disabledSchemes": " digest ,"}, want: []string{"CONNECT "}},
+		{name: "Mill CONNECT: Digest disabled for plain requests only", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{"CONNECT "}},
 		// scala-cli's native image reads no such property.
-		{name: "scala-cli: Digest disabled", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{latin1}},
+		{name: "scala-cli: Digest disabled", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"jdk.http.auth.proxying.disabledSchemes": "Digest"}, want: []string{""}},
+		// -Dhttp.auth.preference picks the scheme the JDK answers first;
+		// Negotiate then sends nothing without a Kerberos login. The native
+		// scala-cli ignores it (#111; observed with Mill 1.4.1, scala-cli
+		// 1.20.0 and JDK 21.0.13 and 25 through a logging proxy).
+		{name: "Mill: Basic preferred to Digest", tool: "mill", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "basic"}, want: []string{"", utf8}, ok: true},
+		{name: "Mill CONNECT: Basic preferred to Digest", tool: "mill", scheme: "https", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "BASIC"}, want: []string{"CONNECT ", "CONNECT " + utf8}},
+		{name: "Mill: Negotiate preferred", tool: "mill", challenge: "Negotiate\n" + utf8Challenge, jvm: model.JVMProperties{"http.auth.preference": "spnego"}, want: []string{""}},
+		{name: "scala-cli ignores the preference", tool: "scala-cli", challenge: digestFirst, jvm: model.JVMProperties{"http.auth.preference": "basic"}, want: []string{""}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := ""
@@ -493,6 +504,36 @@ func TestProxyCredentialsOnTheWire(t *testing.T) {
 			}
 			if got := seen(); !slices.Equal(got, tc.want) {
 				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// HttpURLConnection keeps the credentials a proxy took for that proxy, and
+// sends them with every later request through it, to any host: the second
+// repository gets them at once (#111; observed with JDK 21.0.13 and 25,
+// plain and CONNECT, and with scala-cli 1.20.0 through a logging proxy).
+func TestProxyCredentialsKeptForTheProxy(t *testing.T) {
+	clearProxyEnv(t)
+	latin1 := wireHex(latin1Bytes, wireUser, wirePass)
+	for _, scheme := range []string{"http", "https"} {
+		t.Run(scheme, func(t *testing.T) {
+			p, seen := wireProxy(t, `Basic realm="proxy"`, latin1)
+			pu, _ := url.Parse(p.URL)
+			props := model.JVMProperties{"http.nonProxyHosts": "", "http.proxyProtocol": "http", "jdk.http.auth.tunneling.disabledSchemes": ""}
+			for _, s := range []string{"http", "https"} {
+				props[s+".proxyHost"], props[s+".proxyPort"] = pu.Hostname(), pu.Port()
+				props[s+".proxyUser"], props[s+".proxyPassword"] = wireUser, wirePass
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", Build: &model.BuildConfig{ProxyProperties: props}})
+			c.Versions(t.Context(), model.Repository{ID: "a", URL: scheme + "://a.example.invalid/m2/"}, "g", "a")
+			c.Versions(t.Context(), model.Repository{ID: "b", URL: scheme + "://b.example.invalid/m2/"}, "g", "a")
+			want := []string{"", latin1, latin1}
+			if scheme == "https" {
+				want = []string{"CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}
+			}
+			if got := seen(); len(got) < 3 || !slices.Equal(got[:2], want[:2]) || !slices.Contains(got[2:], want[2]) || slices.Contains(got[2:], want[0]) {
+				t.Errorf("proxy saw %q, want %q", got, want)
 			}
 		})
 	}

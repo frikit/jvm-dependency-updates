@@ -211,7 +211,7 @@ func FuzzChallengeReaders(f *testing.F) {
 		for _, h2 := range []bool{false, true} {
 			jdkBasic(fields, h2)
 		}
-		c := urlConnChallenges(fields, []string{"digest"})
+		c := urlConnChallenges(fields, []string{"digest"}, "")
 		c.utf8()
 		// Realms are read one character a byte (headerChars).
 		if r := c.realm(); r != "" && !strings.Contains(headerChars(strings.ReplaceAll(s, "\t", " ")), r) {

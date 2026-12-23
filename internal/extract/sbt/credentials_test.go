@@ -48,7 +48,7 @@ func TestReadCredentials(t *testing.T) {
 			{"host":"","realm":"x","username":"w","password":"q"},
 			{"host":"b.example.com","realm":"x","username":"","password":"q"}
 		]`), []model.Credential{
-			// The host keeps its case, which sbt compares (#104).
+			// The host keeps its case, which sbt compares (#104, #111).
 			cred("Repo.Example.com", "u", "p", "sbt's credentials for host Repo.Example.com (realm Artifactory Realm)"),
 			cred("a.example.com", "v", "", "sbt's credentials for host a.example.com"),
 			// The same user and password for another realm answer that realm
@@ -228,7 +228,8 @@ func TestIntegrationProxyProperties(t *testing.T) {
 	}
 	const password = "proxy-secret-5d1a"
 	options := "-Dhttps.proxyHost=global.example\n-Dhttps.proxyPort=3128 # the proxy\n-Dhttps.proxyPassword=" + password +
-		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n-DsocksProxyVersion=4\n-Duser.name=socks-user\n-Dlmcoursier.internal.shaded.coursier.max-http-retry-after=30s\n"
+		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n-DsocksProxyVersion=4\n-Duser.name=socks-user\n-Dlmcoursier.internal.shaded.coursier.max-http-retry-after=30s\n" +
+		"-Dhttp.auth.preference=basic\n-Djdk.http.auth.tunneling.disabledSchemes=\n"
 	for _, version := range []string{"1.9.9", "2.1.1"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
@@ -267,7 +268,9 @@ func TestIntegrationProxyProperties(t *testing.T) {
 				p.Build.ProxyProperties["https.proxyPort"] != "3128" || p.Build.ProxyProperties["https.proxyPassword"] != password ||
 				p.Build.ProxyProperties["socksProxyVersion"] != "4" || p.Build.ProxyProperties["user.name"] != "socks-user" ||
 				// coursier's retry settings too (#44).
-				runtime.GOOS != "windows" && p.Build.ProxyProperties["lmcoursier.internal.shaded.coursier.max-http-retry-after"] != "30s" {
+				runtime.GOOS != "windows" && p.Build.ProxyProperties["lmcoursier.internal.shaded.coursier.max-http-retry-after"] != "30s" ||
+				// The JDK's authentication settings, for Ivy (#111).
+				runtime.GOOS != "windows" && (p.Build.ProxyProperties["http.auth.preference"] != "basic" || !hasKey(p.Build.ProxyProperties, "jdk.http.auth.tunneling.disabledSchemes")) {
 				t.Fatalf("proxy properties %v", p.Build)
 			}
 			exported, _ := json.Marshal(p)
@@ -396,4 +399,10 @@ func TestIntegrationLoadFailureMasked(t *testing.T) {
 			}
 		})
 	}
+}
+
+// hasKey reports whether props sets name, also to "".
+func hasKey(props model.JVMProperties, name string) bool {
+	_, ok := props[name]
+	return ok
 }

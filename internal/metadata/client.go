@@ -254,6 +254,11 @@ func (c *Client) init() {
 			}
 			return pc
 		}
+		if _, text, ok := strings.Cut(resp.Status, " "); tracked && resp.StatusCode != http.StatusOK && ok {
+			// The proxy took the credentials and refused the tunnel: the
+			// error net/http gives, marked as an answer (roundTrip).
+			return &proxyRefusedError{text}
+		}
 		return nil
 	}
 	c.useProxy = newUseProxyTransport(t)
@@ -353,6 +358,7 @@ func (c *Client) init() {
 	if c.opts.Tool == "bazel" {
 		wo.bazelResolver = c.opts.BazelResolver
 	}
+	wo.authPref = c.settings.authPref
 	if c.opts.Tool == "bazel" && c.opts.Build != nil {
 		for _, r := range c.opts.Build.BazelResolvers {
 			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
@@ -491,7 +497,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return r.base(req)
 	}
 	id, _ := req.Context().Value(repoIDKey{}).(string)
-	rt, err := r.c.settings.route(req.URL, id)
+	repo, ok := req.Context().Value(repoCtxKey{}).(model.Repository)
+	if !ok {
+		repo = model.Repository{ID: id}
+	}
+	rt, err := r.c.settings.routeFor(req.URL, repo)
 	if err != nil {
 		if req.Body != nil {
 			req.Body.Close()
@@ -500,10 +510,18 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
 	d := rt.http
-	if d == nil || d.proxy.User == nil {
+	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
 	}
 	charsetKey := r.c.proxyCharsetKey(req.URL.Scheme, d.proxy.Host)
+	// Credentials picked by the proxy's challenge (proxyDef.answer) go
+	// in d, the request's own copy, once the proxy asks.
+	answers := func(challenges []string) bool {
+		if d.answer != nil {
+			d.proxy.User = d.answer(challenges)
+		}
+		return d.proxy.User != nil
+	}
 	// Credentials that wait for the proxy to ask (proxyChallenge) are
 	// withheld from the first request, and sent when it answers 407.
 	asked := id + "\x00" + d.proxy.Host
@@ -542,6 +560,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 				asked += "\x00" + repo.URL
 			}
 		}
+	}
+	// HttpURLConnection too, and then keeps them for the proxy, whatever
+	// the repository.
+	if mode == challengeJVM {
+		mode, held, asked = challengeOnce, true, "\x00"+d.proxy.Host
 	}
 	withhold := mode == challengeEach
 	if mode == challengeOnce {
@@ -601,7 +624,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			if !errors.As(err, &pc) {
 				return resp, err
 			}
-			if !pc.basic {
+			if !pc.basic || !answers(pc.challenges) {
+				if pc.basic && d.answer != nil {
+					pc.note = ivyProxyUnanswered
+				}
 				return nil, pc
 			}
 			if held {
@@ -611,7 +637,11 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 			answer = r.c.proxyAnswer(req.Context(), "https", pc.challenges, false)
 		}
 		resp, err := resend(r.base(with(connectSent, answer)))
-		settle(err == nil || errors.As(err, &pc), err != nil)
+		// A proxy that answers otherwise than 407 took the credentials,
+		// also when it refuses the tunnel (HttpURLConnection keeps them
+		// then too; observed with JDK 21.0.13 and 25 and a 502).
+		var refused *proxyRefusedError
+		settle(err == nil || errors.As(err, &pc) || errors.As(err, &refused), err != nil && refused == nil)
 		return resp, err
 	}
 	// Through the proxy: the request carries the credentials, on a copy
@@ -639,7 +669,8 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	}
 	resp, err = send(first)
 	sent := !withhold
-	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) {
+	if withhold && is407() && r.c.requestWire(req.Context()).forProxy(d).asksForBasic(resp.Header.Values("Proxy-Authenticate"), resp.ProtoMajor == 2) &&
+		answers(resp.Header.Values("Proxy-Authenticate")) {
 		if held {
 			r.c.noteProxyChallenge(req.Context(), charsetKey, resp)
 		}
@@ -685,6 +716,13 @@ const (
 	connectSent
 )
 
+// proxyRefusedError is a proxy's answer other than 200 or 407 to a CONNECT
+// whose credentials wait for the proxy to ask. Its message is the one
+// net/http gives.
+type proxyRefusedError struct{ text string }
+
+func (e *proxyRefusedError) Error() string { return e.text }
+
 // proxyChallengeError is a proxy's 407 to a CONNECT, with its challenges.
 // Its message is the one net/http gives.
 type proxyChallengeError struct {
@@ -696,13 +734,40 @@ type proxyChallengeError struct {
 	basic bool
 	// auth is the Proxy-Authorization the CONNECT carried, "" for none.
 	auth string
+	// note says why nothing answered them, if not that.
+	note string
 }
 
+// ivyProxyUnanswered says why Ivy over HttpClient sent a proxy nothing
+// (settings.ivyProxyAnswer).
+const ivyProxyUnanswered = "Ivy over HttpClient answers a proxy only with its <credentials> for the proxy's host, in lower case, and the realm of its Basic challenge, and with nothing when it can answer its Digest challenge, so it sends nothing here, and neither does jvmup"
+
 func (e *proxyChallengeError) Error() string {
+	if e.note != "" {
+		return e.text + " (" + e.note + ")"
+	}
 	if !e.sent && !e.basic {
 		return e.text + " (" + unsentProxyScheme(e.challenges) + ")"
 	}
 	return e.text
+}
+
+// urlConnNote says why Ivy over the JDK sends cred to a repository that
+// offers Basic authentication: HttpURLConnection answers another scheme
+// (urlConnChallenges).
+func urlConnNote(cred server, c urlConnChallenge) string {
+	name := c.scheme
+	switch name {
+	case "digest", "negotiate", "kerberos":
+		name = strings.ToUpper(name[:1]) + name[1:]
+	case "ntlm":
+		name = "NTLM"
+	}
+	why := "which Ivy uses rather than Basic"
+	if c.preferred {
+		why = "which -Dhttp.auth.preference makes the JDK answer rather than Basic"
+	}
+	return fmt.Sprintf("credentials from %s not sent: the repository offers %s authentication, %s and jvmup cannot send", cred.source, name, why)
 }
 
 // unsentProxyScheme explains why jvmup did not answer a proxy's 407 whose
@@ -1270,11 +1335,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			// The JDK's HttpURLConnection, or Apache HttpClient, which
 			// answers a field that starts with Basic however the rest is
 			// written (#98).
-			jdk := urlConnChallenges(challenges, nil)
+			jdk := urlConnChallenges(challenges, nil, w.authPref)
 			realm, basic := jdk.realm(), jdk.isBasic()
 			hc := repo.Client == model.ClientIvyHTTPClient
 			var hcChallenges map[string]httpClientChallenge
 			if hc {
+				// net/http drops white space at the end of a header, which
+				// HttpClient keeps in a quoted realm without its end
+				// (Basic realm="corp<space> asks for "corp "): jvmup cannot
+				// see it, and the raw header is not available (#111;
+				// observed with Ivy 2.6.0 and HttpClient 4.5.14).
 				hcChallenges = httpClientChallenges(challenges)
 				var b httpClientChallenge
 				b, basic = hcChallenges["basic"]
@@ -1286,10 +1356,19 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				break
 			}
 			at := effectiveURL(resp, u)
-			ic, ok, realms := c.settings.ivyFor(at, realm)
-			if !cred.sends() && len(realms) == 0 {
-				// No entry for the host that asks: nothing to send or say.
-				break
+			host := ivyHost(at, hc)
+			ic, ok, realms := c.settings.ivyFor(host, realm)
+			if len(realms) == 0 {
+				// No entry for the host that asks: nothing to send, and
+				// nothing to say unless the entries name it in another case
+				// (for sbt, sbtPortNote says so).
+				if hosts := c.settings.ivyEntryHosts(host); len(hosts) > 0 && c.settings.tool != "sbt" {
+					note, cred = ivyHostNote(hosts, host, hc), server{}
+					break
+				}
+				if !cred.sends() {
+					break
+				}
 			}
 			if !cred.sends() {
 				cred.source = "Ivy's credentials for " + at.Hostname()
@@ -1304,7 +1383,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// 4.5) and falls back to Basic when it cannot answer Digest; a
 				// Digest challenge without parameters
 				// (DigestScheme.processChallenge) ends the authentication.
-				_, digestEntry, _ := c.settings.ivyFor(at, ivyRealm(digest.realm()))
+				_, digestEntry, _ := c.settings.ivyFor(host, ivyRealm(digest.realm()))
 				if !basic || digest.empty || digestEntry && httpClientDigest(digest) {
 					note, cred = digestNote, server{}
 					break
@@ -1312,11 +1391,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			} else if !hc && jdk.hasBasic && !basic && jdk.scheme != "" {
 				// The JDK picks Digest, else NTLM, whatever its entries, and
 				// sent nothing (observed with Ivy 2.6.0; NTLM with JDK 21.0.13
-				// and 25).
-				if jdk.scheme == "ntlm" {
-					digestNote = strings.Replace(digestNote, "Digest", "NTLM", 1)
-				}
-				note, cred = digestNote, server{}
+				// and 25), or the scheme -Dhttp.auth.preference names
+				// (Negotiate without a Kerberos login sends nothing) (#111).
+				note, cred = urlConnNote(cred, jdk), server{}
 				break
 			}
 			if !basic || !ok {
@@ -1348,8 +1425,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			// Another URL (after a redirect) that asks again is answered
 			// again, unless the answer would be the same: the same host,
-			// port and realm.
-			if strings.EqualFold(effectiveURL(resp, u).Host, at.Host) && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil).realm()) == realm {
+			// as Ivy looks it up, case and all (#111), port and realm.
+			if effectiveURL(resp, u).Host == at.Host && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
 				break
 			}
 			cred = server{}
@@ -1474,13 +1551,19 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))
 	}
 	if resp.StatusCode == http.StatusProxyAuthRequired {
-		hint = c.settings.proxyHint(u, repo.ID)
-		rt, _ := c.settings.route(u, repo.ID)
-		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuth(u, repo.ID, w.proxyHeld) {
+		hint = c.settings.proxyHintFor(u, repo)
+		rt, _ := c.settings.routeFor(u, repo)
+		if ch := resp.Header.Values("Proxy-Authenticate"); !w.forProxy(rt.http).asksForBasic(ch, resp.ProtoMajor == 2) && c.settings.withholdsProxyAuthFor(u, repo, w.proxyHeld) {
 			if hint == "" {
 				hint = " ()"
 			}
 			hint = strings.TrimSuffix(hint, ")") + "; " + unsentProxyScheme(ch) + ")"
+			hint = strings.Replace(hint, "(; ", "(", 1)
+		} else if rt.http != nil && rt.http.answer != nil && rt.http.answer(ch) == nil {
+			if hint == "" {
+				hint = " ()"
+			}
+			hint = strings.TrimSuffix(hint, ")") + "; " + ivyProxyUnanswered + ")"
 			hint = strings.Replace(hint, "(; ", "(", 1)
 		}
 	}
@@ -1742,6 +1825,16 @@ func heldNote(cred server, realm string) string {
 
 // ivyNote explains Ivy credentials that were not sent: no entry of the
 // host has the challenge's realm. Realms are not secrets.
+// ivyHostNote says why Ivy sends none of its entries whose hosts (hosts)
+// are the host it asks for (host) in another case.
+func ivyHostNote(hosts []string, host string, httpClient bool) string {
+	how := "as the repository's URL writes it"
+	if httpClient {
+		how = "in lower case, as Apache HttpClient asks for it"
+	}
+	return fmt.Sprintf("Ivy's credentials for host %s not sent: Ivy looks the host up case-sensitively, %s, and asked for %s", strings.Join(hosts, ", "), how, host)
+}
+
 func ivyNote(cred server, realms []string, realm string, basic, sbt bool) string {
 	quoted := make([]string, len(realms))
 	for i, r := range realms {
@@ -1809,9 +1902,9 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	u = w.under(u, query, false, append(parts, "maven-metadata.xml")...)
 	resp, hint, err := c.get(ctx, repo, declared, u)
 	if err != nil {
-		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(u, repo.ID)
+		message := "metadata request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(u, repo)
 		if errors.Is(err, context.DeadlineExceeded) {
-			message = "metadata request timed out" + c.settings.proxyHint(u, repo.ID)
+			message = "metadata request timed out" + c.settings.proxyHintFor(u, repo)
 		}
 		if errors.Is(err, context.Canceled) {
 			message = "metadata request canceled"
@@ -1901,7 +1994,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 	listing := *dir
 	resp, hint, err := c.get(ctx, repo, declared, &listing)
 	if err != nil {
-		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHint(&listing, repo.ID), cause: err}
+		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(&listing, repo), cause: err}
 	}
 	defer resp.Body.Close()
 	switch resp.StatusCode {

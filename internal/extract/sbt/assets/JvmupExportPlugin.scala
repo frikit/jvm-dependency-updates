@@ -287,14 +287,16 @@ object JvmupCredentials {
 // JDK's redirect limit, which Ivy's requests follow, wherever
 // the launcher took them from (.jvmopts, .sbtopts, the global sbtopts,
 // JAVA_OPTS, SBT_OPTS), written to a file jvmup created for them: they may
-// hold a proxy password. jvmup reads the same keys (extract.ProxyKeys and
-// extract.CoursierRetryKeys).
+// hold a proxy password. With them the JDK's authentication settings, which
+// Ivy (useCoursier := false) answers challenges with. jvmup reads the same
+// keys (extract.ProxyKeys, extract.JDKAuthKeys and extract.CoursierRetryKeys).
 object JvmupProxy {
   private val keys = Seq(
     "https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
     "https.proxyUser", "https.proxyPassword", "http.proxyUser", "http.proxyPassword",
     "proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
-    "user.name", "java.home", "http.maxRedirects"
+    "user.name", "java.home", "http.maxRedirects",
+    "jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes", "http.auth.preference"
   ) ++ Seq(
     // coursier's retry settings, under the names sbt's shaded coursier
     // reads (extract.CoursierRetryKeys).

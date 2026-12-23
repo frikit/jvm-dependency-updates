@@ -118,7 +118,7 @@ func TestURLConnChallenges(t *testing.T) {
 		{[]string{`Basicx realm="r"`}, "", "", ""},
 		{nil, "", "", ""},
 	} {
-		c := urlConnChallenges(tc.fields, nil)
+		c := urlConnChallenges(tc.fields, nil, "")
 		cs, _ := c.params.value("charset")
 		if c.scheme != tc.scheme || c.realm() != tc.realm || cs != tc.charset {
 			t.Errorf("%q: %q realm %q charset %q, want %q %q %q", tc.fields, c.scheme, c.realm(), cs, tc.scheme, tc.realm, tc.charset)
@@ -126,6 +126,53 @@ func TestURLConnChallenges(t *testing.T) {
 		if c.utf8() != (tc.scheme == "basic" && tc.charset == "UTF-8") {
 			t.Errorf("%q: UTF-8 %v", tc.fields, c.utf8())
 		}
+	}
+}
+
+// -Dhttp.auth.preference makes HttpURLConnection answer the scheme it
+// names when it is offered and not disabled, before its own order;
+// spnego and kerberos name Negotiate, which then needs no Kerberos login
+// to be chosen, so without one nothing is sent (#111; observed with JDK
+// 21.0.13 and 25 through a logging repository and proxy).
+func TestURLConnAuthPreference(t *testing.T) {
+	digestBasic := []string{`Digest realm="d", nonce="n"`, `Basic realm="b"`}
+	for _, tc := range []struct {
+		pref     string
+		fields   []string
+		disabled []string
+		scheme   string
+	}{
+		{"", digestBasic, nil, "digest"},
+		{"BASIC", digestBasic, nil, "basic"},
+		{"basic", digestBasic, []string{"basic"}, "digest"},
+		{"digest", []string{`Basic realm="b"`}, nil, "basic"},
+		{"foo", digestBasic, nil, "digest"},
+		{"ntlm", []string{`NTLM`, `Basic realm="b"`}, nil, "ntlm"},
+		{"basic", []string{`NTLM`, `Basic realm="b"`}, nil, "basic"},
+		{"negotiate", []string{`Negotiate`, `Basic realm="b"`}, nil, "negotiate"},
+		{"SPNEGO", []string{`Negotiate`, `Basic realm="b"`}, nil, "negotiate"},
+		{"Kerberos", []string{`Negotiate`, `Basic realm="b"`}, nil, "negotiate"},
+		// kerberos names Negotiate, not the Kerberos scheme.
+		{"kerberos", []string{`Kerberos`, `Basic realm="b"`}, nil, "basic"},
+		{"bearer", []string{`Bearer realm="t"`, `Basic realm="b"`}, nil, "bearer"},
+		{"bäsic", digestBasic, nil, "digest"},
+		{"\u20ac", []string{"\xe2\x82\xac", `Basic realm="b"`}, nil, "basic"},
+	} {
+		pref := jdkAuthPreference(map[string]jvmProperty{"http.auth.preference": {tc.pref, "JAVA_TOOL_OPTIONS"}})
+		c := urlConnChallenges(tc.fields, tc.disabled, pref)
+		if c.scheme != tc.scheme || c.preferred != (tc.scheme != "" && pref == tc.scheme) {
+			t.Errorf("%q with %q: %q (preferred %v), want %q", tc.pref, tc.fields, c.scheme, c.preferred, tc.scheme)
+		}
+		if c.realm() != "b" && !slices.Contains(tc.disabled, "basic") {
+			t.Errorf("%q with %q: realm %q, want the Basic challenge's", tc.pref, tc.fields, c.realm())
+		}
+	}
+	// A system property only: net.properties does not set it.
+	if p := jdkAuthPreference(map[string]jvmProperty{"http.auth.preference": {"basic", "/jdk/conf/net.properties, the " + netPropertiesSuffix}}); p != "" {
+		t.Errorf("from net.properties: %q", p)
+	}
+	if p := jdkAuthPreference(nil); p != "" {
+		t.Errorf("unset: %q", p)
 	}
 }
 

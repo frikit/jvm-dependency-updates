@@ -46,16 +46,27 @@ type proxyDef struct {
 	challenge proxyChallenge
 	// disabledSchemes are the schemes (lower case) the JDK's
 	// HttpURLConnection does not answer this proxy with
-	// (jdkDisabledSchemes), for coursier's proxy Authenticator on a JVM.
+	// (jdkDisabledSchemes), for coursier's proxy Authenticator on a JVM
+	// and Ivy over the JDK.
 	disabledSchemes []string
+	// ivyUser is what Ivy over the JDK answers this proxy with
+	// (ivyProxyAuth), and ivyNoAuth why it answers nothing; the
+	// repositories Ivy reads get them in place of proxy.User and noAuth
+	// (settings.routeFor).
+	ivyUser   *url.Userinfo
+	ivyNoAuth string
+	// answer, when set, gives the credentials for the challenges of the
+	// proxy's 407, nil for none: Ivy over HttpClient picks its entry by
+	// the challenge's realm (settings.ivyProxyAnswer).
+	answer func(challenges []string) *url.Userinfo
 }
 
 // proxyChallenge says when a proxy's credentials go with a request.
 type proxyChallenge int
 
 const (
-	// preemptive: with every request (coursier, sbt, Wagon), unless the tool
-	// holds them back (wire.proxyHeld: Gradle, and Bazel's maven and gradle
+	// preemptive: with every request (Wagon), unless the tool holds them
+	// back (wire.proxyHeld: Gradle, and Bazel's maven and gradle
 	// resolvers).
 	preemptive proxyChallenge = iota
 	// challengeOnce: after the proxy answered a request without them with
@@ -69,6 +80,15 @@ const (
 	// -Dhttp(s).proxyUser; observed with Maven 3.10.3: a proxy that does
 	// not ask never sees them).
 	challengeEach
+	// challengeJVM: after the proxy's first 407 that HttpURLConnection
+	// answers with Basic (urlConnChallenges), in the charset that
+	// challenge asks for, then with every later request through that
+	// proxy, to any repository: the JVM's authentication cache, keyed by
+	// the proxy's host and port, which HttpURLConnection fills once the
+	// proxy took the credentials. coursier's proxy Authenticator (observed
+	// with Mill 1.4.1 and scala-cli 1.20.0, and rules_jvm_external 6.7,
+	// through a logging proxy; JDK 21.0.13 and 25 for a CONNECT too) (#111).
+	challengeJVM
 )
 
 // socks reports whether d is a SOCKS proxy.
@@ -981,8 +1001,10 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 // to (gradleProxyAuth); Mill and scala-cli
 // send what coursier's proxy Authenticator gives (coursierProxyAuth), so do
 // Pants and rules_jvm_external through coursier's launcher, as far as the
-// JDK lets Basic authentication through (basicDisabled). The
-// JVM itself, sbt and the other tools send none, to any proxy, and no tool
+// JDK lets Basic authentication through (basicDisabled). Ivy (Ant, Groovy
+// Grape, sbt's Ivy) answers with ivyUser or its own entries, for the
+// repositories it reads (settings.routeFor). The JVM itself, sbt's
+// coursier and the other tools send none, to any proxy, and no tool
 // sends java.net.socks.username: the JDK offers a SOCKS5 proxy the user
 // name with no password.
 //
@@ -1004,12 +1026,12 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			from := scheme + ".proxyHost"
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
-				d.proxy.User = coursierProxyAuth(props, props[from].value, d.proxy.Port())
+				d.proxy.User, d.challenge = coursierProxyAuth(props, props[from].value, d.proxy.Port()), challengeJVM
 			}
 		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
-				d.proxy.User = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port())
+				d.proxy.User, d.challenge = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port()), challengeJVM
 			}
 		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
@@ -1019,8 +1041,11 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		if tool == "gradle" {
 			d.proxy.User, d.noAuth = gradleProxyAuth(props, scheme, d.proxy)
 		}
-		if jdkAuthSchemeTools[tool] {
+		if jdkAuthSchemeTools[tool] || ivyProxyTools[tool] {
 			_, d.disabledSchemes = jdkDisabledSchemes(props, scheme)
+		}
+		if ivyProxyTools[tool] && d.proxy.Scheme == "http" {
+			d.ivyUser, d.ivyNoAuth = ivyProxyAuth(props, scheme)
 		}
 		if d.proxy.User != nil && jdkAuthSchemeTools[tool] {
 			if name, off := basicDisabled(props, scheme); off {
@@ -1035,6 +1060,37 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 		defs = append(defs, d)
 	}
 	return defs
+}
+
+// ivyProxyAuth is what Ivy's IvyAuthenticator, over the JDK, answers an
+// HTTP proxy with for a repository of scheme: -Dhttp.proxyUser and
+// -Dhttp.proxyPassword ("" when not set), as written, for http and https
+// repositories alike, when the user is not blank (String.trim); never the
+// https.* ones. The JDK then answers only a Basic challenge it does not
+// disable (jdkDisabledSchemes): through a tunnel, not by default. Observed
+// with Ivy 2.6.0 over JDK 21.0.13 and 25 through a logging proxy; sbt's
+// Ivy 2.3.0-sbt-77cc781 reads the same properties, by its bytecode
+// (#111). noAuth says why nothing is sent, for HTTP 407.
+func ivyProxyAuth(props map[string]jvmProperty, scheme string) (user *url.Userinfo, noAuth string) {
+	system := func(name string) (jvmProperty, bool) {
+		p, ok := props[name]
+		return p, ok && !isNetProperty(p)
+	}
+	name, ok := system("http.proxyUser")
+	if !ok || strings.TrimFunc(name.value, func(r rune) bool { return r <= ' ' }) == "" {
+		if p, ok := system("https.proxyUser"); ok && p.value != "" {
+			return nil, "Ivy answers a proxy with -Dhttp.proxyUser only, not -Dhttps.proxyUser (" + p.source + ")"
+		}
+		return nil, ""
+	}
+	if prop, off := basicDisabled(props, scheme); off {
+		if p, ok := props[prop]; ok {
+			return nil, "Ivy's -Dhttp.proxyUser (" + name.source + ") is not sent, as -D" + prop + " (" + p.source + ") disables Basic authentication"
+		}
+		return nil, "the JDK does not send Ivy's -Dhttp.proxyUser (" + name.source + ") through a tunnel: " + prop + " disables Basic authentication by default"
+	}
+	pass, _ := system("http.proxyPassword")
+	return url.UserPassword(name.value, pass.value), ""
 }
 
 // gradleProxyAuth is what Gradle (9.9.4) sends to the HTTP proxy p, which
@@ -1131,6 +1187,21 @@ func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string,
 // proxy); Pants' native coursier launcher is taken to do the same (not
 // checked).
 var jdkAuthSchemeTools = map[string]bool{"mill": true, "bazel": true}
+
+// ivyProxyTools are the tools that read repositories with Ivy, whose
+// IvyAuthenticator (over the JDK) answers a proxy with -Dhttp.proxyUser,
+// and whose Ivy over Apache HttpClient answers it with its own entries
+// (settings.routeFor).
+var ivyProxyTools = map[string]bool{"ant": true, "scripts": true, "sbt": true}
+
+// jdkAuthPrefTools are the tools whose JVM's HttpURLConnection reads
+// -Dhttp.auth.preference (jdkAuthPreference): coursier's proxy
+// Authenticator in Mill (checked with 1.4.1 through a logging proxy) and
+// rules_jvm_external's coursier.jar, and Ivy over the JDK in Ant, Groovy
+// Grape and sbt (Ivy 2.6.0 checked). The native scala-cli answers Digest
+// whatever it says (checked with 1.20.0); Pants' native coursier is taken
+// to do the same (not checked) (#111).
+var jdkAuthPrefTools = map[string]bool{"mill": true, "ant": true, "scripts": true, "sbt": true}
 
 // basicDisabled reports whether the JDK's HttpURLConnection refuses Basic
 // authentication to an HTTP proxy for a repository of scheme
@@ -1382,6 +1453,11 @@ func (s *settings) mavenProxies() []proxyDef {
 // proxyHint says which proxy a request to u went through, or why none
 // did, for connection errors and HTTP 407. It never holds a password.
 func (s *settings) proxyHint(u *url.URL, repoID string) string {
+	return s.proxyHintFor(u, model.Repository{ID: repoID})
+}
+
+// proxyHintFor is proxyHint for repository repo (routeFor).
+func (s *settings) proxyHintFor(u *url.URL, repo model.Repository) string {
 	if s.proxyEnv {
 		if p, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && p != nil {
 			return " (through proxy " + p.Host + " from HTTPS_PROXY / HTTP_PROXY)"
@@ -1389,7 +1465,7 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 		return ""
 	}
 	// A route that cannot be used fails with its own message.
-	r, err := s.route(u, repoID)
+	r, err := s.routeFor(u, repo)
 	switch {
 	case err != nil:
 		return ""
@@ -1415,11 +1491,85 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 // credentials that wait for it to ask; held says that the tool holds every
 // proxy's credentials back (wire.proxyHeld).
 func (s *settings) withholdsProxyAuth(u *url.URL, repoID string, held bool) bool {
+	return s.withholdsProxyAuthFor(u, model.Repository{ID: repoID}, held)
+}
+
+// withholdsProxyAuthFor is withholdsProxyAuth for repository repo, whose
+// client may answer the proxy its own way (routeFor).
+func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held bool) bool {
 	if s.proxyEnv {
 		return false
 	}
-	r, err := s.route(u, repoID)
-	return err == nil && r.http != nil && r.http.proxy.User != nil && (held || r.http.challenge != preemptive)
+	r, err := s.routeFor(u, repo)
+	return err == nil && r.http != nil && (r.http.proxy.User != nil || r.http.answer != nil) && (held || r.http.challenge != preemptive)
+}
+
+// routeFor is route for repository repo: Ivy answers the HTTP proxy its own
+// way. Over the JDK with ivyUser (IvyAuthenticator), once the proxy asks
+// and then for every request through it, as HttpURLConnection keeps
+// credentials (challengeJVM). Over Apache HttpClient with its entry for
+// the proxy's host and the realm of the 407 (ivyProxyAnswer), for each
+// request again: Ivy gives each request a context of its own (observed
+// with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
+func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
+	r, err := s.route(u, repo.ID)
+	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
+		return r, err
+	}
+	d := *r.http
+	p := *d.proxy
+	d.proxy = &p
+	switch repo.Client {
+	case model.ClientIvy:
+		d.proxy.User, d.noAuth, d.challenge = d.ivyUser, d.ivyNoAuth, challengeJVM
+	case model.ClientIvyHTTPClient:
+		d.proxy.User, d.noAuth, d.challenge, d.disabledSchemes = nil, "", challengeEach, nil
+		d.answer, d.noAuth = s.ivyProxyAnswer(repo, d.proxy)
+	}
+	r.http = &d
+	return r, nil
+}
+
+// ivyProxyAnswer is how Ivy over Apache HttpClient answers the HTTP proxy
+// p for repository repo (IvyCredentialsProvider in Ivy 2.6.0): only when
+// Ivy has an entry for the repository's host as written
+// (hasCredentialsConfigured; ivyHost), with its entry for the proxy's host
+// in lower case and the realm of the proxy's Basic challenge, as
+// HttpClient reads it (httpClientChallenges); with nothing when it can
+// answer a Digest challenge, as for a repository. The proxy's
+// -Dhttp.proxyUser is not used (observed with Ivy 2.6.0 and HttpClient
+// 4.5.14 through a logging proxy, plain and CONNECT) (#111). noAuth says
+// why nothing can be sent, for HTTP 407.
+func (s *settings) ivyProxyAnswer(repo model.Repository, p *url.URL) (answer func([]string) *url.Userinfo, noAuth string) {
+	ru, err := url.Parse(strings.TrimSpace(repo.URL))
+	if err != nil {
+		return nil, ""
+	}
+	if _, _, realms := s.ivyFor(ivyHost(ru, false), ""); len(realms) == 0 {
+		return nil, "Ivy over HttpClient authenticates, to the proxy too, only requests to a host it has <credentials> for, written as the repository's URL writes it"
+	}
+	host := strings.ToLower(p.Hostname())
+	if _, _, realms := s.ivyFor(host, ""); len(realms) == 0 {
+		return nil, "Ivy over HttpClient answers a proxy only with its <credentials> for the proxy's host, in lower case, and it has none for " + host
+	}
+	return func(challenges []string) *url.Userinfo {
+		hc := httpClientChallenges(challenges)
+		b, ok := hc["basic"]
+		if !ok {
+			return nil
+		}
+		if dg, ok := hc["digest"]; ok {
+			_, entry, _ := s.ivyFor(host, ivyRealm(dg.realm()))
+			if dg.empty || entry && httpClientDigest(dg) {
+				return nil
+			}
+		}
+		cred, ok, _ := s.ivyFor(host, ivyRealm(b.realm()))
+		if !ok {
+			return nil
+		}
+		return url.UserPassword(cred.Username, cred.Password)
+	}, ""
 }
 
 // proxyName names a SOCKS proxy and where it was set.

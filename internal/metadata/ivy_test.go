@@ -1,12 +1,15 @@
 package metadata
 
 import (
+	"cmp"
 	"encoding/hex"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -179,6 +182,223 @@ func TestIvyHTTPClientDigestAlgorithms(t *testing.T) {
 			}
 			if len(tc.want) == 1 && (err == nil || !strings.Contains(err.Error(), "Digest")) {
 				t.Errorf("error %v, want it to name Digest", err)
+			}
+		})
+	}
+}
+
+// Over the JDK, Ivy answers the scheme -Dhttp.auth.preference names when the
+// repository offers it: Basic before Digest, nothing for Negotiate without
+// a Kerberos login. HttpClient does not read the property (#111; observed
+// with Ivy 2.6.0 over JDK 21.0.13 and over HttpClient 4.5.14).
+func TestIvyAuthPreference(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	creds := []model.Credential{
+		{Host: "127.0.0.1", Realm: "b", Username: "u", Password: "1", Ivy: true, Source: "ivysettings.xml"},
+		{Host: "127.0.0.1", Realm: "d", Username: "v", Password: "2", Ivy: true, Source: "ivysettings.xml"},
+	}
+	const digest = `Digest realm="d", nonce="n", algorithm=SHA-256`
+	for _, tc := range []struct {
+		name, opts, client, challenge string
+		want                          [][]string
+		note                          string
+	}{
+		{"Digest first", "", model.ClientIvy, digest + "\n" + `Basic realm="b"`, [][]string{nil}, "offers Digest authentication, which Ivy uses rather than Basic"},
+		{"basic preferred", "-Dhttp.auth.preference=Basic", model.ClientIvy, digest + "\n" + `Basic realm="b"`, [][]string{nil, {hexOf("u:1")}}, ""},
+		{"negotiate preferred", "-Dhttp.auth.preference=negotiate", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil},
+			"offers Negotiate authentication, which -Dhttp.auth.preference makes the JDK answer rather than Basic"},
+		{"spnego is negotiate", "-Dhttp.auth.preference=SPNEGO", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil}, "Negotiate"},
+		{"not offered", "-Dhttp.auth.preference=ntlm", model.ClientIvy, "Negotiate\n" + `Basic realm="b"`, [][]string{nil, {hexOf("u:1")}}, ""},
+		{"HttpClient ignores it", "-Dhttp.auth.preference=basic", model.ClientIvyHTTPClient, digest + "\n" + `Basic realm="b"`, [][]string{nil}, "Digest"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			srv, seen := ivyRepo(t, 401, tc.challenge)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: creds}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/", Client: tc.client}, "g", "a")
+			if got := seen(); len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				t.Errorf("Authorization %q, want %q first", got, tc.want)
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
+// Ivy keeps its entries by host as written and looks hosts up
+// case-sensitively: over the JDK the URL's host as written, over
+// HttpClient that host in lower case, once an entry names the URL's host
+// as written (#111; observed with Ivy 2.6.0 over JDK 21.0.13 and over
+// HttpClient 4.5.14).
+func TestIvyHostCase(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	entry := func(host, user string) model.Credential {
+		return model.Credential{Host: host, Realm: "b", Username: user, Password: "p", Ivy: true, Source: "ivysettings.xml"}
+	}
+	sent := func(user string) [][]string { return [][]string{nil, {hexOf(user + ":p")}} }
+	none := [][]string{nil}
+	for _, tc := range []struct {
+		name, client, host string
+		entries            []model.Credential
+		want               [][]string
+		note               string
+	}{
+		{"JDK: the host as written", model.ClientIvy, "LocalHost", []model.Credential{entry("LocalHost", "u")}, sent("u"), ""},
+		{"JDK: another case", model.ClientIvy, "LocalHost", []model.Credential{entry("localhost", "u")}, none,
+			"Ivy's credentials for host localhost not sent: Ivy looks the host up case-sensitively, as the repository's URL writes it, and asked for LocalHost"},
+		{"JDK: an entry in upper case", model.ClientIvy, "localhost", []model.Credential{entry("LOCALHOST", "u")}, none, "for host LOCALHOST not sent"},
+		{"HttpClient: lower case", model.ClientIvyHTTPClient, "localhost", []model.Credential{entry("localhost", "u")}, sent("u"), ""},
+		{"HttpClient: the lower-case entry answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u"), {Host: "localhost", Realm: "b", Username: "v", Password: "p", Ivy: true, Source: "src"}}, sent("v"), ""},
+		{"HttpClient: an entry as written never answers", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("LocalHost", "u")}, none,
+			"Ivy's credentials for host LocalHost not sent: Ivy looks the host up case-sensitively, in lower case, as Apache HttpClient asks for it, and asked for localhost"},
+		{"HttpClient: no entry for the host as written", model.ClientIvyHTTPClient, "LocalHost", []model.Credential{entry("localhost", "u")}, none, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen := ivyRepo(t, 401, `Basic realm="b"`)
+			_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: tc.entries}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://" + tc.host + ":" + port + "/m2/", Client: tc.client}, "g", "a")
+			got := seen()
+			if len(got) < len(tc.want) || !reflect.DeepEqual(got[:len(tc.want)], tc.want) {
+				t.Errorf("Authorization %q, want %q first", got, tc.want)
+			}
+			for _, a := range got {
+				if len(tc.want) == 1 && a != nil {
+					t.Errorf("Authorization %q, want none", got)
+					break
+				}
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+		})
+	}
+}
+
+// A redirect to the same host in another case asks Ivy again, for the
+// entry of that host as written (#111).
+func TestIvyHostCaseRedirect(t *testing.T) {
+	unsetRepoEnv(t, "corp")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host, _, _ := strings.Cut(r.Host, ":")
+		auth := basicHex(r.Header.Get("Authorization"))
+		mu.Lock()
+		seen = append(seen, host+" "+auth)
+		mu.Unlock()
+		switch {
+		case host == "LocalHost" && auth == hexOf("u:p"):
+			http.Redirect(w, r, "http://localhost:"+strings.Split(r.Host, ":")[1]+r.URL.Path, http.StatusFound)
+		case host == "localhost" && auth == hexOf("v:p"):
+			w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+		default:
+			w.Header().Set("WWW-Authenticate", `Basic realm="b"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := strings.Cut(strings.TrimPrefix(srv.URL, "http://"), ":")
+	entries := []model.Credential{
+		{Host: "LocalHost", Realm: "b", Username: "u", Password: "p", Ivy: true, Source: "ivysettings.xml"},
+		{Host: "localhost", Realm: "b", Username: "v", Password: "p", Ivy: true, Source: "ivysettings.xml"},
+	}
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant", Build: &model.BuildConfig{Credentials: entries}})
+	vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://LocalHost:" + port + "/m2/", Client: model.ClientIvy}, "g", "a")
+	mu.Lock()
+	defer mu.Unlock()
+	if err != nil || len(vs) != 1 || !slices.Contains(seen, "localhost "+hexOf("v:p")) {
+		t.Errorf("versions %v, %v; requests %q", vs, err, seen)
+	}
+}
+
+// Ivy answers a proxy's 407 its own way. Over the JDK, IvyAuthenticator
+// gives -Dhttp.proxyUser and -Dhttp.proxyPassword, for http and https
+// repositories, which the JDK sends only in answer to a Basic challenge it
+// does not disable (Basic through a tunnel by default), in the charset it
+// asks for, then with every request through that proxy. Over HttpClient,
+// Ivy answers with its entry for the proxy's host (lower case) and realm,
+// only for a repository whose host it has an entry for, in US-ASCII, and
+// again for each request (#111; observed with Ivy 2.6.0 over JDK 21.0.13
+// and 25 and over HttpClient 4.5.14 through a logging proxy).
+func TestIvyProxyCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "corp")
+	latin1, utf8, ascii := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass), wireHex(asciiBytes, wireUser, wirePass)
+	const plain, utf8Challenge = `Basic realm="proxy"`, `Basic realm="proxy", charset="UTF-8"`
+	repoEntry := model.Credential{Host: "repo.example.invalid", Realm: "r", Username: "ru", Password: "rp", Ivy: true, Source: "ivysettings.xml"}
+	proxyEntry := func(host, realm string) model.Credential {
+		return model.Credential{Host: host, Realm: realm, Username: wireUser, Password: wirePass, Ivy: true, Source: "ivysettings.xml"}
+	}
+	for _, tc := range []struct {
+		name, tool, client, scheme, opts, challenge, accept string
+		entries                                             func(proxyHost string) []model.Credential
+		want                                                []string // the first requests the proxy saw
+		later                                               string   // what every later request carries
+		note                                                string
+	}{
+		{name: "JDK", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: plain, accept: latin1, want: []string{"", latin1}, later: latin1},
+		{name: "JDK: UTF-8 when the proxy asks", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: utf8Challenge, accept: utf8, want: []string{"", utf8}, later: utf8},
+		{name: "JDK: the password defaults to empty", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, accept: wireHex(latin1Bytes, wireUser, ""), want: []string{"", wireHex(latin1Bytes, wireUser, "")}},
+		{name: "JDK: none to a proxy that does not ask", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser, want: []string{""}, later: ""},
+		{name: "JDK CONNECT: Basic disabled by default", client: model.ClientIvy, scheme: "https", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{"CONNECT "},
+			note: "the JDK does not send Ivy's -Dhttp.proxyUser (JAVA_TOOL_OPTIONS) through a tunnel: jdk.http.auth.tunneling.disabledSchemes disables Basic authentication by default"},
+		{name: "JDK CONNECT: Basic enabled", client: model.ClientIvy, scheme: "https", opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass + " -Djdk.http.auth.tunneling.disabledSchemes=", challenge: plain, accept: latin1, want: []string{"CONNECT ", "CONNECT " + latin1}},
+		{name: "JDK: Basic disabled for plain requests", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Djdk.http.auth.proxying.disabledSchemes=Basic", challenge: plain, want: []string{""},
+			note: "-Djdk.http.auth.proxying.disabledSchemes (JAVA_TOOL_OPTIONS) disables Basic authentication"},
+		{name: "JDK: not https.proxyUser", client: model.ClientIvy, opts: "-Dhttps.proxyUser=" + wireUser, challenge: plain, want: []string{""}, note: "not -Dhttps.proxyUser (JAVA_TOOL_OPTIONS)"},
+		{name: "JDK: a blank user", client: model.ClientIvy, opts: `"-Dhttp.proxyUser= "`, challenge: plain, want: []string{""}},
+		{name: "JDK: Basic preferred to Digest", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass + " -Dhttp.auth.preference=basic",
+			challenge: `Digest realm="d", nonce="n", algorithm=SHA-256` + "\n" + plain, accept: latin1, want: []string{"", latin1}},
+		{name: "sbt's Ivy", tool: "sbt", client: model.ClientIvy, opts: "-Dhttp.proxyUser=" + wireUser + " -Dhttp.proxyPassword=" + wirePass, challenge: plain, accept: latin1, want: []string{"", latin1}, later: latin1},
+		{name: "not sbt's coursier", tool: "sbt", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{""}},
+		{name: "not the Maven tasks' repositories", opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain, want: []string{""}},
+		{name: "HttpClient", client: model.ClientIvyHTTPClient, challenge: utf8Challenge, accept: ascii,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{"", ascii, "", ascii}},
+		{name: "HttpClient CONNECT", client: model.ClientIvyHTTPClient, scheme: "https", challenge: plain, accept: ascii,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{"CONNECT ", "CONNECT " + ascii}},
+		{name: "HttpClient: not -Dhttp.proxyUser", client: model.ClientIvyHTTPClient, opts: "-Dhttp.proxyUser=" + wireUser, challenge: plain,
+			entries: func(string) []model.Credential { return []model.Credential{repoEntry} }, want: []string{""}, note: "only with its <credentials> for the proxy's host"},
+		{name: "HttpClient: no entry for the repository's host", client: model.ClientIvyHTTPClient, challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{proxyEntry(h, "proxy")} }, want: []string{""}, note: "only requests to a host it has <credentials> for"},
+		{name: "HttpClient: another realm", client: model.ClientIvyHTTPClient, challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{""}, note: "and the realm of its Basic challenge"},
+		{name: "HttpClient CONNECT: another realm", client: model.ClientIvyHTTPClient, scheme: "https", challenge: plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "other")} }, want: []string{"CONNECT "}, note: "and the realm of its Basic challenge"},
+		{name: "HttpClient: Digest answered", client: model.ClientIvyHTTPClient, challenge: `Digest realm="proxy", nonce="n"` + "\n" + plain,
+			entries: func(h string) []model.Credential { return []model.Credential{repoEntry, proxyEntry(h, "proxy")} }, want: []string{""}, note: "when it can answer its Digest challenge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// A proxy that asks takes nothing but tc.accept.
+			p, seen := wireProxy(t, tc.challenge, cmp.Or(tc.accept, "none"))
+			pu, _ := url.Parse(p.URL)
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttps.proxyHost="+pu.Hostname()+" -Dhttps.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts= "+tc.opts)
+			var build *model.BuildConfig
+			if tc.entries != nil {
+				build = &model.BuildConfig{Credentials: tc.entries(pu.Hostname())}
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: cmp.Or(tc.tool, "ant"), Build: build})
+			repo := model.Repository{ID: "corp", URL: cmp.Or(tc.scheme, "http") + "://repo.example.invalid/m2/", Client: tc.client}
+			_, err := c.Versions(t.Context(), repo, "g", "a")
+			// A second lookup, for what goes with later requests.
+			c.Versions(t.Context(), repo, "g", "b")
+			got := seen()
+			if len(got) < len(tc.want) || !slices.Equal(got[:len(tc.want)], tc.want) {
+				t.Errorf("proxy saw %q, want %q first", got, tc.want)
+			} else if later := cmp.Or(tc.later, tc.want[0]); tc.later != "" || len(tc.want) == 1 {
+				for _, g := range got[len(tc.want):] {
+					if g != later {
+						t.Errorf("proxy saw %q, want %q after %q", got, later, tc.want)
+						break
+					}
+				}
+			}
+			if tc.note != "" && (err == nil || !strings.Contains(err.Error(), tc.note)) {
+				t.Errorf("error %v, want it to say %q", err, tc.note)
+			}
+			if err != nil && strings.Contains(err.Error(), "pé") {
+				t.Errorf("the error shows the password: %v", err)
 			}
 		})
 	}
