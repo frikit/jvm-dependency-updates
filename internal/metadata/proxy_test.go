@@ -119,7 +119,21 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("sbt", "https.proxyPort"); p.value != "1111" {
 		t.Errorf("sbt .sbtopts: %v", p)
 	}
+	// sbt.bat takes SBT_OPTS only when .sbtopts gives no option ("if not
+	// defined _SBT_OPTS if defined SBT_OPTS"), so that .jvmopts' host stays
+	// next to this .sbtopts; without the file SBT_OPTS wins there too (from
+	// the scripts of 1.9.7, 1.12.0 and 2.1.3) (#158).
 	env["SBT_OPTS"] = "-Dhttps.proxyHost=sbtopts.example"
+	want := jvmProperty{"sbtopts.example", "SBT_OPTS"}
+	if runtime.GOOS == "windows" {
+		want = jvmProperty{"jvmopts.example", ".jvmopts"}
+	}
+	if p := get("sbt", "https.proxyHost"); p != want {
+		t.Errorf("SBT_OPTS with .sbtopts: %v, want %v", p, want)
+	}
+	if err := os.Remove(filepath.Join(dir, ".sbtopts")); err != nil {
+		t.Fatal(err)
+	}
 	if p := get("sbt", "https.proxyHost"); p.value != "sbtopts.example" || p.source != "SBT_OPTS" {
 		t.Errorf("SBT_OPTS wins: %v", p)
 	}
