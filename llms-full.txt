@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.51.0
+VERSION=0.51.1
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.51.1-0.20261223120000-abcdef123456`.
+`0.51.2-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -5400,7 +5400,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.51.0
+          VERSION: 0.51.1
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5465,8 +5465,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.51.0/jvmup_0.51.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.51.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.51.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.51.1/jvmup_0.51.1_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.51.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.51.1_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7222,6 +7222,17 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.51.1 — 2026-12-23
+
+### Fixed
+
+- Gradle: an included build whose settings script moves its root project (`rootProject.projectDir = file('core')`) is now matched by its settings directory. It is named as the includer names it (`:lib`, not `:core`), and it no longer gets a false "was not configured" warning. When Gradle fails, it no longer counts as a build that had not reported its credentials.
+- Gradle: jvmup now finds the files the init script writes (nested exports, credentials, masked values, problems) even when the temp folder's path holds `[` or `]`. Before, a credential could be missed in that case and stay unmasked in Gradle's output.
+- Gradle: when the main build fails in its own configuration, the closing note no longer names an included build that did not fail (`jvmup: Gradle failed before it reported ...`). What that build reads is still masked, and the credentials it resolved are now masked too.
+- Gradle: when Gradle reports no credentials, a qualified version under a bare Groovy name (`2.5-Winter2024`) stays visible only when the property's name says it is a version (`guavaVersion`, `kotlin_version`). Plain dotted numbers stay visible under any name. A bare-named value that is the name of a project folder of the build, such as a project name used as `rootProject.name = appName`, is no longer masked.
+- Mill 1.0.x: header values (`//| repositories:`) are now read as Mill puts them in through Java's `appendReplacement` (`\x` gives `x`, `$1` a group). `WORKSPACE` comes only from the environment. A value Mill would fail on, or one that names `MILL_VERSION` when the Mill version is unknown, leaves the header unread.
+- Mill: when Mill fails or is stopped and its version is unknown, the text on each side of `${MILL_VERSION}` in `mill-jvm-opts` and `mill-opts` values is masked, each part on its own. Before, `${MILL_VERSION}` was put in as an empty string.
 
 ## 0.51.0 — 2026-12-23
 
