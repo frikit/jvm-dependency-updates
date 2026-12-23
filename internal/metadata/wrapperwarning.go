@@ -49,15 +49,13 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		}
 		if _, err := os.ReadDir(folder); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if !wrapperFolderShown(dist, filepath.Base(folder)) {
-				// Up to wrapper/dists, not filepath.Dir: on Windows a \ in the
-				// value splits the folder's name.
-				dists := filepath.Join("wrapper", "dists")
-				if i := strings.Index(folder, dists); i >= 0 {
-					folder = folder[:i+len(dists)]
+				// On Windows a \ in the value splits the folder's name, and
+				// filepath.Dir would keep its start.
+				if strings.Contains(dist, `\`) {
+					folder = "in the wrapper's cache"
 				} else {
-					folder = "wrapper/dists"
+					folder = "in " + filepath.Dir(folder)
 				}
-				folder = "in " + folder
 			}
 			return "the Maven wrapper's distribution folder " + folder + " cannot be listed, and no folder in it named by the hash of distributionUrl holds conf/settings.xml: jvmup reads no global settings for this build, so mirrors, servers and proxies that the wrapper's Maven reads there are not used"
 		}
