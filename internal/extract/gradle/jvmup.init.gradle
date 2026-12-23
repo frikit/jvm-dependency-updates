@@ -35,7 +35,8 @@ def secretsFile = { File dir ->
 
 // The values of the other credentials Gradle sends to the repositories (HTTP
 // header and AWS credentials, the password credentials of Ivy repositories),
-// for jvmup to mask in Gradle's output alone: they never reach the model.
+// for jvmup to mask in Gradle's output alone. The HTTP header credentials of a
+// Maven repository are also in the credentials file.
 def maskedFile = { File dir ->
     def out = new File(System.getProperty('jvmup.out'))
     new File(out.parentFile, nested ? 'masked-' + dir.canonicalPath.md5() + '.json' : 'masked.json')
@@ -422,7 +423,8 @@ def libraryDependencies(project) {
 // nor one of another credentials type (credentials(HttpHeaderCredentials)
 // with <name>Username and <name>Password set too), which would fail the
 // build for its own missing properties (providedCredentialsType).
-// HTTP header and AWS credentials are not returned (maskedCredentials).
+// HTTP header credentials are returned by headerCredentials, AWS credentials
+// not at all (maskedCredentials).
 // These are Gradle internals (checked with Gradle 8.5 to 9.9): a value held
 // by a provider of another kind, or a failure, is added to `problems` with
 // the class name only, never a message, which could quote a secret.
@@ -482,6 +484,52 @@ def providedCredentialsType(provider) {
     null
 }
 
+// Whether Gradle sends repo's HTTP header credentials: only when its
+// authentication { } holds an HttpHeaderAuthentication (observed with Gradle
+// 8.5 and 9.9.4 through a logging server: without one, no request carried the
+// header; with 9.9.4 a 401 then failed the request). Without one they still count as the
+// repository's credentials: Gradle keeps a proxy's answer for its later
+// requests (observed with 9.9.4).
+def headerAuthentication(repo) {
+    try {
+        return repo.authentication.any { it instanceof org.gradle.authentication.http.HttpHeaderAuthentication }
+    } catch (Throwable ignored) {
+        return false
+    }
+}
+
+// The HTTP header credentials of a repository, which Gradle sends when it has
+// an HttpHeaderAuthentication, as [headerName: …, headerValue: …], or null: set
+// in the build, or by credentials(HttpHeaderCredentials) from the Gradle
+// properties <name>AuthHeaderName and <name>AuthHeaderValue. Those are read
+// themselves, only when both exist, as passwordCredentials does: the
+// provider is never asked. Gradle sends them with every request to the
+// repository's host and port, over a proxy too, never on a CONNECT or to
+// another host after a redirect (observed with Gradle 8.5 and 9.9.4).
+def headerCredentials(repo, providers, problems) {
+    try {
+        def property = repo.configuredCredentials
+        def kind = property.provider.class.name
+        if (kind.endsWith('$FixedValueProvider')) {
+            def credentials = property.getOrNull()
+            if (credentials instanceof org.gradle.api.credentials.HttpHeaderCredentials && credentials.name && credentials.value) {
+                return [headerName: credentials.name, headerValue: credentials.value]
+            }
+        } else if (kind.endsWith('.MappingProvider')) {
+            def type = providedCredentialsType(property.provider)
+            if (type != null && !org.gradle.api.credentials.HttpHeaderCredentials.isAssignableFrom(type)) return null
+            def name = providers.gradleProperty(repo.name + 'AuthHeaderName').getOrNull()
+            def value = providers.gradleProperty(repo.name + 'AuthHeaderValue').getOrNull()
+            if (name && value) return [headerName: name, headerValue: value]
+        } else if (!kind.endsWith('$NoValueProvider')) {
+            problems << [repository: repo.name, provider: kind]
+        }
+    } catch (Throwable e) {
+        problems << [repository: repo.name, error: e.class.name]
+    }
+    null
+}
+
 // The values of the HTTP header and AWS credentials Gradle sends to a
 // repository, added to `masked` as [header: value] or [secret: value]: the
 // header's value, the AWS secret key and session token. A value set in the
@@ -517,9 +565,11 @@ def maskedCredentials(repo, providers, masked) {
 }
 
 // The credentials of the Maven repositories in the handlers, by repository
-// name and URL, for jvmup to match to the model's repositories. The values of
-// the other credentials of every repository go to `masked`, password
-// credentials of an Ivy repository set in the build as
+// name and URL, for jvmup to match to the model's repositories: a username and
+// password, or for a repository with an HttpHeaderAuthentication its HTTP
+// header; [unsent: true] for HTTP header credentials Gradle does not send
+// (headerAuthentication). The values of the other credentials of every repository go to
+// `masked`, password credentials of an Ivy repository set in the build as
 // [username: …, password: …].
 def repositoryCredentials(handlers, providers, problems, masked) {
     def entries = []
@@ -529,7 +579,15 @@ def repositoryCredentials(handlers, providers, problems, masked) {
                 if (!repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) return
                 maskedCredentials(repo, providers, masked)
                 if (repo instanceof MavenArtifactRepository) {
-                    def credentials = passwordCredentials(repo, providers, problems)
+                    def credentials = headerAuthentication(repo) ? headerCredentials(repo, providers, problems) :
+                        passwordCredentials(repo, providers, problems)
+                    // A username and password set in the build next to an
+                    // HttpHeaderAuthentication are not sent, only masked.
+                    if (headerAuthentication(repo) && repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                        def password = passwordCredentials(repo, providers, [])
+                        if (password) masked << password
+                    }
+                    if (!credentials && !headerAuthentication(repo) && headerCredentials(repo, providers, [])) credentials = [unsent: true]
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
                     // Another kind of repository (Ivy): its credentials set

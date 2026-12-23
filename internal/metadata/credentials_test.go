@@ -342,6 +342,7 @@ func TestCredentialPrecedence(t *testing.T) {
 	servers := []server{{ID: "corp", Username: "maven", Password: "p"}}
 	gradle := map[string]gradleProperty{"corpUsername": {"gradle", "g"}, "corpPassword": {"p", "g"}, "halfUsername": {"x", "g"},
 		"emptyUsername": {"", "g"}, "emptyPassword": {"", "g"}}
+	unsent := []model.Credential{{RepositoryID: "corp", Unsent: true, Source: "Gradle's credentials for repository corp"}}
 	for _, tc := range []struct {
 		name     string
 		s        settings
@@ -362,6 +363,13 @@ func TestCredentialPrecedence(t *testing.T) {
 		{"empty Gradle properties are placeholders", settings{coursier: coursier, gradle: gradle}, "empty", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"Gradle only for Gradle builds", settings{coursier: coursier}, "corp", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"environment over everything", settings{coursier: coursier, Servers: servers, gradle: gradle}, "corp", true,
+			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
+		// Gradle sends neither its HTTP header credentials without an
+		// HttpHeaderAuthentication nor the repository's Gradle properties
+		// (#119).
+		{"Gradle's unsent credentials over everything", settings{coursier: coursier, Servers: servers, gradle: gradle, build: unsent}, "corp", true, nil,
+			" from Gradle's credentials for repository corp"},
+		{"environment over Gradle's unsent credentials", settings{gradle: gradle, build: unsent}, "corp", true,
 			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -398,6 +406,10 @@ func TestAuthHint(t *testing.T) {
 			" (no credentials found; set JVMUP_REPO_MAVEN2_USERNAME and JVMUP_REPO_MAVEN2_PASSWORD)"},
 		{"skipped source", notes, 401, "corp", server{}, "",
 			" (COURSIER_CREDENTIALS ignored: entry 1 is not \"host user:password\"; no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD)"},
+		// Gradle sends nothing for HTTP header credentials without an
+		// HttpHeaderAuthentication, nor the Gradle properties (#119).
+		{"unsent, Gradle", gradle, 401, "mySecure", server{unsent: true, source: "Gradle's credentials for repository mySecure"}, "",
+			" (Gradle's credentials for repository mySecure are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }; add it, or set JVMUP_REPO_MYSECURE_USERNAME and JVMUP_REPO_MYSECURE_PASSWORD)"},
 		{"no ID", settings{}, 401, "", server{}, "", ""},
 		{"rejected", settings{}, 401, "corp", sent, "", " (credentials from settings.xml server corp were rejected)"},
 		{"forbidden", settings{}, 403, "corp", sent, "", " (credentials from settings.xml server corp have no access)"},

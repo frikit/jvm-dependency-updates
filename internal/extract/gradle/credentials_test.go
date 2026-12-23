@@ -43,6 +43,9 @@ func TestReadCredentials(t *testing.T) {
 			"credentials.json":     `[{"id":"corp","url":"https://repo.example.com/m2","username":"u","password":"p"}]`,
 			"credentials-abc.json": `[{"id":"corp","password":"secret-value"`,
 		}, []repoCredential{{ID: "corp", URL: "https://repo.example.com/m2", Username: "u", Password: "p"}}, false},
+		{"header", map[string]string{
+			"credentials.json": `[{"id":"corp","url":"https://repo.example.com/m2","headerName":"X-Token","headerValue":"t"}]`,
+		}, []repoCredential{{ID: "corp", URL: "https://repo.example.com/m2", HeaderName: "X-Token", HeaderValue: "t"}}, true},
 		{"not a list", map[string]string{"credentials.json": `{"id":"corp"}`}, nil, false},
 		{"empty file", map[string]string{"credentials.json": ``}, nil, false},
 		{"unrelated files ignored", map[string]string{"model.json": `{}`, "nested-abc.json": `{}`}, nil, true},
@@ -71,6 +74,9 @@ func TestBuildCredentials(t *testing.T) {
 	repo := func(id, url string) model.Repository { return model.Repository{ID: id, URL: url} }
 	cred := func(id, url, user, pass string) repoCredential {
 		return repoCredential{ID: id, URL: url, Username: user, Password: pass}
+	}
+	header := func(id, url, name, value string) repoCredential {
+		return repoCredential{ID: id, URL: url, HeaderName: name, HeaderValue: value}
 	}
 	const (
 		corp  = "https://corp.example.com/releases/"
@@ -142,6 +148,51 @@ func TestBuildCredentials(t *testing.T) {
 			name:    "repositories outside the model and empty usernames are ignored",
 			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
 			entries: []repoCredential{cred("x", other, "u", "p"), cred("corp", corp, "", "p")},
+		},
+		{
+			// Gradle sends the HTTP header of a repository with an
+			// HttpHeaderAuthentication with every request to it (#119).
+			name:    "header by repository ID",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp), repo("MavenRepo", other)}}},
+			entries: []repoCredential{header("corp", corp, "X-Token", "t")},
+			want: []model.Credential{{RepositoryID: "corp", Host: "corp.example.com", Headers: map[string]string{"X-Token": "t"},
+				Source: "Gradle's credentials for repository corp"}},
+		},
+		{
+			// Not by host: another repository there may be on another port.
+			name: "header by repository ID and URL",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", "https://repo.example/m2/")}},
+				{Repositories: []model.Repository{repo("maven", "https://repo.example:8443/m2/")}},
+			},
+			entries: []repoCredential{header("maven", "https://repo.example/m2/", "Authorization", "Bearer t")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://repo.example/m2", Host: "repo.example",
+				Headers: map[string]string{"Authorization": "Bearer t"}, Source: "Gradle's credentials for repository maven"}},
+		},
+		{
+			name: "same name, a header and a password",
+			modules: []model.Module{
+				{Repositories: []model.Repository{repo("maven", corp)}},
+				{Repositories: []model.Repository{repo("maven", corp2)}},
+			},
+			entries: []repoCredential{header("maven", corp, "X-Token", "t"), cred("maven", corp2, "u", "p")},
+			want: []model.Credential{{RepositoryID: "maven", RepositoryURL: "https://corp.example.com/releases", Host: "corp.example.com",
+				Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository maven"}},
+			warnings: 1,
+		},
+		{
+			// Gradle holds them, without an HttpHeaderAuthentication, but
+			// does not send them.
+			name:    "unsent header",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
+			entries: []repoCredential{{ID: "corp", URL: corp, Unsent: true}},
+			want: []model.Credential{{RepositoryID: "corp", Host: "corp.example.com", Unsent: true,
+				Source: "Gradle's credentials for repository corp"}},
+		},
+		{
+			name:    "header without a name ignored",
+			modules: []model.Module{{Repositories: []model.Repository{repo("corp", corp)}}},
+			entries: []repoCredential{header("corp", corp, "", "t")},
 		},
 		{
 			name:    "local repository",
@@ -290,13 +341,14 @@ const (
 )
 
 // newAuthRepo serves com.example.private:lib 1.0 and 1.1 (metadata only) to
-// requests that authenticate as itUser.
+// requests that authenticate as itUser, or carry itPass in the header
+// X-It-Token.
 func newAuthRepo(t *testing.T) *httptest.Server {
 	t.Helper()
 	metadata := `<metadata><groupId>com.example.private</groupId><artifactId>lib</artifactId>` +
 		`<versioning><latest>1.1</latest><release>1.1</release><versions><version>1.0</version><version>1.1</version></versions></versioning></metadata>`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if user, pass, ok := req.BasicAuth(); !ok || user != itUser || pass != itPass {
+		if user, pass, ok := req.BasicAuth(); (!ok || user != itUser || pass != itPass) && req.Header.Get("X-It-Token") != itPass {
 			w.Header().Set("WWW-Authenticate", `Basic realm="corp"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -345,6 +397,7 @@ func TestIntegrationBuildCredentials(t *testing.T) {
 		userHome map[string]string
 		env      map[string]string
 		none     bool // Gradle resolves no credentials
+		unsent   bool // Gradle holds credentials it does not send
 	}{
 		{
 			name: "init.d script",
@@ -378,6 +431,44 @@ allprojects {
 			name: "credentials(PasswordCredentials) without properties",
 			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
     credentials(PasswordCredentials) } }`,
+			none: true,
+		},
+		{
+			// Gradle sends a repository's HTTP header credentials only with
+			// an HttpHeaderAuthentication (#119).
+			name: "header credentials set in the build",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = 'X-It-Token'; value = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			env: map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+		},
+		{
+			name: "credentials(HttpHeaderCredentials) from Gradle properties",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
+			env: map[string]string{"GRADLE_OPTS": "-Dorg.gradle.project.corpAuthHeaderName=X-It-Token -Dorg.gradle.project.corpAuthHeaderValue=" + itPass},
+		},
+		{
+			// Gradle sends no header without an HttpHeaderAuthentication,
+			// but keeps a proxy's answer as for a repository with
+			// credentials it sends.
+			name: "header credentials without HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = 'X-It-Token'; value = System.getenv('JVMUP_IT_CORP_PASS') } } }`,
+			env:    map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			unsent: true,
+		},
+		{
+			name: "credentials(HttpHeaderCredentials) from Gradle properties without HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) } }`,
+			env:    map[string]string{"GRADLE_OPTS": "-Dorg.gradle.project.corpAuthHeaderName=X-It-Token -Dorg.gradle.project.corpAuthHeaderValue=" + itPass},
+			unsent: true,
+		},
+		{
+			name: "credentials(HttpHeaderCredentials) without properties",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
 			none: true,
 		},
 		{
@@ -468,8 +559,17 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 				}
 				return
 			}
-			if p.Build == nil || len(p.Build.Credentials) != 1 {
+			if p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Unsent != tc.unsent {
 				t.Fatalf("Gradle's credentials missing: %v", p.Build)
+			}
+			if tc.unsent {
+				if c := p.Build.Credentials[0]; !c.Empty() {
+					t.Errorf("unsent credentials carry values: %v", c)
+				}
+				if status, _ := privateLatest(t, p, p.Build); status == "outdated 1.1" {
+					t.Errorf("found with credentials Gradle does not send")
+				}
+				return
 			}
 			if status, errs := privateLatest(t, p, p.Build); status != "outdated 1.1" {
 				t.Errorf("with Gradle's credentials: %s %q", status, errs)
@@ -579,18 +679,20 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 // A build that prints the values of the HTTP header and AWS credentials of
 // its repositories, set in the build or by credentials(HttpHeaderCredentials)
 // and credentials(AwsCredentials) from Gradle properties, and the password
-// of an Ivy repository: none is in the -v log, the error or the model,
+// of an Ivy repository and of a Maven repository with an
+// HttpHeaderAuthentication (#119): none is in the -v log, the error or the model,
 // whether the build succeeds or fails while Gradle configures it (#61).
 func TestIntegrationOtherCredentialsMasked(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g"}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119"}
 	build := `repositories {
   maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
   maven { name = 'propHdr'; url = 'https://repo.example/p'; credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } }
   ivy { name = 'ivyPw'; url = 'https://repo.example/ivy'; credentials { username = 'ivyuser'; password = 'ivy-password-61e' } }
+  maven { name = 'pwHdr'; url = 'https://repo.example/ph'; credentials { username = 'phuser'; password = 'pw-with-header-119' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
 }
 println "printed ` + strings.Join(secrets, " ") + `"
@@ -631,7 +733,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 					t.Errorf("%s is in the output:\n%s", s, text)
 				}
 			}
-			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** ***") {
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** ***") {
 				t.Errorf("log %q", log.String())
 			}
 		})

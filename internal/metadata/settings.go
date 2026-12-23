@@ -73,6 +73,8 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
+	// unsent is model.Credential's Unsent.
+	unsent bool
 	// ivy marks Ivy's <credentials> (model.Credential's Ivy): held back
 	// until a 401 whose Basic challenge names a realm that one of the
 	// host's entries has (settings.ivyFor).
@@ -1201,14 +1203,14 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 // repository of sbt-scalafmt's scalafmt-dynamic gets only those.
 // An entry keyed to a repository ID goes only to the repository of that
 // ID and scope (model.Repository's Scope), and of that URL when it names
-// one. Entries without a username or a header are ignored.
+// one. Entries without a username or a header are ignored, unless Unsent.
 func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, ivyOnly bool) (server, bool) {
 	id, scope, ivy, client := repo.ID, repo.Scope, repo.ReadByIvy(), repo.Client
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
-		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
+		if bc.Empty() && !bc.Unsent || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
 			continue
 		}
 		// sbt's own are picked at each request, by URL and realm, by its
@@ -1307,7 +1309,7 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
 		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
-		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly}
+		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent}
 }
 
 // ivyFor returns the Ivy entry for host (on any port) whose realm is
@@ -1654,6 +1656,15 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
+	if sent.unsent {
+		// Gradle holds the repository's HTTP header credentials but sends
+		// nothing (model.Credential's Unsent).
+		hint := sent.source + " are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }"
+		if id != "" {
+			hint += "; add it, or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		}
+		return " (" + strings.Join(append(parts, hint), "; ") + ")"
+	}
 	if s.tool == "sbt" {
 		hint := "no credentials found; add them to sbt's `credentials` (credentials += Credentials(realm, host, user, password))"
 		if id != "" {

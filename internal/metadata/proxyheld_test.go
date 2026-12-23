@@ -38,16 +38,19 @@ func closingTLSRepo(t *testing.T) (*httptest.Server, *x509.CertPool) {
 // not for one without, or with only a user and password in its URL: each
 // of their requests waits for a 407 of its own (observed with Gradle 9.9.4
 // through a logging proxy, for http:// requests and CONNECT tunnels)
-// (#105). A header credential here comes from a model another adapter
-// wrote; Gradle's export passes none on.
+// (#105). Gradle's export passes a repository's HTTP header credentials on,
+// and marks those Gradle holds without sending them (Unsent: no
+// HttpHeaderAuthentication), for which it keeps the proxy's answer too
+// (observed with Gradle 9.9.4) (#119).
 func TestGradleProxyAnswerKept(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS")
 	creds := []model.Credential{
 		{RepositoryID: "a", Username: "ru", Password: "rp", Source: "Gradle's credentials for repository a"},
 		{RepositoryID: "d", Headers: map[string]string{"X-Token": "t"}, Source: "Gradle's credentials for repository d"},
+		{RepositoryID: "e", Unsent: true, Source: "Gradle's credentials for repository e"},
 	}
-	ids := []string{"a", "b", "c", "d"}
+	ids := []string{"a", "b", "c", "d", "e"}
 	t.Run("http", func(t *testing.T) {
 		ascii := wireHex(asciiBytes, "pu", "pp")
 		p, seen := wireProxy(t, `Basic realm="p"`, ascii)
@@ -64,7 +67,7 @@ func TestGradleProxyAnswerKept(t *testing.T) {
 				}
 			}
 		}
-		want := []string{"", ascii, ascii, "", ascii, "", ascii, "", ascii, "", ascii, "", ascii, ascii}
+		want := []string{"", ascii, ascii, "", ascii, "", ascii, "", ascii, "", ascii, "", ascii, ascii, "", ascii, ascii}
 		if got := seen(); !slices.Equal(got, want) {
 			t.Errorf("proxy saw %q\nwant %q", got, want)
 		}
@@ -106,7 +109,7 @@ func TestGradleProxyAnswerKept(t *testing.T) {
 			}
 		}
 		const none, sent = "CONNECT tunnel", "CONNECT tunnel su:sp"
-		want := []string{none, sent, sent, none, sent, none, sent, none, sent, none, sent, none, sent, sent}
+		want := []string{none, sent, sent, none, sent, none, sent, none, sent, none, sent, none, sent, sent, none, sent, sent}
 		if got := seen(); !slices.Equal(got, want) {
 			t.Errorf("proxy saw %q\nwant %q", got, want)
 		}

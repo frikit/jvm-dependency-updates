@@ -1081,21 +1081,36 @@ nothing:
   not know (...), so they were not read`. The warning names the repository
   and a Java class name, never a value. jvmup then uses the credential files
   it reads itself; set `JVMUP_REPO_<ID>_*` if those do not have them.
-* HTTP header credentials (`HttpHeaderCredentials`) and AWS credentials are
-  not reported; use `JVMUP_REPO_<ID>_*` for such repositories. Their
-  values (the header's value, the AWS secret key and session token), set
-  in the build or taken from the Gradle properties `<name>AuthHeaderValue`,
-  `<name>SecretKey` and `<name>SessionToken` by
-  `credentials(HttpHeaderCredentials)` and `credentials(AwsCredentials)`,
-  and the passwords of Ivy repositories (with the Basic authentication of
-  their user, also when `credentials(PasswordCredentials)` takes both from
-  `<name>Username` and `<name>Password`), are written to a file of their own
-  and only masked in Gradle's output (checked with Gradle 8.5 and 9.9.4).
+* HTTP header credentials (`HttpHeaderCredentials`) of a Maven repository
+  are reported when it has an `authentication { header(HttpHeaderAuthentication) }`,
+  set in the build or taken from the Gradle properties `<name>AuthHeaderName`
+  and `<name>AuthHeaderValue` by `credentials(HttpHeaderCredentials)` (read
+  only when both exist). jvmup sends the header as Gradle does: with every
+  request to the repository's host and port, through a proxy too, but not
+  on a CONNECT, and not to another host or port after a redirect. Without
+  an `HttpHeaderAuthentication` Gradle sends the header with no request,
+  and nothing else in its place, so jvmup sends nothing to that repository
+  either, not even its `<name>Username` and `<name>Password` Gradle
+  properties; only `JVMUP_REPO_<ID>_*`, and a 401 says why (observed with
+  Gradle 8.5 and 9.9.4 through a logging server).
+* AWS credentials are not reported; use `JVMUP_REPO_<ID>_*` for such
+  repositories. Their values (the AWS secret key and session token), set
+  in the build or taken from the Gradle properties `<name>SecretKey` and
+  `<name>SessionToken` by `credentials(AwsCredentials)`, the values of HTTP
+  header credentials, and the passwords of Ivy repositories (with the
+  Basic authentication of their user, also when
+  `credentials(PasswordCredentials)` takes both from `<name>Username` and
+  `<name>Password`) and of Maven repositories with an
+  `HttpHeaderAuthentication`, are written to
+  a file of their own and masked in Gradle's output (checked with Gradle
+  8.5 and 9.9.4).
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
   none), each credential is matched by the repository's host instead, if
-  every repository on that host gets the same one. Otherwise it is not used,
+  every repository on that host gets the same one; an HTTP header is matched
+  by the repository's name and URL instead, since another repository on
+  that host may use another port. Otherwise it is not used,
   and the export warns, naming the repository: give it a name of its own.
   A `buildscript` repository's credentials apply to the plugin repository
   with the same URL.
@@ -1729,9 +1744,9 @@ too, and one that works works.
 | Bazel, rules_jvm_external's gradle resolver (7.2) | after a Basic 401, US-ASCII as Gradle, whatever the challenge asks for | — | observed on the wire, over TLS (Bazel 7 sends a fetch-time `JDK_JAVA_OPTIONS` `é` as `??`) |
 | Please 17 | the bytes of the file, unchanged | — | source |
 
-jvmup does not use header credentials from Gradle (`HttpHeaderCredentials`),
-it only masks their values; the header column matters for the tools whose headers it reads (Maven's
-`<httpHeaders>`, JeKa, bleep, Mill).
+The header column matters for the tools whose headers jvmup reads (Maven's
+`<httpHeaders>`, JeKa, bleep, Mill, and Gradle's `HttpHeaderCredentials`
+with an `HttpHeaderAuthentication`).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
 UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. When a repository
@@ -2803,9 +2818,8 @@ Proxy credentials:
   `HttpURLConnection` and `HttpClient`, through a logging proxy). For Mill,
   scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
   once more only when that 407's charset changes their bytes, never the
-  same bytes twice in a row, where the JDK, with an `Authenticator` that
-  always answers, repeats them up to its retry limit. Gradle and Maven
-  ignore the charset. Credentials in `HTTPS_PROXY` or `HTTP_PROXY` are
+  same bytes twice in a row, where the tools repeat them while the proxy
+  keeps refusing. Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or `HTTP_PROXY` are
   jvmup's own and go as UTF-8.
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
@@ -2815,10 +2829,30 @@ Proxy credentials:
   credentials of its own (a username and password, or an HTTP header), and
   waits for a new 407 at each request to a repository without, or with
   only a user and password in its URL (observed with Gradle 9.9.4 through
-  a logging proxy). jvmup does the same, per repository name and URL, so a
-  proxy that never asks never sees them, and a 407 it does not answer says
-  why. The export does not pass HTTP header credentials on, so jvmup waits
-  for a new 407 at each request to a repository that has only those.
+  a logging proxy). An HTTP header counts without an
+  `HttpHeaderAuthentication` too, when Gradle does not send it (observed
+  with Gradle 9.9.4). Gradle keeps the answer within one dependency
+  resolution; jvmup does the same, per repository name and URL, for all
+  its lookups, so a proxy that never asks never sees them, and a 407 it
+  does not answer says why.
+* A proxy that refuses the credentials it asked for gets them once from
+  jvmup (once more only when a 407 changes their charset); the tools
+  repeat the same bytes, which cannot change the proxy's answer, and fail
+  as jvmup reports the 407:
+  * Mill, scala-cli and coursier: coursier's proxy setup installs an
+    `Authenticator` that answers every time (coursier 2.1.25), so the
+    JDK's `HttpURLConnection` makes 20 requests, or 20 CONNECTs, before it
+    gives up with `Server redirected too many times (20)`, and coursier
+    tries a file again (observed with scala-cli 1.20.0 through a logging
+    proxy, on `http://` and over a CONNECT tunnel);
+  * Bazel's maven resolver answers from `~/.netrc` every time, so the
+    JDK's `HttpClient` repeats them up to its limit of 3 retries ("too many
+    authentication attempts"), and rules_jvm_external then retries the
+    request up to 3 times (read in rules_jvm_external 7.2's
+    `HttpDownloader`);
+  * the JDK's `HttpURLConnection` also resends a cached value once more
+    after the proxy refused it, before it asks again (observed with JDK
+    21 and 25).
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section), through the JDK's `HttpURLConnection`: never with the
   first request, only in answer to the proxy's 407, already in the charset
