@@ -248,6 +248,19 @@ func TestRelocationProfiles(t *testing.T) {
 			t.Errorf("%s %q %s: got %+v, %v; want %+v", tc.tool, tc.version, tc.artifact, got, err, want)
 		}
 	}
+	// A -Dpackaging user property does not reach a dependency's POM:
+	// Maven 3.9 and 4 still take the requested POM's packaging there
+	// (checked with Maven 3.9.16 and 4.0.0-rc-7, #178).
+	defined := t.TempDir()
+	writeFiles(t, defined, map[string]string{".mvn/maven.config": "-Dpackaging=pom\n"})
+	for _, tc := range []struct{ version, artifact, want string }{
+		{"3.9.16", "pkg", "pkg"}, {"4.0.0-rc-7", "pkg", "pkg"}, {"3.9.16", "pkgkid", "parjar"}, {"4.0.0-rc-7", "pkgkid", "parjar"},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version, ProjectDir: defined, Build: jvm})
+		if got, err := c.Relocation(t.Context(), repo, "g", tc.artifact, "1"); err != nil || !reflect.DeepEqual(got, &Relocation{"g", "new-" + tc.want, "1"}) {
+			t.Errorf("-Dpackaging=pom, %s %s: got %+v, %v; want new-%s", tc.version, tc.artifact, got, err, tc.want)
+		}
+	}
 	// sbt's Ivy applies no profile (checked with sbt 1.9.9). Ant's Ivy
 	// keeps Maven's placeholder rules, but its profile activation was not
 	// checked: a profile with an activation leaves the names it sets

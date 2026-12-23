@@ -91,7 +91,14 @@ order:
 2. with Maven 3.8.5 and 3.8.6, the `-D` options of `.mvn/maven.config`
    (user properties, which those versions let win over a dependency's
    properties: MNG-7563); a name not listed in step 4 leaves the
-   placeholder unresolved;
+   placeholder unresolved. With Maven 3.9, `packaging` is the requested
+   POM's packaging (`jar` when it declares none), over a property of that
+   name and any `-D` option: Maven 3.9 makes it the only user property
+   of a dependency's POM, while Maven 3.8, 3.10 and 4 take the property
+   (checked with Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and
+   4.0.0-rc-7). When the Maven version is not known, a `packaging`
+   property that differs from the packaging leaves `${packaging}`
+   unresolved;
 3. the properties of the POM and of its parent POMs, a child's winning;
 4. in a Maven build, these system properties of the JVM Maven runs in,
    which Maven 3.10 and 4 use in a dependency's POM: `java.version`,
@@ -172,10 +179,20 @@ properties of the POM and its parents, then `groupId`, `artifactId` and
 or environment variable.
 
 Bazel's `maven` resolver reads POMs with Maven's own model builder (3.9.6
-in rules_jvm_external 6.1, 3.9.10 in 6.9 to 7.3) and keeps Maven's rules,
-without a system property: `jvmup` does not know those of the resolver's
-JVM. It sees no environment variable. So do Ant's Ivy and the build tools
-whose rules `jvmup` has not checked.
+in rules_jvm_external 6.1, 3.9.10 in 6.9 to 7.3) and keeps Maven 3.9's
+rules, `packaging` included. Its system properties are those of the pin's
+JVM (`bazel run @maven//:pin`): the `-D` options of `JAVA_TOOL_OPTIONS`,
+`JDK_JAVA_OPTIONS`, `JVM_FLAGS`, the repository rule's `JDK_JAVA_OPTIONS`
+and `_JAVA_OPTIONS`, a later one winning (see
+[Bazel](repositories-and-credentials.md#bazel)). Of those, `jvmup` takes
+the names of step 4 (not the JVM's own versions, which it does not know),
+and an option named like an unprefixed field (`-Dversion=...`, or
+`-Denv.version=...`) leaves that placeholder unresolved, as it wins there
+(read in the sources of rules_jvm_external 6.1 and 7.3 and Maven 3.9.6
+and 3.9.10; Maven 3.9.10 and 3.9.16 with `MAVEN_OPTS=-Dversion=...` do the
+same). It sees no environment variable. Ant's Ivy and the build tools
+whose rules `jvmup` has not checked keep Maven's rules without a system
+property.
 
 A parent's coordinates are requested as the POM writes them in Maven and
 coursier, `${...}` included. Gradle fills a placeholder there from the
@@ -228,8 +245,8 @@ hold.
   never holds, so neither does its profile); `<property>` against the system properties above and
   the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
   and 4, `packaging` is the packaging of the requested POM, also in its
-  parents' profiles, `jar` when it declares none; Maven 3.10 sets no
-  `packaging`), and with Maven 4 also against the POM's own and inherited
+  parents' profiles, `jar` when it declares none, whatever `-Dpackaging`
+  says; Maven 3.10 sets no `packaging`), and with Maven 4 also against the POM's own and inherited
   properties. `env.NAME` is the environment variable `NAME`: one exported
   empty is set, so `<value>!</value>` does not hold for it; one an rc
   file may change in a way `jvmup` cannot follow is not decided. A `<file>`
@@ -237,7 +254,8 @@ hold.
   is not decided.
 * **Bazel's `maven` resolver** (rules_jvm_external 6.1 and later): Maven
   3.9's rules, with the system properties of the resolver's JVM, which
-  `jvmup` does not know, and no user property but the requested POM's
+  `jvmup` does not know beyond its `-D` options, and no user property but
+  the requested POM's
   `packaging`. So `<activeByDefault>`, `packaging` and a profile with no
   condition Maven knows are decided; `<jdk>`, `<os>`, `<file>` and any
   other `<property>` are not. Read in the sources of rules_jvm_external

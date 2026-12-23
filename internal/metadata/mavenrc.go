@@ -198,6 +198,16 @@ type mavenrc struct {
 	// set or export a variable it does not name. mayTouch reads them.
 	undecided []string
 	anyName   bool
+	// defining are the shell rc files read so far that define functions.
+	defining []shellRCFile
+}
+
+// shellRCFile is a shell rc file that defines functions: its text, and
+// whether it runs a command that may set a variable it does not name
+// (anyNameWords), also in a function body.
+type shellRCFile struct {
+	text    string
+	anyName bool
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -407,8 +417,12 @@ func (rc *mavenrc) mayTouch(name string) bool {
 	if len(rc.undecided) == 0 {
 		return false
 	}
-	word := regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
-	return slices.ContainsFunc(rc.undecided, word.MatchString)
+	return slices.ContainsFunc(rc.undecided, wordPattern(name).MatchString)
+}
+
+// wordPattern matches name as a word: not inside a longer name.
+func wordPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
 }
 
 // markUnknown records that what an rc file sets is not known (where says
@@ -657,7 +671,10 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning. After a
 // return, exit or exec on a line of its own outside any block the rest is
 // not read either. Function bodies are skipped: a function runs only when
-// called, and a call, like any command that may set variables in a way
+// called, and a call (also of a function an earlier rc file defines, as
+// the mvn script sources them all in one shell: checked with Maven 3.9.16,
+// a function of a system mavenrc that ~/.mavenrc calls exported an empty
+// version, #178), like any command that may set variables in a way
 // jvmup does not follow (eval, source, read, set, an assignment in a
 // condition or loop, a return or exit that may not run, ...), leaves what
 // the file sets unknown (rc.unknown), with one warning for the file. A
@@ -690,6 +707,10 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// read: warned about one by one unless the whole file is unknown.
 	var unread []int
 	functions := rc.functions
+	// own are the functions this file defines, earlier those defined before
+	// it, which it may call before it redefines one.
+	earlier := maps.Clone(functions)
+	own := map[string]bool{}
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
 	var heredocs []heredoc
@@ -726,7 +747,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 						// in the file may not end this one (#188).
 						rc.ended = ended
 						rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
-						rc.any, rc.certain = true, map[string]bool{}
+						rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
 					}
 					// An exit there ends this file too (#188).
 					stopped = rc.ended
@@ -741,7 +762,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		before := rc.rcValues(line)
 		words := shellCommandWords(line)
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
-			functions[m[1]+m[2]] = true
+			functions[m[1]+m[2]], own[m[1]+m[2]] = true, true
 		}
 		redirects, command := shellExecKind(line)
 		function := false
@@ -893,9 +914,27 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			rc.exported[n] = true
 		}
 	}
+	defer func() {
+		if len(own) > 0 {
+			rc.defining = append(rc.defining, shellRCFile{text, anyName})
+		}
+	}()
 	if unknown != "" {
 		rc.undecided = append(rc.undecided, text)
 		rc.anyName = rc.anyName || anyName
+		// A file jvmup cannot follow that names a function of an earlier
+		// file may call it (also after an assignment, FOO=1 f), and its
+		// body may call the functions of others: every file that defines
+		// one counts.
+		for f := range functions {
+			if (earlier[f] || !own[f]) && wordPattern(f).MatchString(text) {
+				for _, d := range rc.defining {
+					rc.undecided = append(rc.undecided, d.text)
+					rc.anyName = rc.anyName || d.anyName
+				}
+				break
+			}
+		}
 		rc.markUnknown(unknown)
 		return
 	}
@@ -1568,7 +1607,10 @@ func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) fu
 	}
 	return func(name string) (string, tri) {
 		rc := readMavenrcOf(getenv, goos, script)
-		if rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
+		// On Unix the lines of a function no file calls do not count, and
+		// doubtful holds only for a variable a line jvmup reads assigns.
+		_, assigned := rc.vars[name]
+		if (assigned || goos == "windows") && rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
 			return "", maybe
 		}
 		if goos == "windows" {

@@ -559,15 +559,18 @@ file it cannot read, one that is not a regular file (a named pipe passes
 macOS's `sh` reads the file), count as below (checked with the scripts of
 Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
-When jvmup cannot tell what a file sets (it calls a function it defines,
-uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
-assigns inside a condition, loop or subshell, or has a `return`, `exit`
-or `exec` that may not run; in a batch file any line it is not certain
-of, as above), it takes the safe side for
+When jvmup cannot tell what a file sets (it calls a function it or an
+earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
+`set`, `read`, `declare` and the like, assigns inside a condition, loop or
+subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
+file any line it is not certain of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
-the file and line.
+the file and line. The `mvn` script sources its rc files in one shell, so
+a function one file defines runs when a later file calls it (checked with
+Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
+sets what Maven sees).
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 
@@ -3794,11 +3797,16 @@ proxy and repository):
   jvmup.
 * From 7.1 it uses the JDK's HTTP client, and the gradle resolver uses
   Gradle: both take the proxy from the Java properties of the pin's JVM,
-  that is `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` of the shell, and
-  from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which only the
-  first word counts (rules_jvm_external puts it unquoted on the command
-  line, so a second word stops the pin), then the shell's
-  `_JAVA_OPTIONS`, which the JVM reads last. jvmup uses these, the gradle
+  that is, a later one winning, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`
+  and `JVM_FLAGS` of the shell (the `java_binary` launcher puts
+  `JVM_FLAGS` on the command line split at white space, quotes kept as
+  they are), from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which
+  only the first word counts (rules_jvm_external puts it unquoted on the
+  command line, so a second word stops the pin), then `_JAVA_OPTIONS` of
+  the shell, which the JVM applies last (`JVM_FLAGS` and `_JAVA_OPTIONS`
+  from the sources of rules_java 8.14.0 and Bazel 6.5.0 and a JDK 21 and
+  25 run, not a pin; the `jvm_flags` of the resolver's target are not
+  read). jvmup uses these, the gradle
   resolver's with Gradle's proxy rules. The maven resolver uses no SOCKS
   proxy and answers a proxy's 407 only from the `~/.netrc` entry of the
   proxy's host (its `account`, else its login, as the user); the JDK

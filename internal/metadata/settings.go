@@ -295,6 +295,11 @@ type settings struct {
 	// (mavenEnv.jvmEnv); nil on Windows, where Maven
 	// keeps the names in upper case, and for other builds.
 	pomLookupEnv func(string) (string, tri)
+	// pinPOMProperties and pinPOMDefines are pomProperties and pomDefines
+	// for Bazel's maven resolver: those of the pin's JVM
+	// (bazelSetup.pinPOMProperties).
+	pinPOMProperties map[string]string
+	pinPOMDefines    map[string]bool
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -487,6 +492,7 @@ func readSettings(opts Options) (s settings, err error) {
 			return s, errors.New(stop)
 		}
 		lookupEnv = s.bazel.lookupEnv
+		s.pinPOMProperties, s.pinPOMDefines = s.bazel.pinPOMProperties()
 	}
 	getenv := func(name string) string {
 		v, _ := lookupEnv(name)

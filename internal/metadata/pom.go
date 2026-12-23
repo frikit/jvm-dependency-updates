@@ -441,12 +441,20 @@ func (c *Client) bazelMavenProfiles(repo model.Repository) bool {
 //     Maven 4 then lets win;
 //   - in a build with Maven 3.8.5 or 3.8.6, the -D options of
 //     .mvn/maven.config (user properties, MNG-7563);
+//   - in a build with Maven 3.9 and in Bazel's maven resolver
+//     (bazelMavenProfiles), packaging: the requested POM's, which its
+//     model builder makes a user property, over a property of that name
+//     (checked with Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and
+//     4.0.0-rc-7: only 3.9 does, #178). With the Maven version not known,
+//     a property packaging that differs from it leaves ${packaging}
+//     unresolved;
 //   - the properties of the POM and its parents, a child's winning. In a
 //     build with Maven before 3.9.0, a -D revision, changelist or sha1
 //     wins over the POM's (Maven's CI-friendly versions);
 //   - in a Maven build, the system properties of Maven's JVM that jvmup
 //     knows, as far as Maven 3.10 and 4 use them in a dependency's POM
-//     (mavenPOMProperties);
+//     (mavenPOMProperties); in Bazel's maven resolver, those of the -D
+//     options of the pin's JVM (pinPOMProperties);
 //   - in a build with Maven before 3.10, the environment variables
 //     (mavenPOMEnv);
 //   - the unprefixed groupId, artifactId, version, packaging and
@@ -455,7 +463,9 @@ func (c *Client) bazelMavenProfiles(repo model.Repository) bool {
 // A -D option whose value jvmup does not take (safePOMProperty), or an
 // environment variable, leaves the reference unresolved where Maven would
 // take it: in Maven 3.8.5 and 3.8.6 before the properties, in Maven before
-// 3.10 before the unprefixed names.
+// 3.10 and in Bazel's maven resolver before the unprefixed names (there
+// -Dversion=... or -Denv.version=... in the pin's JVM options wins over
+// ${version}, as MAVEN_OPTS does in Maven 3.9.10 and 3.9.16, #178).
 //
 // coursier and Gradle fill the requested POM's own coordinates first, over
 // any property of the same name: groupId, artifactId and version, also
@@ -642,10 +652,27 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 	userFirst := version.Compare(tool, "3.8.5") >= 0 && version.Compare(tool, "3.8.7") < 0
 	// Maven before 3.10 takes every system property (and -D option) there.
 	shadowsFields := tool == "" || version.Compare(tool, "3.10.0") < 0
-	system := c.settings.pomProperties
+	// Maven 3.9 (also in Bazel's maven resolver) makes the requested POM's
+	// packaging its only user property there, which comes before the
+	// properties; with the Maven version not known, a packaging property
+	// of the POM that differs from it is not decided.
+	packagingFirst := bazelMaven || maven && tool != "" && version.Compare(tool, "3.9.0") >= 0 && version.Compare(tool, "3.10.0") < 0
+	packagingUndecided := maven && tool == ""
+	system, defines := c.settings.pomProperties, c.settings.pomDefines
+	if bazelMaven {
+		system, defines = c.settings.pinPOMProperties, c.settings.pinPOMDefines
+	}
 	return c.substitute(value, func(name string) (string, bool) {
 		if v := prefixed(name); v != "" && !propertiesFirst {
 			return v, true
+		}
+		if name == "packaging" {
+			if packagingFirst {
+				return packaging, true
+			}
+			if v, ok, _ := property(name); packagingUndecided && ok && v != packaging {
+				return "", false
+			}
 		}
 		if userFirst && c.settings.pomUserDefines[name] {
 			v, ok := system[name]
@@ -667,7 +694,7 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 		}
 		// Maven before 3.10 also looks up env.<name> among the system
 		// properties, which a -Denv.version=... option sets.
-		if shadowsFields && (c.settings.pomDefines[name] || c.settings.pomDefines["env."+name] || c.settings.pomEnv[name]) {
+		if shadowsFields && (defines[name] || defines["env."+name] || c.settings.pomEnv[name]) {
 			return "", false
 		}
 		if v := field(name); v != "" {
@@ -896,6 +923,26 @@ func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool)
 		defined[k], user[k] = true, true
 	}
 	return defined, user
+}
+
+// pinPOMProperties are mavenPOMProperties and mavenPOMDefines for Bazel's
+// maven resolver, whose model builder (Maven 3.9.6 and 3.9.10) takes the
+// system properties of the pin's JVM (rules_jvm_external 6.1 and 7.3 pass
+// System.getProperties() to the session; the DefaultArtifactDescriptorReader
+// of Maven 3.9.6 and 3.9.10 makes them the system properties of a
+// dependency's POM, read in the sources, #178):
+// the values of the -D options of its JVM (pinProperties) that jvmup takes
+// (safePOMProperty) but those the JVM keeps its own of, and the names of
+// all of them. Its environment variables are not among them.
+func (b *bazelSetup) pinPOMProperties() (values map[string]string, defined map[string]bool) {
+	values, defined = map[string]string{}, map[string]bool{}
+	for k, p := range b.pinProperties() {
+		defined[k] = true
+		if safePOMProperty(k) && !jvmKeeps(k) {
+			values[k] = p.value
+		}
+	}
+	return values, defined
 }
 
 // pomFields are the unprefixed names Maven fills from the requested POM

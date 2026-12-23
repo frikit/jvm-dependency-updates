@@ -1761,20 +1761,40 @@ func bazelWhichPath(path, program, goos string) string {
 }
 
 // pinProperties are the Java properties of the JVM that
-// bazel run @maven//:pin starts for the maven and gradle resolvers:
-// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS of the shell that runs it, then
-// (from rules_jvm_external 6.8) the JDK_JAVA_OPTIONS of the repository
-// rule, which it puts on the java command line. The pin script passes
-// that value unquoted to --jvm_flags, so only its first word is a JVM
-// option (a second one stops the pin). Checked with 7.2 through a logging
-// proxy, for both resolvers. The shell's _JAVA_OPTIONS comes last: the
-// JVM reads it after its command line, and Bazel's client passes it on as
-// it passes the other two (blaze.cc in 8.4.2) (#158).
+// bazel run @maven//:pin starts for the maven and gradle resolvers, a
+// later one winning:
+//
+//   - JAVA_TOOL_OPTIONS of the shell that runs it, which the JVM reads
+//     first;
+//   - JDK_JAVA_OPTIONS of that shell, which the java launcher puts before
+//     the command line;
+//   - JVM_FLAGS of that shell, which the java_binary launcher puts first
+//     on the command line, split on white space with quotes kept as they
+//     are (java_stub_template.txt of rules_java 8.14.0 and of Bazel
+//     6.5.0, unquoted ${JVM_FLAGS}; Bazel 8.4.2's Windows launcher splits
+//     it on spaces);
+//   - from rules_jvm_external 6.8, the JDK_JAVA_OPTIONS of the
+//     repository rule, which the pin script puts after them with
+//     --jvm_flags. It passes that value unquoted, so only its first word
+//     is a JVM option (a second one stops the pin). Checked with 7.2
+//     through a logging proxy, for both resolvers;
+//   - _JAVA_OPTIONS of the shell, which the JVM applies after the command
+//     line.
+//
+// The order of the variables and the command line is the JVM's (checked
+// with JDK 21 and 25), and Bazel's client passes _JAVA_OPTIONS on as it
+// passes the other two (blaze.cc in 8.4.2) (#158); JVM_FLAGS and
+// _JAVA_OPTIONS were read in the sources, not run in a pin (#178).
+// JVM_FLAGS lands on the same command line as the repository rule's
+// JDK_JAVA_OPTIONS, which reached the gradle resolver's Gradle too (it runs
+// Gradle through the Tooling API, GradleProject of 7.3). The resolver
+// target's own jvm_flags (none in rules_jvm_external 7.3) are not read.
 func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
 		addJVMProperties(props, jvmArgs(os.Getenv(name)), name)
 	}
+	addJVMProperties(props, strings.Fields(os.Getenv("JVM_FLAGS")), "JVM_FLAGS")
 	if !b.before("6.8") {
 		if first := strings.Fields(b.getenv("JDK_JAVA_OPTIONS")); len(first) > 0 {
 			addJVMProperties(props, first[:1], "JDK_JAVA_OPTIONS of the repository rule")

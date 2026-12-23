@@ -3,6 +3,7 @@ package metadata
 import (
 	"fmt"
 	"maps"
+	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
@@ -458,6 +459,18 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 				t.Errorf("~/.mavenrc %q: got %+v, %v; want %+v", rc, got, err, want)
 			}
 		}
+		// The mvn script sources the files in one shell: a function of a
+		// system rc file that ~/.mavenrc calls may export it (checked with
+		// Maven 3.9.16, #178).
+		sys, home := t.TempDir(), t.TempDir()
+		writeFiles(t, sys, map[string]string{"mavenrc": "setver() {\n  export version=\n}\n"})
+		writeFiles(t, home, map[string]string{".mavenrc": "setver\n"})
+		mavenrcSystemFiles = func(string) []string { return []string{filepath.Join(sys, "mavenrc")} }
+		t.Setenv("HOME", home)
+		c := NewClient(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.9.16", ProjectDir: t.TempDir()})
+		if got, err := c.Relocation(t.Context(), a, "g", "ver", "1"); err != nil || got != nil {
+			t.Errorf("a function of a system rc file: got %+v, %v; want unresolved", got, err)
+		}
 	}
 
 	// A -Denv.artifactId option is the environment variable for Maven
@@ -469,6 +482,67 @@ func TestRelocationMavenEnvironment(t *testing.T) {
 		if got, err := c.Relocation(t.Context(), a, "g", "art", "1"); err != nil || !reflect.DeepEqual(got, want) {
 			t.Errorf("-Denv.artifactId, %s: got %+v, %v", v, got, err)
 		}
+	}
+}
+
+// Bazel's maven resolver fills a dependency's POM with Maven 3.9's model
+// builder and the system properties of the pin's JVM: a -Dversion or
+// -Denv.version option there wins over ${version}, which jvmup leaves
+// unresolved, and a -Drevision fills ${revision} (rules_jvm_external 6.1
+// and 7.3 and Maven 3.9.6 and 3.9.10 read in their sources; Maven 3.9.10
+// and 3.9.16 with MAVEN_OPTS do the same, #178). Maven 3.9, and the
+// resolver, take the requested POM's packaging for ${packaging} over a
+// property of that name; Maven 3.8, 3.10 and 4 the property (checked with
+// Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and 4.0.0-rc-7, #178).
+func TestRelocationPinProperties(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JVM_FLAGS", "_JAVA_OPTIONS", "USE_BAZEL_VERSION")
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		pomPath("ver", "1"): pom("ver", "1", "", "", "new-${version}"),
+		pomPath("rev", "1"): pom("rev", "1", "", "", "new-${revision}"),
+		pomPath("pk", "1"):  pom("pk", "1", "", "", "new-${packaging}", "packaging", "7.7"),
+		pomPath("pkb", "1"): pom("pkb", "1", "", "bundle", "new-${packaging}", "packaging", "bundle"),
+		pomPath("pk2", "1"): pom("pk2", "1", "", "", "new-${packaging}"),
+	})
+	a := model.Repository{ID: "a", URL: fileURL(root)}
+	bazel := func(resolver string) *Client {
+		return NewClient(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: resolver,
+			Build: &model.BuildConfig{RulesJVMExternal: "7.3"}})
+	}
+	maven := func(v string) *Client {
+		return NewClient(Options{HomeDir: t.TempDir(), Tool: "maven", ToolVersion: v, ProjectDir: t.TempDir()})
+	}
+	check := func(what string, c *Client, artifact, want string) {
+		t.Helper()
+		var w *Relocation
+		if want != "" {
+			w = &Relocation{"g", "new-" + want, "1"}
+		}
+		if got, err := c.Relocation(t.Context(), a, "g", artifact, "1"); err != nil || !reflect.DeepEqual(got, w) {
+			t.Errorf("%s, %s: got %+v, %v; want %+v", what, artifact, got, err, w)
+		}
+	}
+	check("no option", bazel("maven"), "ver", "1")
+	for name, value := range map[string]string{"JAVA_TOOL_OPTIONS": "-Dversion=9", "JDK_JAVA_OPTIONS": "-Denv.version=9",
+		"JVM_FLAGS": "-Dversion=9", "_JAVA_OPTIONS": "-Dversion"} {
+		t.Setenv(name, value)
+		check(name, bazel("maven"), "ver", "")
+		check(name+", coursier", bazel("coursier"), "ver", "1")
+		unsetEnv(t, name)
+	}
+	t.Setenv("_JAVA_OPTIONS", "-Drevision=5 -Dpackaging=9")
+	check("-Drevision", bazel("maven"), "rev", "5")
+	check("-Drevision, coursier", bazel("coursier"), "rev", "")
+	for _, artifact := range []string{"pk", "pk2"} {
+		check("-Dpackaging", bazel("maven"), artifact, "jar")
+	}
+	unsetEnv(t, "_JAVA_OPTIONS")
+	check("packaging", bazel("maven"), "pkb", "bundle")
+	for v, want := range map[string]string{"3.8.8": "7.7", "3.9.10": "jar", "3.9.16": "jar", "3.10.2": "7.7", "3.10.3": "7.7", "4.0.0-rc-7": "7.7", "": ""} {
+		check("Maven "+v, maven(v), "pk", want)
+		check("Maven "+v, maven(v), "pk2", "jar")
+		check("Maven "+v, maven(v), "pkb", "bundle")
 	}
 }
 
