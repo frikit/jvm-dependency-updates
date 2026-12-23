@@ -6,6 +6,17 @@ change behaviour.
 
 ## Unreleased
 
+## 0.51.1 — 2026-12-23
+
+### Fixed
+
+- Gradle: an included build whose settings script moves its root project (`rootProject.projectDir = file('core')`) is now matched by its settings directory. It is named as the includer names it (`:lib`, not `:core`), and it no longer gets a false "was not configured" warning. When Gradle fails, it no longer counts as a build that had not reported its credentials.
+- Gradle: jvmup now finds the files the init script writes (nested exports, credentials, masked values, problems) even when the temp folder's path holds `[` or `]`. Before, a credential could be missed in that case and stay unmasked in Gradle's output.
+- Gradle: when the main build fails in its own configuration, the closing note no longer names an included build that did not fail (`jvmup: Gradle failed before it reported ...`). What that build reads is still masked, and the credentials it resolved are now masked too.
+- Gradle: when Gradle reports no credentials, a qualified version under a bare Groovy name (`2.5-Winter2024`) stays visible only when the property's name says it is a version (`guavaVersion`, `kotlin_version`). Plain dotted numbers stay visible under any name. A bare-named value that is the name of a project folder of the build, such as a project name used as `rootProject.name = appName`, is no longer masked.
+- Mill 1.0.x: header values (`//| repositories:`) are now read as Mill puts them in through Java's `appendReplacement` (`\x` gives `x`, `$1` a group). `WORKSPACE` comes only from the environment. A value Mill would fail on, or one that names `MILL_VERSION` when the Mill version is unknown, leaves the header unread.
+- Mill: when Mill fails or is stopped and its version is unknown, the text on each side of `${MILL_VERSION}` in `mill-jvm-opts` and `mill-opts` values is masked, each part on its own. Before, `${MILL_VERSION}` was put in as an empty string.
+
 ## 0.51.0 — 2026-12-23
 
 ### Fixed

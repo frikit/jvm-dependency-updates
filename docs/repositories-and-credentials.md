@@ -878,9 +878,14 @@ Your build files are not changed.
   `//| repositories:` header, read with `mill --meta-level 1`) followed by
   coursier's defaults, as the plugin reads them. Mill 1.0.x cannot show
   header values at `--meta-level 1`, so there jvmup reads the `//|` header
-  of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill does
-  (environment variables, and Mill's `PWD_URI`, `MILL_BIN_PLATFORM` and
-  the like). A `mill-build/build.mill` that overrides `repositoriesTask`
+  of `build.mill` itself, with `$NAME` and `${NAME}` put in as Mill 1.0.x
+  does (environment variables, and Mill's `PWD`, `PWD_URI`,
+  `MILL_VERSION` and `MILL_BIN_PLATFORM`; `WORKSPACE` only from the
+  environment), each value as Java's `appendReplacement` makes it (`\x`
+  gives `x`, `$1` a group of the match). A value Mill would fail on (an
+  unset variable, a `$` that names no group), or one that names
+  `MILL_VERSION` when the version of the Mill that runs is unknown, leaves
+  the header unread. A `mill-build/build.mill` that overrides `repositoriesTask`
   keeps its `repositories` and Maven Central, with a warning.
 * **Mill itself and scalafmt.** Mill resolves its own jars and the
   scalafmt of `.scalafmt.conf` from coursier's defaults alone, never from
@@ -1788,7 +1793,12 @@ it with the main build's settings, so the export fails), or one that only
 `:help` configures and that failed after the main build reported (the
 export is kept, with a warning); then only what those builds read is
 masked, not what the main build reads, and the line at the end names them
-(`jvmup: Gradle failed before included build lib reported ...`). A stopped
+(`jvmup: Gradle failed before included build lib reported ...`). An
+included build whose settings had run when the main build failed in its
+own configuration did not fail: what it reads is masked too, but the line
+does not name it (`jvmup: Gradle failed before it reported ...`). A build
+is matched to its export by its settings directory, also when its settings
+script moves its root project (`rootProject.projectDir = file("core")`). A stopped
 run's error names the stop (`context canceled`), not the signal that ended
 the tool. jvmup then also masks the values that the build definition reads
 by a literal name:
@@ -1801,7 +1811,10 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 (`.mill-jvm-opts`, `.config/mill-jvm-opts` or the build header, each read,
 with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
-`appendReplacement` makes it, as Mill passes it, and as it is) or a
+`appendReplacement` makes it, as Mill passes it, and as it is; when the
+version of the Mill that runs is unknown, the text on each side of
+`$MILL_VERSION` is masked, each part on its own, so a part shorter than 6
+characters is not) or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
@@ -1811,9 +1824,15 @@ build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
 `-Dorg.gradle.project.<name>`; the
 project's own `version`, `group`, `description`, `status` and `buildDir`
 are left out, and so is a version number that a Groovy script names bare,
-such as `kotlin_version=2.0.21`: numbers joined by dots, then short
-qualifiers such as `-RC1`, `.RELEASE` or `-jre`, unless the property's
-name holds `password`, `token` or the like). The build definition is, for sbt, the `.sbt` files of the
+such as `kotlin_version=2.0.21`: numbers joined by dots, and, when the
+property's name says it is a version (a word `version` or `ver`:
+`guavaVersion`, `VERSION_JUNIT`), also with short qualifiers such as
+`-RC1`, `.RELEASE` or `-jre` (under another name `2.5-Winter2024` is
+masked), unless the property's name holds `password`, `token` or the
+like; so is a bare-named value that is the name of a project's folder of
+the build (one with a build or settings script), such as a project name
+(`rootProject.name = appName`), which masked would hide every path to that
+folder). The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
@@ -1834,7 +1853,8 @@ or more, or parts that together change at least four times in 16 or more
 characters (a UUID). This is a guess: `maven-releases-2024`, `maven2` and
 `log4j` are not tokens, nor is a token of letters only, one shorter than
 10 characters, or one of 16 to 23 that changes once
-(`0123456789abcdefgh`). The output, still shown so that a load error can be
+(`0123456789abcdefgh`): a rule that found those would also mask ordinary
+segments such as `releases20240101`, `v1alpha2` or a GitHub owner's name. The output, still shown so that a load error can be
 read, ends with a line that says so:
 
 ```

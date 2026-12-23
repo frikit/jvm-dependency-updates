@@ -89,6 +89,13 @@ func TestTokenSegment(t *testing.T) {
 		"maven2": false, "libs-release-local": false, "maven-releases-2024": false, "release-20240101-final": false,
 		"releases20240101": false, "log4j2": false, "x86_64": false, "v1alpha2": false, "a8F3k2Lq9": false,
 		"abcdefghijklmnopqrstuvwxyz": false, "Ab%2F1234EfGh5678": false, "": false,
+		// Ordinary segments a looser rule would take (#117): dated names,
+		// JDK builds, GitHub Packages owners.
+		"snapshot20240101": false, "jdk8u202": false, "GoogleCloudPlatform": false, "IntelliJ-Plugins": false,
+		// Tokens the rule misses, as documented (#117): one change in 16 to
+		// 23 characters looks like releases20240101 above, letters only like
+		// a name, and fewer than 10 characters like v1alpha2.
+		"0123456789abcdefgh": false, "lNoKuBhIqvqOtLbX": false, "a8F3k2Lq": false,
 	} {
 		if got := tokenSegment(s); got != want {
 			t.Errorf("tokenSegment(%q) = %v, want %v", s, got, want)

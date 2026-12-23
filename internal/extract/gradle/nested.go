@@ -37,17 +37,37 @@ func readExport(file string) (*buildExport, error) {
 	return e, nil
 }
 
+// dir is the build's settings directory, by which its includer and
+// Gradle's started-<hash>.json name it.
+func (e *buildExport) dir() string {
+	if e.extras.SettingsDir != "" {
+		return e.extras.SettingsDir
+	}
+	return e.project.Root
+}
+
+// matchingFiles returns the files in dir whose names match pattern, in
+// name order. It lists dir by name: dir may hold characters that
+// filepath.Glob reads as a pattern (a TMPDIR with [ or ]).
+func matchingFiles(dir, pattern string) []string {
+	entries, _ := os.ReadDir(dir)
+	var files []string
+	for _, e := range entries {
+		if ok, _ := filepath.Match(pattern, e.Name()); ok {
+			files = append(files, filepath.Join(dir, e.Name()))
+		}
+	}
+	return files
+}
+
 // readExports reads the main build's export and those of the nested builds
-// in dir, ordered by build path.
+// beside it.
 func readExports(output string) (*buildExport, []*buildExport, error) {
 	main, err := readExport(output)
 	if err != nil {
 		return nil, nil, err
 	}
-	files, err := filepath.Glob(filepath.Join(filepath.Dir(output), "nested-*.json"))
-	if err != nil {
-		return nil, nil, err
-	}
+	files := matchingFiles(filepath.Dir(output), "nested-*.json")
 	var nested []*buildExport
 	for _, file := range files {
 		e, err := readExport(file)
@@ -59,27 +79,28 @@ func readExports(output string) (*buildExport, []*buildExport, error) {
 	return main, nested, nil
 }
 
-// unreportedBuilds returns the names and directories of the included
-// builds and buildSrc that Gradle started to configure (the init script
-// wrote started-<hash>.json in dir) and that wrote no export: when Gradle
-// failed, those had not reported their credentials. An included build is
-// named as the main build's export names it, else after its directory.
+// unreportedBuilds returns the directories of the included builds and
+// buildSrc that Gradle started to configure (the init script wrote
+// started-<hash>.json in dir, with the build's settings directory) and
+// that wrote no export: when Gradle failed, those had not reported their
+// credentials. names are those of them that did not finish without a
+// failure of their own (finished-<hash>.json): a build whose settings had
+// run when another build of the tree failed is masked too, but the note
+// does not name it. An included build is named as the main build's export
+// names it, else after its directory.
 func unreportedBuilds(dir string) (names, dirs []string) {
-	// By name: dir may hold characters that filepath.Glob reads as a
-	// pattern.
-	entries, _ := os.ReadDir(dir)
-	var files, exported []string
-	for _, e := range entries {
-		name := e.Name()
-		switch {
-		case strings.HasPrefix(name, "started-") && strings.HasSuffix(name, ".json"):
-			files = append(files, filepath.Join(dir, name))
-		case strings.HasPrefix(name, "nested-") && strings.HasSuffix(name, ".json"):
-			if e, err := readExport(filepath.Join(dir, name)); err == nil {
-				exported = append(exported, e.project.Root)
-			}
+	var exported, finished []string
+	for _, file := range matchingFiles(dir, "nested-*.json") {
+		if e, err := readExport(file); err == nil {
+			exported = append(exported, e.dir())
 		}
 	}
+	for _, file := range matchingFiles(dir, "finished-*.json") {
+		if d := markerDir(file); d != "" {
+			finished = append(finished, d)
+		}
+	}
+	files := matchingFiles(dir, "started-*.json")
 	if len(files) == 0 {
 		return nil, nil
 	}
@@ -88,22 +109,33 @@ func unreportedBuilds(dir string) (names, dirs []string) {
 		included = main.extras.IncludedBuilds
 	}
 	for _, file := range files {
-		var started struct{ Dir string }
-		if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &started) != nil || started.Dir == "" {
+		started := markerDir(file)
+		if started == "" || slices.ContainsFunc(exported, func(d string) bool { return samePath(d, started) }) {
 			continue
 		}
-		if slices.ContainsFunc(exported, func(root string) bool { return samePath(root, started.Dir) }) {
+		dirs = append(dirs, started)
+		if slices.ContainsFunc(finished, func(d string) bool { return samePath(d, started) }) {
 			continue
 		}
-		name := "included build " + filepath.Base(started.Dir)
-		if i := slices.IndexFunc(included, func(b includedBuild) bool { return samePath(b.Dir, started.Dir) }); i >= 0 {
+		name := "included build " + filepath.Base(started)
+		if i := slices.IndexFunc(included, func(b includedBuild) bool { return samePath(b.Dir, started) }); i >= 0 {
 			name = "included build " + included[i].Name
-		} else if filepath.Base(started.Dir) == "buildSrc" {
+		} else if filepath.Base(started) == "buildSrc" {
 			name = "buildSrc"
 		}
-		names, dirs = append(names, name), append(dirs, started.Dir)
+		names = append(names, name)
 	}
 	return names, dirs
+}
+
+// markerDir reads the directory that a started- or finished-<hash>.json
+// file names, "" when it cannot.
+func markerDir(file string) string {
+	var marker struct{ Dir string }
+	if data, err := os.ReadFile(file); err != nil || json.Unmarshal(data, &marker) != nil {
+		return ""
+	}
+	return marker.Dir
 }
 
 // samePath compares directories as Gradle reported them.
@@ -123,10 +155,10 @@ func assignBuildPaths(main *buildExport, nested []*buildExport) {
 	for i := 0; i < len(placed) && len(pending) > 0; i++ {
 		parent := placed[i]
 		pending = slices.DeleteFunc(pending, func(e *buildExport) bool {
-			if samePath(e.project.Root, filepath.Join(parent.project.Root, "buildSrc")) {
+			if samePath(e.dir(), filepath.Join(parent.dir(), "buildSrc")) {
 				e.path = parent.path + ":buildSrc"
 			} else if j := slices.IndexFunc(parent.extras.IncludedBuilds, func(b includedBuild) bool {
-				return samePath(b.Dir, e.project.Root)
+				return samePath(b.Dir, e.dir())
 			}); j >= 0 {
 				e.path = parent.path + ":" + parent.extras.IncludedBuilds[j].Name
 			} else {
@@ -137,7 +169,7 @@ func assignBuildPaths(main *buildExport, nested []*buildExport) {
 		})
 	}
 	for _, e := range pending {
-		e.path = ":" + filepath.Base(e.project.Root)
+		e.path = ":" + filepath.Base(e.dir())
 	}
 	slices.SortStableFunc(nested, func(a, b *buildExport) int { return strings.Compare(a.path, b.path) })
 }
@@ -148,10 +180,10 @@ func assignBuildPaths(main *buildExport, nested []*buildExport) {
 func mergeNested(main *buildExport, nested []*buildExport) {
 	assignBuildPaths(main, nested)
 	p := main.project
-	exported := map[string]bool{filepath.Clean(p.Root): true}
+	exported := map[string]bool{filepath.Clean(main.dir()): true}
 	provided := map[string]string{}
 	for _, e := range nested {
-		exported[filepath.Clean(e.project.Root)] = true
+		exported[filepath.Clean(e.dir())] = true
 		if strings.HasSuffix(e.path, ":buildSrc") {
 			continue
 		}
