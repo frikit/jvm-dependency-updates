@@ -210,6 +210,12 @@ func TestMavenCredentialScope(t *testing.T) {
 		{name: "jvm.config over JDK_JAVA_OPTIONS", files: map[string]string{".mvn/jvm.config": "-Dmaven.repository.credentialScope=id\n"},
 			env:      map[string]string{"JDK_JAVA_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
 			settings: settingsXML(server("corp", origins("https://other.example")), ""), auth: basic},
+		// The JVM's own options are system properties of the session too
+		// (observed with Maven 3.10.3) (#125).
+		{name: "strict in JAVA_TOOL_OPTIONS", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dmaven.repository.credentialScope=strict"},
+			settings: settingsXML(server("corp", ""), ""), err: "with maven.repository.credentialScope=strict"},
+		{name: "MAVEN_OPTS over JAVA_TOOL_OPTIONS", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dmaven.repository.credentialScope=strict",
+			"MAVEN_OPTS": "-Dmaven.repository.credentialScope=id"}, settings: settingsXML(server("corp", ""), ""), auth: basic},
 		{name: "strict in an active profile", settings: settingsXML(server("corp", ""),
 			`<profiles><profile><id>p</id><properties><maven.repository.credentialScope>strict</maven.repository.credentialScope></properties></profile></profiles><activeProfiles><activeProfile>p</activeProfile></activeProfiles>`),
 			err: "with maven.repository.credentialScope=strict"},
@@ -533,5 +539,18 @@ func TestMavenCredentialScopeUnknownRC(t *testing.T) {
 				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.auth)
 			}
 		})
+	}
+}
+
+// Without a project folder (a saved model without its root), the
+// environment's options still count for the session (#125).
+func TestMavenPropertiesWithoutProject(t *testing.T) {
+	env := mavenEnv{version: "3.10.3", java: "21", goos: runtime.GOOS, getenv: func(k string) string {
+		return map[string]string{"JAVA_TOOL_OPTIONS": "-Dmaven.repository.credentialScope=strict",
+			"MAVEN_ARGS": "-Dmaven.resolver.transport=wagon"}[k]
+	}}
+	got := (&settings{}).mavenProperties("", env)
+	if got["maven.repository.credentialScope"] != "strict" || got["maven.resolver.transport"] != "wagon" {
+		t.Errorf("properties %v", got)
 	}
 }

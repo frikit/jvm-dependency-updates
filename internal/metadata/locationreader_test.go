@@ -734,9 +734,11 @@ func TestLocationUserinfoPreemptiveAnswered(t *testing.T) {
 	t.Cleanup(redact.ForgetSecrets)
 	t.Setenv("JVMUP_REPO_R1_USERNAME", "own")
 	t.Setenv("JVMUP_REPO_R1_PASSWORD", "ownsecret")
-	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.9.11"})
 	// A saved model without the credential parameters of the URL: a 404
-	// to credentials that were sent is not there.
+	// to credentials that were sent is not there. Maven 3.9's native
+	// transport reads such a URL; Maven 3.10 reads it with Wagon, which
+	// keeps nothing for the next lookup (#153).
 	repo := model.Repository{ID: "r1", URL: h.a.URL + "/r1/", QueryCredentials: "token"}
 	if _, err := c.Versions(t.Context(), repo, "p", "a"); err != nil {
 		t.Fatal(err)
@@ -899,7 +901,7 @@ func TestWireLocation(t *testing.T) {
 	} {
 		o := wireOptions{maven: tc.props, bazelResolver: tc.resolver}
 		if tc.tool == "maven" {
-			o.mavenTransport = mavenTransportOf(tc.version, tc.props, nil)
+			o.mavenTransport = mavenTransportOf(tc.version, tc.props, nil, nil)
 		}
 		w := wireFor(tc.tool, tc.version, o).forRepository(model.Repository{ID: "r", Client: tc.client})
 		if w.location != tc.reader || w.locationKept != tc.kept {

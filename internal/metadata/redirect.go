@@ -75,29 +75,45 @@ func (c *Client) httpProxied(req *http.Request) bool {
 // Location itself, and remove the dot segments that Java keeps. For
 // Apache HttpClient it also holds each URI a redirect of the request went
 // to, as HttpClient compares them (RedirectLocations), and which redirect
-// goes to one of them again.
+// goes to one of them again. written is the Location as the answer has it,
+// which Maven's redirect options compare (wire.resolverRedirect).
 type redirectTargets struct {
 	mu       sync.Mutex
 	by       map[*http.Response]*url.URL
+	written  map[*http.Response]string
 	seen     map[string]bool
 	circular map[*http.Response]bool
 }
 
 type redirectTargetsKey struct{}
 
-// put records to, the URL resp redirects to, and for Apache HttpClient its
-// URI as HttpClient compares it (key; empty for the other clients).
-func (t *redirectTargets) put(resp *http.Response, to *url.URL, key string) {
+// put records to, the URL resp redirects to, the Location it was written
+// as, and for Apache HttpClient its URI as HttpClient compares it (key;
+// empty for the other clients).
+func (t *redirectTargets) put(resp *http.Response, to *url.URL, written, key string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.by == nil {
 		t.by, t.seen, t.circular = map[*http.Response]*url.URL{}, map[string]bool{}, map[*http.Response]bool{}
+		t.written = map[*http.Response]string{}
 	}
-	t.by[resp] = to
+	t.by[resp], t.written[resp] = to, written
 	if key != "" {
 		t.circular[resp] = t.seen[key]
 		t.seen[key] = true
 	}
+}
+
+// location returns the Location of resp as written.
+func (t *redirectTargets) location(resp *http.Response) string {
+	if t != nil {
+		t.mu.Lock()
+		defer t.mu.Unlock()
+		if loc, ok := t.written[resp]; ok {
+			return loc
+		}
+	}
+	return resp.Header.Get("Location")
 }
 
 // take returns the URL resp redirects to, and whether an earlier redirect
@@ -114,18 +130,33 @@ func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool)
 	return to, circular
 }
 
+// jdkClient says that the tool reads the repository with the JDK's
+// HttpClient (Maven 4's JDK transport, JeKa's native engine,
+// rules_jvm_external's maven resolver from 7.1), which counts its attempts
+// for each request (jdkAttempts) (#153, #167).
+func (w wire) jdkClient() bool { return w.location == locationJDK }
+
 // jdkClientStops reports whether the JDK's HttpClient, which reads the
 // Location of req's redirect for w (locationJDK), gives the tool the 3xx
 // instead of following it: after 4 redirects (RedirectFilter's
-// DEFAULT_MAX_REDIRECTS, 5, counts the one it does not follow), and with
+// DEFAULT_MAX_REDIRECTS, 5, counts the one it does not follow), or one
+// less than the limit of req's exchange (jdk.httpclient.redirects.retrylimit;
+// jdkAttempts) (#153), and with
 // Redirect.NORMAL from https to http (RedirectFilter in JDK 21 and 25;
-// observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request)
-// (#176).
+// observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request, 7
+// requests with the limit at 8, also from jeka.cmd._append; with Maven
+// 4.0.0-rc-5 on JDK 21; and with an HttpClient built as
+// rules_jvm_external 7.3's HttpDownloader builds it, which follows https to
+// http) (#139, #167, #176).
 func jdkClientStops(w wire, req *http.Request, via []*http.Request) bool {
-	if w.location != locationJDK {
+	if !w.jdkClient() {
 		return false
 	}
-	return len(via) > 4 || !w.locationAlways && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")
+	limit := 5
+	if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok {
+		limit = ex.limit
+	}
+	return len(via) >= limit || !w.locationAlways && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")
 }
 
 // followedStatus reports whether net/http follows a redirect with status.
@@ -189,7 +220,7 @@ func readLocation(r locationReader, req *http.Request, resp *http.Response) erro
 	}
 	resp.Header["Location"] = []string{to.String()}
 	if t, ok := req.Context().Value(redirectTargetsKey{}).(*redirectTargets); ok {
-		t.put(resp, to, key)
+		t.put(resp, to, values[0], key)
 	}
 	return nil
 }

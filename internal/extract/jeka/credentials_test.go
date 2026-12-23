@@ -362,3 +362,24 @@ func TestEnvironmentOnlyForRepositories(t *testing.T) {
 		t.Errorf("versions %q, want %q", versions, want)
 	}
 }
+
+// The -D options of jeka.cmd._append reach the build's Java system
+// properties, which JeKa's HttpClient reads: its proxy and its limits
+// (#167). jvmup export reads none.
+func TestAppendedProperties(t *testing.T) {
+	dir := write(t, map[string]string{"jeka.properties": "jeka.repos.download=https://repo.example/maven\n" +
+		"jeka.cmd._append=-Dhttp.proxyHost=proxy.example -Xmx1g\njeka.cmd._append.2=\"-Dhttp.proxyPassword=s3cret p\"\n"})
+	p, err := Extractor{}.extract(dir, extract.Options{}, t.TempDir(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Build == nil || !reflect.DeepEqual(p.Build.AppendedProperties, model.JVMProperties{"http.proxyHost": "proxy.example", "http.proxyPassword": "s3cret p"}) {
+		t.Errorf("build %#v", p.Build)
+	}
+	if p, err := (Extractor{}).extract(dir, extract.Options{SkipBuildConfig: true}, t.TempDir(), nil); err != nil || p.Build != nil {
+		t.Errorf("export: %v, %v", p.Build, err)
+	}
+	if p, err := (Extractor{}).extract(write(t, map[string]string{"jeka.properties": "jeka.repos.download=https://repo.example/maven\n"}), extract.Options{}, t.TempDir(), nil); err != nil || p.Build != nil && p.Build.AppendedProperties != nil {
+		t.Errorf("no options: %v, %v", p.Build, err)
+	}
+}

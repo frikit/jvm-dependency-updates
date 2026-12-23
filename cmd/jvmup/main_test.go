@@ -435,6 +435,10 @@ func TestModelSelectorsReachLookups(t *testing.T) {
 	if o := lookupOptions(p, 1, time.Second); o.BazelResolver != "maven" || o.CoursierVersion != "2.1.24" || o.RulesJVMExternal != "6.7" {
 		t.Errorf("options %+v", o)
 	}
+	// JeKa's dependency engine, which decides how the lookups retry (#153).
+	if o := lookupOptions(&model.Project{Tool: "jeka", ToolVersion: "0.11.73", JekaEngine: "ivy"}, 1, time.Second); o.JekaEngine != "ivy" || o.ToolVersion != "0.11.73" {
+		t.Errorf("JeKa options %+v", o)
+	}
 	data, err := json.Marshal(p)
 	if err != nil || !strings.Contains(string(data), `"bazelResolver":"maven"`) || !strings.Contains(string(data), `"coursierVersion":"2.1.24"`) ||
 		!strings.Contains(string(data), `"rulesJvmExternal":"6.7"`) {

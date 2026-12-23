@@ -963,6 +963,75 @@ func TestClientUsesBuildProxy(t *testing.T) {
 			t.Errorf("proxy saw %q", *seen)
 		}
 	})
+	// JeKa's JVM takes JDK_JAVA_OPTIONS, then JEKA_OPTS as one argument
+	// (checked with JeKa 0.11.79 and a logging proxy) (#153).
+	t.Run("jeka: JEKA_OPTS and JDK_JAVA_OPTIONS", func(t *testing.T) {
+		p, seen := proxyServer(t, http.StatusOK)
+		pu, _ := url.Parse(p.URL)
+		t.Setenv("JDK_JAVA_OPTIONS", "-Dhttp.proxyHost=jdk.example.invalid -Dhttp.proxyPort="+pu.Port())
+		t.Setenv("JEKA_OPTS", "-Dhttp.proxyHost="+pu.Hostname())
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "jeka", ProjectDir: t.TempDir()})
+		if vs, err := c.Versions(context.Background(), repo, "g", "a"); err != nil || len(vs) != 2 {
+			t.Fatalf("versions %v, %v", vs, err)
+		}
+		if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml"}; !reflect.DeepEqual(*seen, want) {
+			t.Errorf("proxy saw %q", *seen)
+		}
+		// Two options in JEKA_OPTS are one host name.
+		t.Setenv("JEKA_OPTS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort=1")
+		if p := jvmProxyProperties("jeka", "", "", os.Getenv)["http.proxyHost"]; p.value != pu.Hostname()+" -Dhttp.proxyPort=1" || p.source != "JEKA_OPTS" {
+			t.Errorf("JEKA_OPTS: %v", p)
+		}
+		// jdk.httpclient.disableRetryConnect from them turns off the JDK's
+		// re-send of a refused connection.
+		t.Setenv("JEKA_OPTS", "-Djdk.httpclient.disableRetryConnect=true")
+		if r := defaultRetrier(Options{Tool: "jeka"}, &settings{}, ""); r.policy.connectAgain {
+			t.Error("JEKA_OPTS: the JDK connects again")
+		}
+		t.Setenv("JEKA_OPTS", "")
+		t.Setenv("JDK_JAVA_OPTIONS", "-Djdk.httpclient.disableRetryConnect")
+		if r := defaultRetrier(Options{Tool: "jeka"}, &settings{}, ""); r.policy.connectAgain {
+			t.Error("JDK_JAVA_OPTIONS: the JDK connects again")
+		}
+		// The native engine's JDK HttpClient does not take the JVM's SOCKS
+		// proxy; the Ivy engine's HttpURLConnection does.
+		t.Setenv("JDK_JAVA_OPTIONS", "-DsocksProxyHost=s.example")
+		u, _ := url.Parse(repo.URL)
+		for engine, want := range map[string]bool{"native": false, "": false, "ivy": true} {
+			s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "jeka", JekaEngine: engine, ProjectDir: t.TempDir()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r, err := s.routeFor(u, model.Repository{ID: "corp"}); err != nil || (r.socks != nil) != want {
+				t.Errorf("engine %q: SOCKS route %v (%v), want %v", engine, r.socks, err, want)
+			}
+		}
+	})
+	// The proxy of the conf/net.properties of the JDK JeKa runs on, below
+	// the JVM options, its stock http.nonProxyHosts too (observed with
+	// JeKa 0.11.79: a proxy set only there got the requests) (#181).
+	t.Run("jeka: the JDK's net.properties", func(t *testing.T) {
+		p, seen := proxyServer(t, http.StatusOK)
+		pu, _ := url.Parse(p.URL)
+		t.Setenv("JDK_JAVA_OPTIONS", "")
+		t.Setenv("JEKA_OPTS", "")
+		javaHome := t.TempDir()
+		writeFiles(t, javaHome, map[string]string{"conf/net.properties": "http.proxyHost=" + pu.Hostname() + "\nhttp.proxyPort=" + pu.Port() +
+			"\nhttp.nonProxyHosts=localhost|127.*|[::1]\njdk.http.auth.tunneling.disabledSchemes=Basic\n"})
+		c := NewClient(Options{HomeDir: t.TempDir(), Tool: "jeka", ProjectDir: t.TempDir(), Build: &model.BuildConfig{JavaHome: javaHome}})
+		if vs, err := c.Versions(context.Background(), repo, "g", "a"); err != nil || len(vs) != 2 {
+			t.Fatalf("versions %v, %v", vs, err)
+		}
+		if want := []string{"GET http://repo.example.invalid/maven/g/a/maven-metadata.xml"}; !reflect.DeepEqual(*seen, want) {
+			t.Errorf("proxy saw %q", *seen)
+		}
+		// A JVM option wins.
+		t.Setenv("JEKA_OPTS", "-Dhttp.proxyHost=jeka.example.invalid")
+		s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "jeka", ProjectDir: t.TempDir(), Build: &model.BuildConfig{JavaHome: javaHome}})
+		if err != nil || len(s.proxies) == 0 || s.proxies[0].proxy.Hostname() != "jeka.example.invalid" {
+			t.Errorf("proxies %+v, %v", s.proxies, err)
+		}
+	})
 	t.Run("gradle systemProp proxy rejects: 407 names it", func(t *testing.T) {
 		p, seen := proxyServer(t, http.StatusProxyAuthRequired)
 		pu, _ := url.Parse(p.URL)

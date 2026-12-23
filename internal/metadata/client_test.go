@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -747,5 +749,287 @@ func TestErrorNamesMirror(t *testing.T) {
 				t.Fatalf("%#v", err)
 			}
 		})
+	}
+}
+
+// Maven 4's JDK transport: the JDK's HttpClient makes 5 attempts for a
+// request at most, its redirects and its answer to a 401 together, and
+// follows a redirect while fewer than 5 came before it, one less;
+// jdk.httpclient.redirects.retrylimit sets both (observed with
+// 4.0.0-rc-5 on JDK 21 through a logging server: 3 redirects then a 401
+// get their 5th request; 4 redirects then a 401 fail with "Too many
+// retries" before a 6th; with the limit at 3, 1 redirect then a 401 get
+// their 3rd, 2 fail, and a third redirect is not followed) (#153).
+func TestMavenJDKTransportAttempts(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.Path)
+		mu.Unlock()
+		parts := strings.SplitN(strings.TrimPrefix(r.URL.Path, "/"), "/", 3)
+		if parts[0] == "redir" {
+			n, _ := strconv.Atoi(parts[1])
+			next := "/" + parts[2]
+			if n > 1 {
+				next = fmt.Sprintf("/redir/%d/%s", n-1, parts[2])
+			}
+			http.Redirect(w, r, next, http.StatusFound)
+			return
+		}
+		if r.Header.Get("Authorization") == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, opts string
+		redirects  int
+		sent       int
+		err        string
+		netProps   string
+	}{
+		{"3 redirects and a 401", "", 3, 5, "", ""},
+		// Above jvmup's own 10 (#153).
+		{"limit 14: 12 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=14", 12, 14, "", ""},
+		// The JDK's conf/net.properties, below the system properties.
+		{"limit 3 in net.properties", "", 2, 3, "makes 3 attempts", "jdk.httpclient.redirects.retrylimit=3\n"},
+		{"a system property over net.properties", "-Djdk.httpclient.redirects.retrylimit=5", 3, 5, "", "jdk.httpclient.redirects.retrylimit=3\n"},
+		{"4 redirects and a 401", "", 4, 5, "too many retries: the JDK's HttpClient makes 5 attempts", ""},
+		{"limit 3: 1 redirect and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 1, 3, "", ""},
+		{"limit 3: 2 redirects and a 401", "-Djdk.httpclient.redirects.retrylimit=3", 2, 3, "makes 3 attempts", ""},
+		{"limit 0x3, as Integer.decode reads it", "-Djdk.httpclient.redirects.retrylimit=0x3", 2, 3, "makes 3 attempts", ""},
+		{"limit 3: the third redirect is not followed", "-Djdk.httpclient.redirects.retrylimit=3", 3, 3, "HTTP 302", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			cred := model.Credential{RepositoryID: "corp", Host: strings.TrimPrefix(srv.URL, "http://"), Source: "src", Username: "u", Password: "p"}
+			build := &model.BuildConfig{Credentials: []model.Credential{cred}}
+			if tc.netProps != "" {
+				javaHome := t.TempDir()
+				writeFiles(t, javaHome, map[string]string{"conf/net.properties": tc.netProps})
+				props := model.JVMProperties{"java.home": javaHome}
+				if v, ok := strings.CutPrefix(tc.opts, "-Djdk.httpclient.redirects.retrylimit="); ok {
+					props["jdk.httpclient.redirects.retrylimit"] = v
+				}
+				build.ProxyProperties = props
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5", Build: build})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: fmt.Sprintf("%s/redir/%d/m2/", srv.URL, tc.redirects)}, "g", "a")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) != tc.sent {
+				t.Errorf("the server saw %q, want %d requests", seen, tc.sent)
+			}
+		})
+	}
+}
+
+// Maven 4's JDK transport holds a settings.xml server's credentials back
+// until a 401 that asks for Basic; JVMUP_REPO_<ID>_* are jvmup's own and
+// go with the first request, as for Wagon, so a repository that answers
+// without them with a 403 still gets them (#181).
+func TestMavenJDKTransportJvmupCredentialsFirst(t *testing.T) {
+	isolateMaven(t)
+	clearProxyEnv(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:p"))
+	var mu sync.Mutex
+	var auths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		auths = append(auths, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") != basic {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, env := range []bool{false, true} {
+		t.Run(fmt.Sprintf("JVMUP_REPO_CORP_* %v", env), func(t *testing.T) {
+			mu.Lock()
+			auths = nil
+			mu.Unlock()
+			home := t.TempDir()
+			if env {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			} else {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`})
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			if (err == nil) != env {
+				t.Errorf("error %v", err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(auths) == 0 || (auths[0] == basic) != env {
+				t.Errorf("Authorization %q", auths)
+			}
+		})
+	}
+}
+
+// Each tool follows its own number of redirects, and fails the request on
+// the next: Wagon and Maven's native transport before resolver 1.9.23
+// 50, the native transport from 1.9.23 (Maven 3.9.10) and in resolver 2 5,
+// or its maxRedirects (0 or less is HttpClient's 50), and Gradle 10
+// (observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
+// 3.10.3 and 4.0.0-rc-7, and Gradle 9.9.4) (#153).
+func TestRedirectLimitPerTool(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		n, _ := strconv.Atoi(strings.SplitN(strings.TrimPrefix(r.URL.Path, "/r/"), "/", 2)[0])
+		if n > 0 {
+			http.Redirect(w, r, fmt.Sprintf("/r/%d/m2/g/a/maven-metadata.xml", n-1), http.StatusFound)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, tool, version, opts string
+		redirects, sent           int
+		fails                     bool
+	}{
+		{"Maven 3.8.8: 50", "maven", "3.8.8", "", 50, 51, false},
+		{"Maven 3.8.8: not 51", "maven", "3.8.8", "", 60, 51, true},
+		{"Maven 3.9.9: 50", "maven", "3.9.9", "", 60, 51, true},
+		{"Maven 3.9.9 reads no maxRedirects", "maven", "3.9.9", "-Daether.connector.http.maxRedirects=2", 60, 51, true},
+		{"Maven 3.9.16: 5", "maven", "3.9.16", "", 5, 6, false},
+		{"Maven 3.9.16: not 6", "maven", "3.9.16", "", 60, 6, true},
+		{"Maven 3.9.16 with maxRedirects", "maven", "3.9.16", "-Daether.connector.http.maxRedirects=7", 60, 8, true},
+		{"Maven 3.9.16 with Wagon", "maven", "3.9.16", "-Dmaven.resolver.transport=wagon", 60, 51, true},
+		{"Maven 3.10.3: 5", "maven", "3.10.3", "", 60, 6, true},
+		{"Maven 3.10.3 with maxRedirects", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=2", 60, 3, true},
+		{"Maven 3.10.3 with maxRedirects for the repository", "maven", "3.10.3",
+			"-Daether.transport.apache.maxRedirects=3 -Daether.transport.apache.maxRedirects.corp=1", 60, 2, true},
+		{"Maven 3.10.3 with maxRedirects 0", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=0", 60, 51, true},
+		{"Maven 3.10.3 with maxRedirects not a number", "maven", "3.10.3", "-Daether.transport.apache.maxRedirects=x", 60, 6, true},
+		{"Maven 4.0.0-rc-7: 5", "maven", "4.0.0-rc-7", "", 60, 6, true},
+		{"Gradle 9.9.4: 10", "gradle", "9.9.4", "", 10, 11, false},
+		{"Gradle 9.9.4: not 11", "gradle", "9.9.4", "", 60, 11, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			sent.Store(0)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: fmt.Sprintf("%s/r/%d/m2/", srv.URL, tc.redirects)}, "g", "a")
+			if tc.fails != (err != nil) || tc.fails && !strings.Contains(err.Error(), "too many redirects") {
+				t.Errorf("error %v, want a failure: %v", err, tc.fails)
+			}
+			if got := int(sent.Load()); got != tc.sent {
+				t.Errorf("%d requests, want %d", got, tc.sent)
+			}
+		})
+	}
+}
+
+// Maven takes resolver options from the settings profiles that are
+// requested (activeProfiles, -P) or, from 3.10, active by default, not
+// from one that a property activates, although that profile's
+// repositories are used (observed through a logging server with
+// aether.*.maxRedirects=1: a profile activated by -Dx or -Dx=1 left 5
+// redirects on Maven 3.9.16, 3.10.3 and 4.0.0-rc-7; one active by default
+// left 5 on 3.9.16 and 1 on 3.10.3 and 4.0.0-rc-7; activeProfiles, 1 on
+// 3.9.16) (#153).
+func TestMavenResolverOptionsFromRequestedProfilesOnly(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	var sent atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sent.Add(1)
+		n, _ := strconv.Atoi(strings.SplitN(strings.TrimPrefix(r.URL.Path, "/r/"), "/", 2)[0])
+		http.Redirect(w, r, fmt.Sprintf("/r/%d/m2/g/a/maven-metadata.xml", n+1), http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+	const apacheKey, connectorKey = "aether.transport.apache.maxRedirects", "aether.connector.http.maxRedirects"
+	for _, tc := range []struct {
+		name, version, key, activation, active string
+		sent                                   int32
+	}{
+		{"activated by a property", "3.10.3", apacheKey, `<property><name>x</name><value>1</value></property>`, "", 6},
+		{"activated by a property without a value", "3.10.3", apacheKey, `<property><name>x</name></property>`, "", 6},
+		{"Maven 4, activated by a property", "4.0.0-rc-7", apacheKey, `<property><name>x</name></property>`, "", 6},
+		{"Maven 3.9, activated by a property", "3.9.16", connectorKey, `<property><name>x</name></property>`, "", 6},
+		{"active by default", "3.10.3", apacheKey, `<activeByDefault>true</activeByDefault>`, "", 2},
+		{"Maven 4, active by default", "4.0.0-rc-7", apacheKey, `<activeByDefault>true</activeByDefault>`, "", 2},
+		{"Maven 3.9, active by default", "3.9.16", connectorKey, `<activeByDefault>true</activeByDefault>`, "", 6},
+		{"in activeProfiles", "3.10.3", apacheKey, ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
+		{"Maven 3.9, in activeProfiles", "3.9.16", connectorKey, ``, `<activeProfiles><activeProfile>pp</activeProfile></activeProfiles>`, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Dx=1")
+			sent.Store(0)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><profiles><profile><id>pp</id><activation>` + tc.activation +
+				`</activation><properties><` + tc.key + `>1</` + tc.key + `></properties></profile></profiles>` +
+				tc.active + `</settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/r/0/m2/"}, "g", "a")
+			if got := sent.Load(); got != tc.sent {
+				t.Errorf("%d requests, want %d", got, tc.sent)
+			}
+		})
+	}
+}
+
+// A hop that answered 503 is asked again with the redirects before it
+// still counted: Apache HttpClient repeats the status inside the redirect
+// it follows, so with maxRedirects=1 the hop's own redirect is one too many
+// (#153).
+func TestRedirectLimitAcrossResumedHop(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	fakeRetryClock(t)
+	var mu sync.Mutex
+	var seen []string
+	busy := 1
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, r.URL.Path)
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/r0/"):
+			http.Redirect(w, r, strings.Replace(r.URL.Path, "/r0/", "/r1/", 1), http.StatusFound)
+		case strings.HasPrefix(r.URL.Path, "/r1/") && busy > 0:
+			busy--
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case strings.HasPrefix(r.URL.Path, "/r1/"):
+			http.Redirect(w, r, strings.Replace(r.URL.Path, "/r1/", "/r2/", 1), http.StatusFound)
+		default:
+			fmt.Fprint(w, fixture)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Daether.transport.apache.maxRedirects=1")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+	_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/r0/m2/"}, "g", "a")
+	if err == nil || !strings.Contains(err.Error(), "follows 1 at most") {
+		t.Errorf("error %v, want too many redirects", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for _, p := range seen {
+		if strings.HasPrefix(p, "/r2/") {
+			t.Errorf("the second redirect was followed: %q", seen)
+		}
 	}
 }

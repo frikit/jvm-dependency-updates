@@ -119,6 +119,10 @@ type retryPolicy struct {
 	// redirect chain (sendHop).
 	immediate   int
 	immediateOn func(err error) bool
+	// connectAgain: a refused connection is connected again once at
+	// once, on each connection the tool opens, before immediate counts
+	// it (the JDK's HttpClient: jdkResends).
+	connectAgain bool
 	// immediateNote, when set, says why a request that got no answer was
 	// not sent again (a retry handler jvmup does not know).
 	immediateNote string
@@ -135,6 +139,7 @@ type retryPolicy struct {
 	// httpWait, when set, is the wait before the attempt that follows the
 	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
 	// note that is not empty says why the tool does not retry it.
+	// (with oneBackoff, the n-th attempt, counted with the failures).
 	httpWait func(resp *http.Response, now time.Time, n int) (wait time.Duration, note string)
 	// linear, when set, is the wait before the next attempt per attempt
 	// made, after an HTTP status and after a failure alike, in place of
@@ -144,6 +149,14 @@ type retryPolicy struct {
 	// HTTP statuses, after which a request that got no answer is not
 	// tried again (rules_jvm_external's HttpDownloader).
 	errAttempts int
+	// statusAttempts, when set, bounds the attempts after an HTTP status
+	// to ask again in place of attempts, by that status (JeKa: more after
+	// a 429).
+	statusAttempts func(status int) int
+	// throttledHosts: a host whose 429s used up a request's attempts is
+	// asked once after each later 429, until it answers 200, 404 or 410
+	// (JeKa from 0.11.76: retrier.throttled) (#167).
+	throttledHosts bool
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -525,8 +538,12 @@ func classifyFailure(err error) netFailure {
 type retrier struct {
 	policy *retryPolicy
 	// forRepo, when set, is the policy for the repository with that ID
-	// (Maven reads its retry settings per repository).
-	forRepo func(id string) *retryPolicy
+	// and URL (Maven reads its retry settings per repository ID;
+	// rules_jvm_external's maven resolver names a repository by its URL).
+	// query says that the repository's URL had a query, also one of
+	// credential parameters only, which the model keeps apart
+	// (model.Repository.QueryCredentials).
+	forRepo func(id, url string, query bool) *retryPolicy
 	// noIvy: a repository read through Ivy is asked once (withIvy).
 	noIvy  bool
 	sleep  func(ctx context.Context, d time.Duration) error
@@ -534,6 +551,9 @@ type retrier struct {
 	jitter func(limit time.Duration) time.Duration
 	mu     sync.Mutex
 	hosts  map[string]*hostState
+	// throttled are the hosts, by scheme://authority as written, whose
+	// 429s used up a request's attempts (retryPolicy.throttledHosts).
+	throttled map[string]bool
 }
 
 // hostState is coursier's HostThrottle state of a host, and whether a
@@ -557,6 +577,17 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// sentOnce is p for a request sent once, after an earlier one to the host
+// used up its retries: no re-send at once, no connect again (#139).
+func (p *retryPolicy) sentOnce() *retryPolicy {
+	if p.immediate == 0 && !p.connectAgain {
+		return p
+	}
+	one := *p
+	one.immediate, one.connectAgain = 0, false
+	return &one
+}
+
 // policyFor is the policy of the request whose context is ctx.
 func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	if ivy, _ := ctx.Value(repoIvyKey{}).(bool); ivy && r.noIvy {
@@ -564,7 +595,9 @@ func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	}
 	if r.forRepo != nil {
 		id, _ := ctx.Value(repoIDKey{}).(string)
-		return r.forRepo(id)
+		u, _ := ctx.Value(repoURLKey{}).(string)
+		q, _ := ctx.Value(repoQueryKey{}).(bool)
+		return r.forRepo(id, u, q)
 	}
 	return r.policy
 }
@@ -588,6 +621,37 @@ func (r *retrier) host(p *retryPolicy, u *url.URL, scope string) *hostState {
 		r.hosts[key] = h
 	}
 	return h
+}
+
+// throttledKey is JeKa's key of a host: the scheme and the authority as
+// written, userinfo and all (RepoClient.hostOf in 0.11.79).
+func throttledKey(u *url.URL) string {
+	auth := u.Host
+	if u.User != nil {
+		auth = u.User.String() + "@" + auth
+	}
+	return u.Scheme + "://" + auth
+}
+
+// isThrottled reports whether u's host is in throttled.
+func (r *retrier) isThrottled(u *url.URL) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.throttled[throttledKey(u)]
+}
+
+// setThrottled adds u's host to throttled, or takes it out.
+func (r *retrier) setThrottled(u *url.URL, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !on {
+		delete(r.throttled, throttledKey(u))
+		return
+	}
+	if r.throttled == nil {
+		r.throttled = map[string]bool{}
+	}
+	r.throttled[throttledKey(u)] = true
 }
 
 // retryError is a request that got no answer, with why it was not tried
@@ -699,7 +763,7 @@ func (r *retrier) sendOnce(ctx context.Context, p *retryPolicy, b *budget, send 
 // net/http sent the request, its own re-sends included, which count as the
 // tool's.
 func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, int, error)) (*http.Response, error) {
-	resent, immediate, sends := false, p.immediate, 0
+	resent, immediate, sends, reconnected := false, p.immediate, 0, false
 	sent := func() (*http.Response, error) {
 		resp, n, err := send()
 		sends += n
@@ -716,8 +780,9 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 	resp, err := sent()
 	for err != nil && ctx.Err() == nil {
 		f := classifyFailure(err)
-		again := f == resetFail && p.resend && !resent || immediate > 0 && p.retriesAtOnce(err)
-		if !again {
+		resend := f == resetFail && p.resend && !resent
+		reconnect := f == connectFail && p.connectAgain && !reconnected
+		if !resend && !reconnect && (immediate == 0 || !p.retriesAtOnce(err)) {
 			break
 		}
 		if b.late() {
@@ -726,10 +791,15 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 			}
 			break
 		}
-		if f == resetFail && p.resend && !resent {
+		switch {
+		case resend:
 			resent = true
-		} else {
+		case reconnect:
+			reconnected = true
+		default:
+			// The next send opens a new connection.
 			immediate--
+			reconnected = false
 		}
 		resp, err = sent()
 	}
@@ -818,6 +888,17 @@ func lookupOf(ctx context.Context) *lookupRetry {
 	return l
 }
 
+// priorRedirectsKey holds, in the context of a resumed hop
+// (lookupRetry.takeResume), the redirects followed before it.
+type priorRedirectsKey struct{}
+
+// priorRedirects is the number of redirects followed before the request
+// whose context is ctx, in earlier attempts of its chain.
+func priorRedirects(ctx context.Context) int {
+	n, _ := ctx.Value(priorRedirectsKey{}).(int)
+	return n
+}
+
 // chainKey identifies the first request of a redirect chain: its URL and
 // the authorization it carries.
 func chainKey(req *http.Request) string {
@@ -862,7 +943,14 @@ func (l *lookupRetry) takeResume(req *http.Request) *http.Request {
 	}
 	l.resume, l.resumed = nil, true
 	l.mu.Unlock()
-	next := hop.Clone(req.Context())
+	// The redirects that led to the hop still count against the tool's
+	// limit: Apache HttpClient repeats a status inside the redirect it
+	// follows (RedirectExec around ServiceUnavailableRetryExec) (#153).
+	prior := priorRedirects(hop.Context())
+	for h := hop; h.Response != nil && h.Response.Request != nil; h = h.Response.Request {
+		prior++
+	}
+	next := hop.Clone(context.WithValue(req.Context(), priorRedirectsKey{}, prior))
 	next.Response, next.Body, next.GetBody, next.ContentLength = nil, nil, nil, 0
 	return next
 }
@@ -925,7 +1013,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		}
 		// Counted apart from the failures: a 429 leaves attempt as it is.
 		if sends > 0 && b.late() {
-			giveUp()
+			if lastResp != nil && lastErr == nil && p.throttledHosts && lastResp.StatusCode == http.StatusTooManyRequests {
+				// As for the note below (#181).
+				r.setThrottled(u, true)
+			} else {
+				giveUp()
+			}
 			if lastErr != nil {
 				return nil, "", &retryError{lastErr, fmt.Sprintf(lateNote, sends)}
 			}
@@ -996,6 +1089,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			}
 			r.mu.Unlock()
 		}
+		if p.throttledHosts {
+			switch resp.StatusCode {
+			case http.StatusOK, http.StatusNotFound, http.StatusGone:
+				r.setThrottled(u, false)
+			}
+		}
 		if kind == final {
 			return resp, hint, nil
 		}
@@ -1053,7 +1152,20 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 					lastHop = hop
 				}
 			}
-			if attempt >= p.attempts {
+			limit := p.attempts
+			if p.statusAttempts != nil {
+				limit = p.statusAttempts(resp.StatusCode)
+			}
+			if p.throttledHosts && resp.StatusCode == http.StatusTooManyRequests {
+				if r.isThrottled(u) {
+					note = fmt.Sprintf(" (after %d attempts; %s asks once after a 429 from a host that kept answering 429 to an earlier request in the run)", attempt, p.tool)
+					if attempt == 1 {
+						note = fmt.Sprintf(" (not retried: %s asks once after a 429 from a host that kept answering 429 to an earlier request in the run)", p.tool)
+					}
+					break
+				}
+			}
+			if attempt >= limit {
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 				if p.endless {
 					note = fmt.Sprintf(" (after %d attempts; %s keeps trying)", attempt, p.tool)
@@ -1061,8 +1173,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				break
 			}
 			if p.httpWait != nil {
+				n := httpFailures + 1
+				if p.oneBackoff {
+					n = attempt
+				}
 				var why string
-				if wait, why = p.httpWait(resp, now, httpFailures+1); why != "" {
+				if wait, why = p.httpWait(resp, now, n); why != "" {
 					note = " (" + why + ")"
 					if attempt > 1 {
 						note = fmt.Sprintf(" (after %d attempts; %s)", attempt, why)
@@ -1107,7 +1223,16 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			note = fmt.Sprintf(" (jvmup stops retrying after %v; %s would wait longer)", maxRetryWait, p.tool)
 		}
 		if note != "" {
-			giveUp()
+			if p.throttledHosts && resp.StatusCode == http.StatusTooManyRequests {
+				// Also when jvmup stops before the tool's last attempt
+				// (its 15 s, where JeKa's 8 attempts wait over a minute):
+				// the request failed on a 429, as JeKa's would. JeKa's own
+				// state of the host takes the place of jvmup's bound: a
+				// later 5xx or failure still gets its attempts (#181).
+				r.setThrottled(u, true)
+			} else {
+				giveUp()
+			}
 			return resp, hint + note, nil
 		}
 		if p.httpWait != nil {
@@ -1206,11 +1331,26 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 			props[k] = v.value
 		}
 	}
+	for k, v := range withAppended(map[string]jvmProperty{}, opts.Build) {
+		props[k] = v.value
+	}
 	switch opts.Tool {
 	case "gradle":
 		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
+	case "jeka":
+		if opts.JekaEngine == "ivy" {
+			// Apache Ivy asks once (observed with JeKa 0.11.73 and a 503:
+			// one HEAD for each file) (#153).
+			return nil
+		}
+		if s.jdkProps != nil {
+			// With the JDK's conf/net.properties below them
+			// (jdkClientProperties) (#181).
+			props = s.jdkProps
+		}
+		return &retrier{policy: jekaRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {
 			return bazelResolverRetrier(s.bazel)

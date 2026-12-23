@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 const (
@@ -27,7 +28,10 @@ const (
 )
 
 // Extractor reads JeKa builds.
-type Extractor struct{}
+type Extractor struct {
+	// os stands for runtime.GOOS in tests (goos).
+	os string
+}
 
 func (Extractor) Name() string { return "jeka" }
 
@@ -56,11 +60,17 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 		return nil, fmt.Errorf("no %s or %s in %s", propertiesFile, depsFile, root)
 	}
 	x := &extractor{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}, seen: map[string]bool{},
-		env: environment(environ), readCreds: !opts.SkipBuildConfig}
+		env: environment(environ), exactEnv: exactEnvironment(environ), readCreds: !opts.SkipBuildConfig}
 	x.readGlobal(home)
 	x.readSystemProperties()
 	if err := x.readAppended(root); err != nil {
 		return nil, err
+	}
+	if javaHome := x.javaHome(root, home, e.goos()); javaHome != "" && x.readCreds {
+		if x.project.Build == nil {
+			x.project.Build = &model.BuildConfig{}
+		}
+		x.project.Build.JavaHome = javaHome
 	}
 	if err := x.base(root); err != nil {
 		return nil, err
@@ -73,7 +83,10 @@ type extractor struct {
 	project *model.Project
 	seen    map[string]bool
 	env     map[string]string
-	global  []byte
+	// exactEnv holds the environment variables by their own names only,
+	// as the jeka launcher reads them (launcherProp).
+	exactEnv map[string]string
+	global   []byte
 	// sysprops are the Java system properties jvmup can see.
 	sysprops map[string]string
 	// readCreds is false for jvmup export, which sends nothing.
@@ -104,9 +117,23 @@ func (x *extractor) readAppended(root string) error {
 		return err
 	}
 	p = x.withEnvironment(p)
+	appended := map[string]string{}
 	for _, key := range p.keys("jeka.cmd._append") {
 		value, _ := p.get(key)
 		extract.SystemProperties(x.sysprops, extract.JVMOptions(value))
+		extract.SystemProperties(appended, extract.JVMOptions(value))
+		// A proxy password among them stays out of the output.
+		redact.JVMOptions(value)
+	}
+	// JeKa's own HttpClient reads them too: its proxy and its limits
+	// (checked with 0.11.79 and a logging server:
+	// -Djdk.httpclient.redirects.retrylimit and -Dhttp.proxyHost there
+	// take effect) (#167).
+	if len(appended) > 0 && x.readCreds {
+		if x.project.Build == nil {
+			x.project.Build = &model.BuildConfig{}
+		}
+		x.project.Build.AppendedProperties = appended
 	}
 	return nil
 }
@@ -314,6 +341,10 @@ func (x *extractor) base(dir string) error {
 	if name == "." {
 		name = filepath.Base(x.root)
 	}
+	if dir == x.root {
+		x.project.ToolVersion = x.jekaVersion(p)
+		x.project.JekaEngine = jekaEngine(x.project.ToolVersion, x.withEnvironment(p))
+	}
 	m := model.Module{Name: filepath.ToSlash(name), Dependencies: []model.Dependency{}}
 	m.Repositories = x.repositories(p)
 	m.Dependencies = append(m.Dependencies, x.propertyDeps(p)...)
@@ -513,6 +544,57 @@ func (x *extractor) githubCredential(p *props) {
 
 func hasScheme(s string) bool {
 	return strings.HasPrefix(s, "http:") || strings.HasPrefix(s, "https:") || strings.HasPrefix(s, "file:")
+}
+
+// jekaVersion is the version of JeKa that the jeka launcher runs for the
+// build (compute_JEKA_DIST_DIR of its script, 0.11.73 to 0.11.79):
+// jeka.version of the root's jeka.properties, of a parent's, else of
+// global.properties; none when jeka.distrib.location names a distribution
+// or the version is "." (the launcher's own) (#153).
+//
+// The launcher reads the values as written. jvmup takes the jeka.properties
+// value as the jeka-core row does (propertyDeps), and global.properties's
+// only as written, never filled in from it: the version is exported, and
+// global.properties holds credentials.
+func (x *extractor) jekaVersion(p *props) string {
+	q := *p
+	q.global = x.global
+	if v, ok := q.lookup("jeka.distrib.location"); ok && strings.TrimSpace(v) != "" {
+		return ""
+	}
+	v, ok := p.get("jeka.version")
+	if !ok {
+		v, _, _ = extract.PropertyExact(x.global, "jeka.version")
+		if strings.Contains(v, "${") {
+			return ""
+		}
+	}
+	if v = strings.TrimSpace(v); v == "." {
+		return ""
+	}
+	return v
+}
+
+// jekaEngine is the dependency engine JeKa of that version resolves with
+// (JkInternalDependencyResolver.isNativeEngine, from the sources of 0.11.73
+// to 0.11.79): jeka.dep.engine, "ivy" or "native" in any case, from its
+// system properties, environment and properties files; Ivy by default
+// before 0.11.75, the native engine from 0.11.75 (observed with 0.11.73:
+// Ivy asks once with HEAD, jeka.dep.engine=native in jeka.properties or
+// JEKA_OPTS makes 3 GET attempts) and only it from 0.11.78, or when the
+// version is not known (#153).
+func jekaEngine(jekaVersion string, p *props) string {
+	v, _ := p.get("jeka.dep.engine")
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch {
+	case jekaVersion == "" || version.Compare(jekaVersion, "0.11.78") >= 0:
+		return "native"
+	case version.Compare(jekaVersion, "0.11.75") < 0 && v != "native":
+		return "ivy"
+	case v == "ivy":
+		return "ivy"
+	}
+	return "native"
 }
 
 // propertyDeps reads the JeKa version, the Kotlin version and the build

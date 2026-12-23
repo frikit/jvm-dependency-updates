@@ -29,11 +29,11 @@ type server struct {
 	// server, which Maven sends with each request to the repository with
 	// this ID; expand turns them into headers.
 	HTTPHeaders []headerProperty `xml:"configuration>httpHeaders>property"`
-	// WagonAll and WagonGet are the headers of Wagon's legacy
-	// <httpConfiguration> for all requests and for GET requests, which
-	// only the Wagon transport sends (see mavenSession).
-	WagonAll []headerProperty `xml:"configuration>httpConfiguration>all>headers>property"`
-	WagonGet []headerProperty `xml:"configuration>httpConfiguration>get>headers>property"`
+	// WagonAll and WagonGet are Wagon's legacy <httpConfiguration> for
+	// all requests and for GET requests, which only the Wagon transport
+	// reads (see mavenSession and wagonPreemptive).
+	WagonAll *wagonMethod `xml:"configuration>httpConfiguration>all"`
+	WagonGet *wagonMethod `xml:"configuration>httpConfiguration>get"`
 	// RepositoryOrigins are the origins Maven 3.10 binds the server's
 	// credentials to, besides those of its repositories and mirrors.
 	RepositoryOrigins []string `xml:"repositoryOrigins>repositoryOrigin"`
@@ -100,10 +100,10 @@ type server struct {
 	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
 	// gradle resolvers (the JDK's HttpClient, Gradle), and the configured
 	// credentials of Leiningen, the Clojure CLI and JBang
-	// (wire.configuredAfterBasic).
+	// (wire.configuredAfterBasic) and of Maven 4's JDK transport.
 	afterBasic bool
 	// headersFirst sends the headers on the request that waits for the
-	// 401 (wire.configuredAfterBasic).
+	// 401 (wire.configuredAfterBasic, Maven 4's JDK transport).
 	headersFirst bool
 	// settingsServer marks a settings.xml server's credentials, which
 	// Maven, the Clojure CLI and JBang read themselves; with build, it
@@ -127,6 +127,43 @@ type headerProperty struct {
 	Value string `xml:"value"`
 }
 
+// wagonMethod is an <all> or <get> of Wagon's <httpConfiguration>.
+type wagonMethod struct {
+	Headers       []headerProperty `xml:"headers>property"`
+	UsePreemptive string           `xml:"usePreemptive"`
+}
+
+func (m *wagonMethod) headers() []headerProperty {
+	if m == nil {
+		return nil
+	}
+	return m.Headers
+}
+
+// wagonPreemptive reports whether Wagon sends the server's Basic
+// authentication with the first request to the repository, before a 401
+// (usePreemptive). Wagon reads it from <get> merged over <all>
+// (HttpConfiguration.getMethodConfiguration and ConfigurationUtils.merge
+// in wagon-http-shared 3.5.3), and the merge keeps it only when one of
+// the two is there: with both, even an empty <all/>, it is off (observed
+// with Maven 3.8.8: usePreemptive in <all> or in <get> alone sends Basic
+// first, true in any case; <all/> or <all> with headers next to <get>
+// with usePreemptive, or <all> with it next to a <get>, does not) (#167).
+func (c server) wagonPreemptive() bool {
+	var m *wagonMethod
+	switch {
+	case c.WagonAll != nil && c.WagonGet != nil:
+		return false
+	case c.WagonAll != nil:
+		m = c.WagonAll
+	case c.WagonGet != nil:
+		m = c.WagonGet
+	default:
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(m.UsePreemptive), "true")
+}
+
 // expand expands ${env.X} and ${user.home} in a settings.xml server as
 // Maven does, recording the first expression it could not expand, and sets
 // its headers from <httpHeaders>. Maven trims names and values (its XML
@@ -138,7 +175,7 @@ type headerProperty struct {
 func (c *server) expand(home string) {
 	c.unresolved = interpolate(home, &c.ID, &c.Username, &c.Password)
 	var names, values []*string
-	for _, list := range [][]headerProperty{c.HTTPHeaders, c.WagonAll, c.WagonGet} {
+	for _, list := range [][]headerProperty{c.HTTPHeaders, c.WagonAll.headers(), c.WagonGet.headers()} {
 		for i := range list {
 			names, values = append(names, &list[i].Name), append(values, &list[i].Value)
 		}
@@ -154,8 +191,8 @@ func (c *server) expand(home string) {
 		interpolate(home, &c.RepositoryOrigins[i])
 	}
 	c.headers = headerMap(c.HTTPHeaders)
-	c.wagonHeaders = headerMap(c.WagonAll)
-	if get := headerMap(c.WagonGet); get != nil {
+	c.wagonHeaders = headerMap(c.WagonAll.headers())
+	if get := headerMap(c.WagonGet.headers()); get != nil {
 		if c.wagonHeaders == nil {
 			c.wagonHeaders = map[string]string{}
 		}
@@ -271,8 +308,8 @@ type settings struct {
 	credentialScope string
 	// mavenResolver are the resolver configuration properties of a Maven
 	// build (those of the requested settings profiles, then
-	// mavenResolverProperties), mavenWagon the maven.wagon.* system
-	// properties of its JVM, and mavenTransport the transport they make
+	// mavenResolverProperties), mavenWagon the system properties of its
+	// JVM its transports read (mavenWagonKey), and mavenTransport the transport they make
 	// it read repositories with (mavenTransportOf).
 	mavenResolver  map[string]string
 	mavenWagon     map[string]string
@@ -422,6 +459,16 @@ type settings struct {
 	// tool names it in messages.
 	mirrorMode mirrorMode
 	tool       string
+	// jekaJDK: JeKa's native engine, whose JDK HttpClient does not take
+	// the JVM's SOCKS proxy, as Maven's JDK transport does not (observed
+	// with 4.0.0-rc-5); its Ivy engine, over HttpURLConnection, takes it
+	// (#153).
+	jekaJDK bool
+	// jdkProps are the system properties of the JVM whose JDK HttpClient
+	// reads a non-Maven build's repositories (JeKa's native engine,
+	// rules_jvm_external's maven resolver from 7.1): its limits
+	// (jdkAttempts) (#167).
+	jdkProps map[string]string
 	// bazel is how a Bazel build resolves; nil for other tools.
 	bazel *bazelSetup
 }
@@ -691,7 +738,39 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
-		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
+		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect and
+		// jdk.httpclient.redirects.retrylimit from the JDK's
+		// conf/net.properties when no system property sets them
+		// (NetProperties).
+		if opts.Build != nil {
+			net := map[string]jvmProperty{}
+			addNetProperties(net, opts.Build.ProxyProperties["java.home"])
+			for _, k := range []string{jdkDisableRetryConnect, jdkRetryLimit} {
+				v, ok := net[k]
+				if _, set := s.mavenWagon[k]; set || !ok {
+					continue
+				}
+				if s.mavenWagon == nil {
+					s.mavenWagon = map[string]string{}
+				}
+				s.mavenWagon[k] = v.value
+			}
+		}
+		// Wagon loads the classes its options name from Maven's own
+		// class path, whose ~/.m2/ext is that of its JVM's user.home.
+		jvm := map[string]string{}
+		for k, p := range mavenJVMProperties(opts.ProjectDir, mavenEnv) {
+			jvm[k] = p.value
+		}
+		userHome := home
+		if h := jvm["user.home"]; h != "" {
+			userHome = h
+		}
+		javaHome := ""
+		if opts.Build != nil {
+			javaHome = opts.Build.ProxyProperties["java.home"]
+		}
+		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon, newMavenClassPath(mavenClassHome(opts, home, mavenEnv), userHome, javaHome, jvm))
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
@@ -709,6 +788,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
+	s.jekaJDK = opts.Tool == "jeka" && opts.JekaEngine != "ivy"
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
 	if s.mirrorMode == coursierMirrors {
 		s.coursierSettingsMirrors(home)
@@ -717,6 +797,7 @@ func readSettings(opts Options) (s settings, err error) {
 	if err := s.readProxies(opts, home); err != nil {
 		return s, err
 	}
+	s.jdkProps = jdkClientProperties(opts, home, s.bazel)
 	dir := filepath.Join(home, ".sbt")
 	entries, err := os.ReadDir(dir)
 	if errors.Is(err, os.ErrNotExist) {
@@ -1197,6 +1278,9 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	withheld := false
 	for _, v := range s.Servers {
 		if v.ID == id && !ivyOnly && !scalafmt {
+			if s.wagonReads(repo) {
+				v = v.withWagon()
+			}
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
@@ -1374,6 +1458,30 @@ func (s *settings) urlUserinfo(r model.Repository, declared bool) (user, pass st
 		return bc.Username, bc.Password, true
 	}
 	return "", "", false
+}
+
+// writtenUserinfo is the URL of repository r with the userinfo it was
+// written with, which the exporter moved to the build's credentials
+// (fromURL), decoded as java.net.URI decodes it; nil when the URL does not
+// parse. Maven's redirectMode SAME_AUTHORITY compares it (#167).
+func (s *settings) writtenUserinfo(r model.Repository) *url.URL {
+	u, err := url.Parse(strings.TrimSpace(r.URL))
+	if err != nil {
+		return nil
+	}
+	if bc, ok := s.fromURL(r); ok && u.User == nil && (bc.Username != "" || bc.Password != "") {
+		dec := func(v string) string {
+			if d, err := url.PathUnescape(v); err == nil {
+				return d
+			}
+			return v
+		}
+		u.User = url.User(dec(bc.Username))
+		if bc.Password != "" {
+			u.User = url.UserPassword(dec(bc.Username), dec(bc.Password))
+		}
+	}
+	return u
 }
 
 // urlQuery returns the query, as written, of the URL of repository r,
@@ -1871,7 +1979,12 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon, props: props}
+		s.mavenJVM = newMavenJVM(opts.ToolVersion, s.mavenTransport.kind, props)
+		if q := s.mavenTransport.query; q != nil {
+			// A repository the transport refuses is read by another, which
+			// routes it as that transport does (mavenTransport.forURL).
+			s.mavenJVM.query = newMavenJVM(opts.ToolVersion, q.kind, props)
+		}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1879,18 +1992,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 			d.proxy.User, d.challenge = mavenJVMProxyAuth(props, d.scheme, d.proxy), challengeEach
 			s.jvmProxies = append(s.jvmProxies, d)
 		}
-		// The native transport answers a 407 with settings.xml proxy
-		// credentials and keeps sending them; Wagon sends them at once
-		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
-		if s.mavenTransport.kind != transportWagon {
-			for i := range s.proxies {
-				s.proxies[i].challenge = challengeOnce
-			}
-		}
-		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
-		// open plain sockets, which go through -DsocksProxyHost, also to an
-		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
-		// 4.0.0-rc-7).
+		// The native transport's wait for a settings.xml proxy's 407, and
+		// the JDK transport's own way past -DsocksProxyHost, are taken per
+		// repository (route, mavenJVM).
 		if d, ok := jvmSocketProxy(props); ok {
 			s.proxies = append(s.proxies, d)
 		}
@@ -1930,6 +2034,11 @@ func (s *settings) readProxies(opts Options, home string) error {
 				props["user.name"] = p
 			}
 		}
+	}
+	props = withAppended(props, opts.Build)
+	if opts.Build != nil && opts.Build.ProxyProperties == nil {
+		// The JDK JeKa runs on, as its launcher picks it (#181).
+		addNetProperties(props, opts.Build.JavaHome)
 	}
 	// What the launchers' rc files set that jvmup cannot read (#142).
 	switch opts.Tool {
@@ -2054,6 +2163,38 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 	}
 	return nil
+}
+
+// jdkClientProperties are the system properties of the JVM whose JDK
+// HttpClient reads the build's repositories, for the tools other than
+// Maven that use one (wire.jdkClient): JeKa's native engine, and
+// rules_jvm_external's maven resolver from 7.1 (pinProperties); nil for
+// the others (#167).
+func jdkClientProperties(opts Options, home string, b *bazelSetup) map[string]string {
+	var props map[string]jvmProperty
+	switch {
+	case opts.Tool == "jeka" && opts.JekaEngine != "ivy":
+		props = jvmProxyProperties("jeka", opts.ProjectDir, home, os.Getenv)
+		if opts.Build != nil && opts.Build.ProxyProperties != nil {
+			props = buildProxyProperties("jeka", opts.Build.ProxyProperties)
+		}
+		props = withAppended(props, opts.Build)
+		// Below them, the JDK's conf/net.properties: its
+		// jdk.httpclient.redirects.retrylimit and
+		// jdk.httpclient.disableRetryConnect (#181).
+		if opts.Build != nil {
+			addNetProperties(props, opts.Build.JavaHome)
+		}
+	case b != nil && b.resolver == "maven" && !b.before("7.1"):
+		props = b.pinProperties()
+	default:
+		return nil
+	}
+	out := map[string]string{}
+	for k, v := range props {
+		out[k] = v.value
+	}
+	return out
 }
 
 // toolEnv is the environment coursier sees: Pants (2.34) runs its native

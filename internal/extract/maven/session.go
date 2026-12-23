@@ -248,7 +248,12 @@ func newSession(root, known string, env sessionEnv) *session {
 	}
 	// Maven 3.9 and later read maven.config one option per line and take
 	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
-	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, env.launcher)
+	// The Java it runs on decides whether JDK_JAVA_OPTIONS counts.
+	launcher := env.launcher
+	if launcher.Java == "" {
+		launcher.Java = rt.javaVersion
+	}
+	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, launcher)
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

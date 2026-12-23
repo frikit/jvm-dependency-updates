@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -67,26 +68,7 @@ func (s *settings) mavenSession(dir string, env mavenEnv) {
 	props := s.mavenProperties(dir, env)
 	if s.mavenTransport.kind == transportWagon {
 		for i := range s.Servers {
-			v := &s.Servers[i]
-			if v.unresolved == "" {
-				v.unresolved = v.wagonUnresolved
-			}
-			if len(v.wagonHeaders) == 0 {
-				continue
-			}
-			// Wagon sets the <httpConfiguration> headers after
-			// <httpHeaders>, a GET request's after those of all requests
-			// (observed with Maven 3.5.4, 3.6.x, 3.8.8 and 3.10.3 with
-			// maven.resolver.transport=wagon).
-			headers := maps.Clone(v.headers)
-			if headers == nil {
-				headers = map[string]string{}
-			}
-			maps.Copy(headers, v.wagonHeaders)
-			v.headers = headers
-			if v.literal == "" {
-				v.literal = v.wagonLiteral
-			}
+			s.Servers[i] = s.Servers[i].withWagon()
 		}
 	}
 	if !originScoped(version) {
@@ -128,14 +110,19 @@ func readsRepositoryOrigins(mavenVersion string) bool {
 // profiles that are requested (named in <activeProfiles> or with -P, or
 // active by default and not turned off with -P), the -D options Maven's
 // JVM starts with (mavenStartProperties), then those of .mvn/maven.config
-// and MAVEN_ARGS.
+// and MAVEN_ARGS. Without a project folder (a saved model without its
+// root) only the environment's options are read.
 func (s *settings) mavenProperties(dir string, env mavenEnv) map[string]string {
-	inv := MavenInvocation{JVMProperties: map[string]string{}}
+	inv := MavenInvocation{Args: env.envArgValues(""), JVMProperties: map[string]string{}}
 	if dir != "" {
 		inv = readMavenInvocation(dir, env)
+	} else {
+		for k, v := range mavenStartProperties("", env) {
+			inv.JVMProperties[k] = v.value
+		}
 	}
 	args := append(slices.Clone(inv.Config), inv.Args...)
-	props := s.profileProperties(args)
+	props := s.profileProperties(args, env.version)
 	maps.Copy(props, inv.JVMProperties)
 	for _, name := range []string{"maven.resolver.transport", "maven.repository.credentialScope"} {
 		if v, ok := defineOption(args, name); ok {
@@ -150,8 +137,16 @@ func (s *settings) mavenProperties(dir string, env mavenEnv) map[string]string {
 // winning: those named in <activeProfiles> or with -P in args, and those
 // active by default that -P does not turn off (getPropertiesFromRequestedProfiles
 // of Maven 3.10.3 and 4.0.0-rc-7). They come before the system
-// properties and the -D options, which win.
-func (s *settings) profileProperties(args []string) map[string]string {
+// properties and the -D options, which win. Maven 3.9 (mavenVersion
+// before 3.10) takes no profile active by default, and no Maven takes a
+// profile that a property activates, although both are active for the
+// build (observed through a logging server: a maxRedirects option in
+// such a profile was not followed by Maven 3.9.16, 3.10.3 and
+// 4.0.0-rc-7 for <activation><property>, by 3.9.16 for
+// <activeByDefault>, and was by 3.10.3 and 4.0.0-rc-7 for
+// <activeByDefault> and by 3.9.16 for <activeProfiles>) (#153).
+func (s *settings) profileProperties(args []string, mavenVersion string) map[string]string {
+	byDefault := mavenVersion == "" || version.Compare(mavenVersion, "3.10.0-alpha") >= 0
 	active, inactive := profileOptions(args)
 	for _, id := range s.ActiveProfiles {
 		active[strings.TrimSpace(id)] = true
@@ -159,7 +154,7 @@ func (s *settings) profileProperties(args []string) map[string]string {
 	props := map[string]string{}
 	for _, p := range s.Profiles {
 		id := strings.TrimSpace(p.ID)
-		if !active[id] && (inactive[id] || strings.TrimSpace(p.Activation.ActiveByDefault) != "true") {
+		if !active[id] && (inactive[id] || !byDefault || strings.TrimSpace(p.Activation.ActiveByDefault) != "true") {
 			continue
 		}
 		for _, e := range p.Properties.Entries {
@@ -186,7 +181,7 @@ func mavenProfileArgs(dir string, env mavenEnv) []string {
 // 3.9.11, 3.10.3 and 4.0.0-rc-7 for useSystemProperties and
 // credentialEncoding).
 func (s *settings) resolverProfileProperties(dir string, env mavenEnv) map[string]string {
-	props := s.profileProperties(mavenProfileArgs(dir, env))
+	props := s.profileProperties(mavenProfileArgs(dir, env), env.version)
 	maps.DeleteFunc(props, func(k, _ string) bool { return !resolverKey(k) })
 	return props
 }
@@ -359,4 +354,38 @@ func serverName(v server) string {
 		name += " (" + v.file + ")"
 	}
 	return name
+}
+
+// withWagon is server v as Wagon reads it: Wagon sets the
+// <httpConfiguration> headers after <httpHeaders>, a GET request's after
+// those of all requests (observed with Maven 3.5.4, 3.6.x, 3.8.8 and
+// 3.10.3 with maven.resolver.transport=wagon, and with 3.10.3 and
+// 4.0.0-rc-7 for a repository whose URL has a query, which they read with
+// Wagon: wagonReads) (#167).
+func (v server) withWagon() server {
+	if v.unresolved == "" {
+		v.unresolved = v.wagonUnresolved
+	}
+	if len(v.wagonHeaders) == 0 {
+		return v
+	}
+	headers := maps.Clone(v.headers)
+	if headers == nil {
+		headers = map[string]string{}
+	}
+	maps.Copy(headers, v.wagonHeaders)
+	v.headers = headers
+	if v.literal == "" {
+		v.literal = v.wagonLiteral
+	}
+	return v
+}
+
+// wagonReads reports whether Maven reads repo with Wagon while its own
+// transport is another one: a repository whose URL has a query or a
+// fragment, which the native transport of Maven 3.10 and of Maven 4 from
+// rc-6 refuses (mavenTransport.forURL, wire.forRepository) (#167).
+func (s *settings) wagonReads(repo model.Repository) bool {
+	q := s.mavenTransport.query
+	return s.tool == "maven" && s.mavenTransport.kind != transportWagon && q != nil && q.kind == transportWagon && repoHasQuery(repo)
 }

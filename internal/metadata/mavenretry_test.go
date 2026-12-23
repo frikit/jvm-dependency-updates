@@ -4,8 +4,10 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -589,7 +592,10 @@ func TestMavenWagonRetryHandler(t *testing.T) {
 		{"Wagon 3.10 cannot load: the native transport", "3.10.3", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), []string{"503:0", "503:0", "503:0", "503:0", "503:0"}, 4,
 			"HTTP 503 (after 4 attempts, as Maven 3.10.3 makes)"},
 		{"Wagon 3.9 cannot load: the native transport", "3.9.16", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 4, "(after 4 attempts, as Maven 3.9.16 makes)"},
-		{"Wagon of Maven 4 cannot load: not followed", "4.0.0-rc-7", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 0, "which jvmup does not follow"},
+		// Maven 4 reads with the next transport by priority (observed
+		// with rc-5 and rc-7) (#125).
+		{"Wagon of Maven 4 cannot load: the native transport", "4.0.0-rc-7", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 4, "(after 4 attempts, as Maven 4.0.0-rc-7 makes)"},
+		{"Wagon of Maven 4.0.0-rc-5 cannot load: the JDK transport", "4.0.0-rc-5", wagon39("-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class="), close5, 2, "(after 2 attempts, as Maven 4.0.0-rc-5 (JDK transport) makes)"},
 		{"a class jvmup does not know", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry"), close5, 1,
 			"(not sent again: Maven 3.8.8 (Wagon) retries with a handler class jvmup does not know (-Dmaven.wagon.http.retryHandler.class))"},
 		{"a class jvmup does not know, and the default strategy", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=com.example.Retry -Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=default -Dmaven.wagon.http.serviceUnavailableRetryStrategy.retryInterval=1"), []string{"503"}, 2, ""},
@@ -655,7 +661,8 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 			}
 		})
 	}
-	// A refused connection is sent once more too.
+	// A refused connection is tried 4 times: connected again once on each
+	// of two connections (observed with JDK 21 and 25) (#139).
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -664,9 +671,71 @@ func TestMavenJDKTransportRetries(t *testing.T) {
 	l.Close()
 	fakeRetryClock(t)
 	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
-	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 2 attempts") {
+	if _, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "(after 4 attempts") {
 		t.Errorf("refused: %v", err)
 	}
+	// jdk.httpclient.disableRetryConnect, empty or true, turns that off,
+	// from the JVM's options and from Maven's -D options alike; a closed
+	// connection is still sent again (observed with rc-5 on JDK 21) (#125).
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		env   map[string]string
+		want  string // in the error; "" for a single attempt
+	}{
+		{"JAVA_TOOL_OPTIONS", nil, map[string]string{"JAVA_TOOL_OPTIONS": "-Djdk.httpclient.disableRetryConnect"}, ""},
+		{"maven.config", map[string]string{".mvn/maven.config": "-Djdk.httpclient.disableRetryConnect=TRUE\n"}, nil, ""},
+		{"MAVEN_ARGS", nil, map[string]string{"MAVEN_ARGS": "-Djdk.httpclient.disableRetryConnect=true"}, ""},
+		{"false", map[string]string{".mvn/jvm.config": "-Djdk.httpclient.disableRetryConnect=false\n"}, nil, "(after 4 attempts"},
+		{"a settings profile is no system property", map[string]string{"home/.m2/settings.xml": `<settings><profiles><profile><id>p</id><properties>
+<jdk.httpclient.disableRetryConnect>true</jdk.httpclient.disableRetryConnect></properties></profile></profiles>
+<activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>`}, nil, "(after 4 attempts"},
+	} {
+		t.Run("refused, "+tc.name, func(t *testing.T) {
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			fakeRetryClock(t)
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			c := NewClient(Options{HomeDir: filepath.Join(dir, "home"), ProjectDir: dir, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			// One attempt names no count.
+			_, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib")
+			if err == nil || tc.want == "" && strings.Contains(err.Error(), "(after") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	// The JDK's conf/net.properties sets it when no system property does.
+	for _, tc := range []struct {
+		name, opts, want string
+	}{
+		{"net.properties", "", ""},
+		{"a system property wins over net.properties", "-Djdk.httpclient.disableRetryConnect=false", "(after 4 attempts"},
+	} {
+		t.Run("refused, "+tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)
+			fakeRetryClock(t)
+			javaHome := t.TempDir()
+			writeFiles(t, javaHome, map[string]string{"conf/net.properties": "jdk.httpclient.disableRetryConnect=true\n"})
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+				Build: &model.BuildConfig{ProxyProperties: map[string]string{"java.home": javaHome}}})
+			_, err := c.Versions(t.Context(), repo("http://"+addr), "org.example", "lib")
+			if err == nil || tc.want == "" && strings.Contains(err.Error(), "(after") || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+	t.Run("closed, disableRetryConnect", func(t *testing.T) {
+		fakeRetryClock(t)
+		srv, count := actionServer(t, close5)
+		dir := t.TempDir()
+		writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Djdk.httpclient.disableRetryConnect=true\n"})
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: dir, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+		if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil || count(path) != 2 {
+			t.Errorf("got %v after %d requests, want 2", err, count(path))
+		}
+	})
 }
 
 // net/http sends a GET once more by itself when a reused connection closes
@@ -1003,6 +1072,102 @@ func TestMavenRejectedTransportLocalRepository(t *testing.T) {
 // maven.resolver.transport as written and fail the build on another value,
 // and read with the native transport when Wagon cannot load (observed with
 // 3.9.11, 3.9.16 and 3.10.3) (#110).
+// Maven 3.9 and later pick the transporter factory of the highest
+// priority, aether.priority.<class>, <SimpleName> or the name without
+// Factory, the first Float.parseFloat reads; maven.resolver.transport
+// raises one simple name to Float.MAX_VALUE; NaN turns a factory off; a
+// tie or aether.priority.implicit goes by the order of registration
+// (observed with mvn -X on 3.9.16, 3.10.3, 4.0.0-rc-5 and rc-7) (#125).
+func TestMavenTransportPriorities(t *testing.T) {
+	const (
+		wagonKey  = "aether.priority.WagonTransporterFactory"
+		wagonFQCN = "aether.priority.org.eclipse.aether.transport.wagon.WagonTransporterFactory"
+	)
+	broken := map[string]string{"maven.wagon.http.retryHandler.class": "org/example/Handler"}
+	for _, tc := range []struct {
+		name, version string
+		props, wagon  map[string]string
+		kind          mavenTransportKind
+		refuse        string
+	}{
+		{"Wagon above", "3.9.16", map[string]string{wagonKey: "1000"}, nil, transportWagon, ""},
+		{"Wagon above, 3.10", "3.10.3", map[string]string{wagonKey: "1000"}, nil, transportWagon, ""},
+		{"Wagon above, unknown version", "", map[string]string{wagonKey: "1e3f"}, nil, transportWagon, ""},
+		{"a tie goes to the native transport", "3.10.3", map[string]string{wagonKey: "5"}, nil, transportNative, ""},
+		{"the name without Factory", "3.9.16", map[string]string{"aether.priority.WagonTransporter": "6"}, nil, transportWagon, ""},
+		{"the class name", "3.9.16", map[string]string{wagonFQCN: "6"}, nil, transportWagon, ""},
+		{"a value it cannot read leaves the next key", "3.10.3", map[string]string{wagonKey: "x", "aether.priority.WagonTransporter": "7"}, nil, transportWagon, ""},
+		{"the class name wins", "3.10.3", map[string]string{wagonFQCN: "-7", wagonKey: "7"}, nil, transportNative, ""},
+		{"auto keeps the priorities", "3.10.3", map[string]string{"maven.resolver.transport": "auto", wagonKey: "6"}, nil, transportWagon, ""},
+		{"native, and Wagon at Infinity", "3.9.16", map[string]string{"maven.resolver.transport": "native", wagonKey: "Infinity"}, nil, transportWagon, ""},
+		{"native, and Wagon beyond a float", "3.10.3", map[string]string{"maven.resolver.transport": "native", wagonFQCN: "3.5e38"}, nil, transportWagon, ""},
+		{"native, and Wagon at MAX_VALUE: a tie", "3.10.3", map[string]string{"maven.resolver.transport": "native", wagonKey: "3.4028235E38"}, nil, transportNative, ""},
+		{"wagon, and the native class at Infinity", "3.9.16", map[string]string{"maven.resolver.transport": "wagon",
+			"aether.priority.org.eclipse.aether.transport.http.HttpTransporterFactory": "Infinity"}, nil, transportNative, ""},
+		{"3.10 reads the Apache class", "3.10.3", map[string]string{"maven.resolver.transport": "wagon",
+			"aether.priority.org.eclipse.aether.transport.http.HttpTransporterFactory": "Infinity"}, nil, transportWagon, ""},
+		{"the native transport off", "3.9.16", map[string]string{"aether.priority.HttpTransporterFactory": "NaN"}, nil, transportWagon, ""},
+		{"the native transport below Wagon", "3.10.3", map[string]string{"aether.priority.ApacheTransporter": "-2"}, nil, transportWagon, ""},
+		{"both off", "3.10.3", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN", wagonKey: "NaN"}, nil, transportNative,
+			"not sent: Maven 3.10.3 has no transport for the repository, as aether.priority turns off ApacheTransporterFactory and WagonTransporterFactory"},
+		{"Wagon off, 3.8", "3.8.8", map[string]string{wagonKey: " NaN "}, nil, transportWagon, "turns off WagonTransporterFactory"},
+		{"the native transport off, Wagon cannot load", "3.10.3", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, broken, transportWagon,
+			"not sent: Maven 3.10.3 (Wagon) cannot load its HTTP transport: -Dmaven.wagon.http.retryHandler.class names a class it cannot load, and aether.priority turns off ApacheTransporterFactory"},
+		{"implicit order", "3.10.3", map[string]string{"aether.priority.implicit": "TRUE", wagonKey: "1000"}, nil, transportNative, ""},
+		{"implicit order ignores NaN", "3.9.16", map[string]string{"aether.priority.implicit": "true", "aether.priority.HttpTransporterFactory": "NaN"}, nil, transportNative, ""},
+		{"rc-5: the JDK transport", "4.0.0-rc-5", nil, nil, transportJDK, ""},
+		{"rc-5: a tie with the JDK transport", "4.0.0-rc-5", map[string]string{"aether.priority.ApacheTransporterFactory": "10"}, nil, transportJDK, ""},
+		{"rc-5: JDK off", "4.0.0-rc-5", map[string]string{"aether.priority.JdkTransporterFactory": "NaN"}, nil, transportNative, ""},
+		{"rc-5: JDK off, Wagon ties", "4.0.0-rc-5", map[string]string{"aether.priority.JdkTransporterFactory": "NaN", wagonKey: "5"}, nil, transportWagon, ""},
+		{"rc-5: apache, and JDK at Infinity", "4.0.0-rc-5", map[string]string{"maven.resolver.transport": "apache", "aether.priority.JdkTransporterFactory": "Infinity"}, nil, transportJDK, ""},
+		{"rc-5: implicit", "4.0.0-rc-5", map[string]string{"aether.priority.implicit": "true", "aether.priority.JdkTransporterFactory": "NaN"}, nil, transportJDK, ""},
+		{"rc-5: Wagon cannot load, JDK off", "4.0.0-rc-5", map[string]string{"maven.resolver.transport": "wagon", "aether.priority.JdkTransporterFactory": "NaN"}, broken, transportNative, ""},
+		{"rc-7: a tie goes to the native transport", "4.0.0-rc-7", map[string]string{wagonKey: "5"}, nil, transportNative, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil)
+			if got.kind != tc.kind {
+				t.Errorf("kind %d, want %d", got.kind, tc.kind)
+			}
+			if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || got.refuse.Error() != tc.refuse && !strings.Contains(got.refuse.Error(), tc.refuse)) {
+				t.Errorf("refuse %v, want %q", got.refuse, tc.refuse)
+			}
+			if got.failsBuild {
+				t.Error("fails the build")
+			}
+		})
+	}
+}
+
+// Float.parseFloat: white space around, a sign, NaN, Infinity, decimal and
+// hexadecimal numbers with an f or d after them, rounded to a float.
+func TestJavaFloat(t *testing.T) {
+	inf := float32(math.Inf(1))
+	for in, want := range map[string]float32{
+		"5": 5, " 1000 ": 1000, "\t-1\n": -1, "+2.5": 2.5, "1e3f": 1000, "1E3D": 1000, ".5": 0.5, "5.": 5,
+		"0x1p3": 8, "0X.8P1f": 1, "Infinity": inf, "+Infinity": inf, "-Infinity": -inf, "3.5e38": inf,
+		"3.4028235E38": math.MaxFloat32, "1e-50": 0,
+	} {
+		if got, ok := javaFloat(in); !ok || got != want {
+			t.Errorf("%q: %v %v, want %v", in, got, ok, want)
+		}
+	}
+	for _, in := range []string{"NaN", "-NaN", " NaN"} {
+		if got, ok := javaFloat(in); !ok || got == got {
+			t.Errorf("%q: %v %v, want NaN", in, got, ok)
+		}
+	}
+	for _, in := range []string{"", "x", "inf", "nan", "INFINITY", "1_000", "0x1", "1e", "e3", "1f2", "1.0.0", "--1", "0x1p3x"} {
+		if got, ok := javaFloat(in); ok {
+			t.Errorf("%q: %v, want none", in, got)
+		}
+	}
+	negZero := float32(math.Copysign(0, -1))
+	if javaFloatCompare(negZero, 0) != -1 || javaFloatCompare(0, negZero) != 1 || javaFloatCompare(1, 1) != 0 || javaFloatCompare(inf, math.MaxFloat32) != 1 {
+		t.Error("compare")
+	}
+}
+
 func TestMavenTransportOf(t *testing.T) {
 	broken := map[string]string{"maven.wagon.http.serviceUnavailableRetryStrategy.class": ""}
 	for _, tc := range []struct {
@@ -1028,13 +1193,23 @@ func TestMavenTransportOf(t *testing.T) {
 		{"4.0.0-rc-5", "-", nil, transportJDK, ""},
 		{"4.0.0-rc-5", "wagon", nil, transportWagon, ""},
 		{"4.0.0-rc-7", "-", nil, transportNative, ""},
-		{"4.0.0-rc-7", "wagon", broken, transportWagon, "which jvmup does not follow"},
+		{"4.0.0-rc-7", "wagon", broken, transportNative, ""},
+		{"4.0.0-rc-5", "wagon", broken, transportJDK, ""},
+		// Maven 4 fails on a value it does not know too (observed with
+		// rc-5 and rc-7), and rc-7 has no JDK transport for jdk (#125).
+		{"4.0.0-rc-7", "bogus", nil, transportNative, "Maven 4.0.0-rc-7 fails the build, as maven.resolver.transport is not wagon, apache, native, jdk, auto or default"},
+		{"4.0.0-rc-5", "WAGON", nil, transportNative, "maven.resolver.transport is not"},
+		{"4.0.0-rc-7", "jdk", nil, transportNative, ""},
+		{"4.0.0-rc-5", "jdk", nil, transportJDK, ""},
+		{"4.0.0-rc-5", "apache", nil, transportNative, ""},
+		{"4.0.0-rc-5", "native", nil, transportNative, ""},
+		{"3.10.3", "apache", nil, transportNative, "maven.resolver.transport is not wagon, native, auto or default"},
 	} {
 		props := map[string]string{}
 		if tc.transport != "-" {
 			props["maven.resolver.transport"] = tc.transport
 		}
-		got := mavenTransportOf(tc.version, props, tc.wagon)
+		got := mavenTransportOf(tc.version, props, tc.wagon, nil)
 		name := tc.version + " " + tc.transport
 		if got.kind != tc.kind {
 			t.Errorf("%s: kind %d, want %d", name, got.kind, tc.kind)
@@ -1042,5 +1217,232 @@ func TestMavenTransportOf(t *testing.T) {
 		if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || !strings.Contains(got.refuse.Error(), tc.refuse)) {
 			t.Errorf("%s: refuse %v, want %q", name, got.refuse, tc.refuse)
 		}
+	}
+}
+
+// Maven 4.0.0-rc-5's JDK transport refuses a repository URL with a query
+// or a fragment, and Maven reads that repository with the next transport:
+// the native one, or Wagon when the native one is off, or none (observed
+// with rc-5 through mvn -X) (#139).
+func TestMavenTransportForURL(t *testing.T) {
+	broken := map[string]string{"maven.wagon.http.serviceUnavailableRetryStrategy.class": ""}
+	for _, tc := range []struct {
+		name, version, url string
+		props, wagon       map[string]string
+		kind               mavenTransportKind
+		refuse             string
+	}{
+		{"plain", "4.0.0-rc-5", "https://repo.example/m2", nil, nil, transportJDK, ""},
+		{"a query", "4.0.0-rc-5", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		{"an empty query", "4.0.0-rc-5", "https://repo.example/m2?", nil, nil, transportNative, ""},
+		{"a fragment", "4.0.0-rc-5", "https://repo.example/m2#f", nil, nil, transportNative, ""},
+		{"an empty fragment", "4.0.0-rc-5", "https://repo.example/m2#", nil, nil, transportNative, ""},
+		{"jdk asked for", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "jdk"}, nil, transportNative, ""},
+		{"native off", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, nil, transportWagon, ""},
+		{"native off, Wagon cannot load", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, broken, transportJDK,
+			"Maven 4.0.0-rc-5 has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment"},
+		{"Wagon first", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "wagon"}, nil, transportWagon, ""},
+		// From resolver 2.0.18 the native transport refuses it too, and
+		// Wagon reads it (observed with 3.10.3 and rc-7 through mvn -X)
+		// (#153).
+		{"rc-7", "4.0.0-rc-7", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"rc-7 plain", "4.0.0-rc-7", "https://repo.example/m2", nil, nil, transportNative, ""},
+		{"rc-6", "4.0.0-rc-6", "https://repo.example/m2#f", nil, nil, transportWagon, ""},
+		{"3.10", "3.10.3", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"3.10.0", "3.10.0", "https://repo.example/m2?", nil, nil, transportWagon, ""},
+		{"3.10 plain", "3.10.3", "https://repo.example/m2", nil, nil, transportNative, ""},
+		{"a version not known", "", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"3.10 native asked for", "3.10.3", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "native"}, nil, transportWagon, ""},
+		{"3.10, Wagon cannot load", "3.10.3", "https://repo.example/m2?x=1", nil, broken, transportNative,
+			"Maven 3.10.3 has no transport for the repository, as its native transport refuses a URL with a query or a fragment"},
+		{"rc-7, Wagon off", "4.0.0-rc-7", "https://repo.example/m2?x=1", map[string]string{"aether.priority.WagonTransporterFactory": "NaN"}, nil, transportNative,
+			"Maven 4.0.0-rc-7 has no transport for the repository, as its native transport refuses a URL with a query or a fragment"},
+		{"3.9 keeps the native one", "3.9.16", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		{"Maven 4 before rc-5 keeps the native one", "4.0.0-alpha-8", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil).forURL(tc.url, false)
+			if got.kind != tc.kind {
+				t.Errorf("kind %d, want %d", got.kind, tc.kind)
+			}
+			if tc.refuse == "" && got.refuse != nil || tc.refuse != "" && (got.refuse == nil || !strings.Contains(got.refuse.Error(), tc.refuse)) {
+				t.Errorf("refuse %v, want %q", got.refuse, tc.refuse)
+			}
+		})
+	}
+}
+
+// One rc-5 build reads a repository with a query with the native
+// transport (Basic in the first request, the query left out, its retries)
+// and the others with the JDK transport (Basic after a 401), also through
+// a mirror: the URL Maven reads is the mirror's (observed with rc-5
+// through a logging server: http://host/m2?x=1 read as /m2/g/a/..., Basic
+// with each request after the 401 of Maven's own .meta/prefixes.txt)
+// (#139).
+func TestMavenTransportPerRepository(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.Contains(r.URL.Path, "/busy/") {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct {
+		name, url, mirror string
+		want              []string
+	}{
+		{"plain", srv.URL + "/m2/", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
+		{"a query", srv.URL + "/m2?x=1", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
+		{"an empty query", srv.URL + "/m2?", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
+		{"a mirror with a query", srv.URL + "/m2/", srv.URL + "/mirror?x=1", []string{"/mirror/g/a/maven-metadata.xml " + basic}},
+		{"a plain mirror", srv.URL + "/m2?x=1", srv.URL + "/mirror/", []string{"/mirror/g/a/maven-metadata.xml ", "/mirror/g/a/maven-metadata.xml " + basic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			settings := `<settings><servers><server><id>corp</id><username>cu</username><password>cp</password></server>` +
+				`<server><id>m</id><username>cu</username><password>cp</password></server></servers>`
+			if tc.mirror != "" {
+				settings += `<mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>` + strings.ReplaceAll(tc.mirror, "&", "&amp;") + `</url></mirror></mirrors>`
+			}
+			writeFiles(t, home, map[string]string{".m2/settings.xml": settings + `</settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: tc.url}, "g", "a"); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if !slices.Equal(seen, tc.want) {
+				t.Errorf("the server saw %q, want %q", seen, tc.want)
+			}
+		})
+	}
+	// The retries follow the transport: the JDK transport asks a 503
+	// once, the native one again.
+	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
+	again := func(p *retryPolicy) bool { return p.kind(http.StatusServiceUnavailable) != final }
+	if jdk, native := pol.forRepo("corp", srv.URL+"/m2/", false), pol.forRepo("corp", srv.URL+"/m2?x=1", false); again(jdk) || !again(native) {
+		t.Errorf("a 503 asked again: JDK %v, native %v", again(jdk), again(native))
+	}
+}
+
+// A URL whose query is credential parameters only keeps them apart
+// (model.Repository.QueryCredentials, extract.MoveUserinfo); Maven 4.0.0-rc-5
+// still reads it with the native transport, which leaves the query out,
+// for metadata and POMs alike (#139).
+func TestMavenTransportQueryCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	unsetRepoEnv(t, "qc")
+	basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("cu:cp"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, ".pom") {
+			fmt.Fprint(w, `<project><modelVersion>4.0.0</modelVersion><groupId>g</groupId><artifactId>a</artifactId><version>1</version></project>`)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>qc</id><username>cu</username><password>cp</password></server></servers></settings>`})
+	repo := model.Repository{ID: "qc", URL: srv.URL + "/m2", QueryCredentials: "access_token"}
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5",
+		Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "qc", FromURL: srv.URL + "/m2", Query: "access_token=t"}}}})
+	if _, err := c.Versions(t.Context(), repo, "g", "a"); err != nil {
+		t.Error(err)
+	}
+	if _, err := c.MavenPrerequisite(t.Context(), repo, "g", "a", "1"); err != nil {
+		t.Error(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if want := []string{"/m2/g/a/maven-metadata.xml " + basic, "/m2/g/a/1/a-1.pom " + basic}; !slices.Equal(seen, want) {
+		t.Errorf("the server saw %q, want %q", seen, want)
+	}
+	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
+	if p := pol.forRepo("qc", repo.URL, true); p.kind(http.StatusServiceUnavailable) == final {
+		t.Error("the JDK transport's retries for a URL with credential parameters")
+	}
+}
+
+// Maven 3.10 and 4.0.0-rc-7 read a repository whose URL has a query with
+// Wagon, as their native transport refuses it: the query before the path,
+// Basic as UTF-8, and Wagon's retries (observed with 3.10.3 and rc-7
+// through mvn -X and a logging server: "/m2?x=1/com/example/...", Basic
+// dTpww6Q= for u:pä); the other repositories of the build keep the native
+// transport (#153).
+func TestMavenNativeRefusesQuery(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	utf8Basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:pä"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, v := range []string{"3.10.3", "4.0.0-rc-7"} {
+		t.Run(v, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>q</id><username>u</username><password>pä</password></server></servers></settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: v})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "q", URL: srv.URL + "/m2?x=1"}, "g", "a"); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			// Wagon's first request of a file goes without credentials;
+			// jvmup sends them at once, as for any Wagon build.
+			if want := "/m2?x=1/g/a/maven-metadata.xml " + utf8Basic; len(seen) == 0 || seen[len(seen)-1] != want {
+				t.Errorf("the server saw %q, want it to end with %q", seen, want)
+			}
+			// Wagon asks no status again; the native transport asks a 503
+			// again.
+			pol := mavenRetrier(mavenTransportOf(v, nil, nil, nil), nil, nil)
+			again := func(p *retryPolicy) bool { return p.kind(http.StatusServiceUnavailable) != final }
+			if native, wagon := pol.forRepo("q", srv.URL+"/m2", false), pol.forRepo("q", srv.URL+"/m2?x=1", false); !again(native) || again(wagon) {
+				t.Errorf("a 503 asked again: native %v, Wagon %v", again(native), again(wagon))
+			}
+		})
 	}
 }

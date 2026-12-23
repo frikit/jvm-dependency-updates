@@ -32,7 +32,8 @@ func TestRepositoryURLQueryOnTheWire(t *testing.T) {
 		{"Maven 3.9.11 with Wagon", "maven", "3.9.11", wagon, before},
 		{"Maven 3.8.8", "maven", "3.8.8", nil, before},
 		{"Maven 3.10.3", "maven", "3.10.3", nil, before},
-		{"Maven 4, not measured", "maven", "4.0.0", nil, dropped + "?" + query},
+		// Its native transport refuses the URL, and Wagon reads it (#153).
+		{"Maven 4.0.0-rc-7", "maven", "4.0.0-rc-7", nil, before},
 		{"sbt 1.9.9", "sbt", "1.9.9", nil, before},
 		{"Mill 1.4.1", "mill", "1.4.1", nil, before},
 		{"a tool not measured", "bld", "", nil, dropped + "?" + query},
@@ -423,4 +424,37 @@ func TestQueryLostLastHop(t *testing.T) {
 			t.Errorf("qc: %v, %v", vs, err)
 		}
 	})
+}
+
+// Wagon appends the path to the repository's URL as text: after an empty
+// query too, and after a fragment, which is not sent, so it asks the URL
+// itself (Maven 3.10.3, whose native transport refuses both URLs: a
+// fragment observed through a logging server) (#153).
+func TestWagonEmptyQueryAndFragment(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	for _, tc := range []struct{ suffix, want string }{
+		{"/m2?", "/m2?/g/a/maven-metadata.xml"},
+		{"/m2#f", "/m2"},
+		{"/m2?x=1#f", "/m2?x=1"},
+	} {
+		t.Run(tc.suffix, func(t *testing.T) {
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.URL.RequestURI())
+				mu.Unlock()
+				http.NotFound(w, r)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
+			c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + tc.suffix}, "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) == 0 || seen[0] != tc.want {
+				t.Errorf("requests %q, want first %q", seen, tc.want)
+			}
+		})
+	}
 }

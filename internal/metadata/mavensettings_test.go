@@ -354,7 +354,7 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 			if h == tc.hash {
 				want = conf
 			}
-			if got := wrapperGlobalSettings(dir, home, env); got != want {
+			if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 				t.Errorf("JAR-based %v, folder %s: got %q, want %q", tc.config, h, got, want)
 			}
 		}
@@ -377,7 +377,7 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 	script := filepath.Join(dists, "apache-maven-3.9.9", "e2b92a57", "conf", "settings.xml")
 	for config, want := range map[bool]string{true: jar, false: script} {
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
-		if got := wrapperGlobalSettings(dir, home, env); got != want {
+		if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
 		}
 	}
@@ -386,7 +386,7 @@ func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
 	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"})
 	for config, want := range map[bool]string{true: jar, false: ""} {
 		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
-		if got := wrapperGlobalSettings(dir, home, env); got != want {
+		if got := wrapperGlobalSettings(dir, "", home, env); got != want {
 			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
 		}
 		// The warning says why none is read.
@@ -484,6 +484,18 @@ func TestWrapperUnlistedFolderWarns(t *testing.T) {
 	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
 	if err != nil || !warned(s, folder) || slices.ContainsFunc([]string{"Tok3n", "Us3r", "Frag"}, func(v string) bool { return strings.Contains(strings.Join(s.warnings, " "), v) }) {
 		t.Errorf("signed URL: %q, %v", s.warnings, err)
+	}
+	// The script takes the last dot off the whole last segment: a token
+	// with one leaves a part in the folder's name.
+	dir, home, _ = build(t, "0other0")
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	if err := os.Mkdir(filepath.Join(dists, "apache-maven-3.9.9-bin.zip?token=Tok3n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.example/maven/apache-maven-3.9.9-bin.zip?token=Tok3n.Valu3\n"})
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, dists) || strings.Contains(strings.Join(s.warnings, " "), "Tok3n") {
+		t.Errorf("signed URL with a dot in its token: %q, %v", s.warnings, err)
 	}
 	dir, home, folder = build(t, "")
 	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) || len(s.warnings) != 0 {
@@ -814,6 +826,25 @@ func TestMavenBaseDir(t *testing.T) {
 	}
 	if defined, user := mavenPOMDefines(opts, env); !defined["revision"] || !user["revision"] || !defined["base"] {
 		t.Errorf("defines %v, user %v", defined, user)
+	}
+}
+
+// The system properties Maven's JVM starts with come from JAVA_TOOL_OPTIONS
+// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS; Java 8
+// ignores JDK_JAVA_OPTIONS (#125).
+func TestReadMavenInvocationJVMOptions(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dboth=jvm"})
+	vars := map[string]string{"JAVA_TOOL_OPTIONS": "-Dtool=1 -Dboth=tool -Djdk=tool", "JDK_JAVA_OPTIONS": "-Djdk=jdk -Dopts=jdk", "MAVEN_OPTS": "-Dopts=maven"}
+	env := mavenEnv{goos: "linux", getenv: func(k string) string { return vars[k] }}
+	want := map[string]string{"tool": "1", "both": "jvm", "jdk": "jdk", "opts": "maven"}
+	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	env.java = "1.8.0_402"
+	want["jdk"] = "tool"
+	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
+		t.Errorf("Java 8: got %q, want %q", got, want)
 	}
 }
 

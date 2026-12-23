@@ -149,7 +149,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 			return nil, errors.New("POM request failed: " + redactURLs(err.Error()))
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusNotFound {
+		if c.notFoundStatus(resp.StatusCode) == http.StatusNotFound || resp.StatusCode != http.StatusOK && c.rjeNotFound(repo, resp, hint) {
 			if why := c.settings.withheldFor(configured.ID); why != "" {
 				return nil, errors.New("POM not found, perhaps for want of credentials: " + why)
 			}

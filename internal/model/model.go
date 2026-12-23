@@ -45,6 +45,12 @@ type Project struct {
 	// known: it decides how the lookups retry and send coursier's
 	// credentials. Neither holds a secret.
 	CoursierVersion string `json:"coursierVersion,omitempty"`
+	// JekaEngine is the dependency engine a JeKa build resolves with:
+	// "ivy" (Apache Ivy, the default of JeKa 0.11.73 and 0.11.74) or
+	// "native" (the default from 0.11.75, the only one from 0.11.78), as
+	// jeka.dep.engine and ToolVersion choose it; "" when not known (taken
+	// as native). It decides how the lookups retry. It holds no secret.
+	JekaEngine string `json:"jekaEngine,omitempty"`
 	// Stop says why the build tool stops before it resolves anything, for
 	// a reason the exporter found in the build's files and jvmup check
 	// --model cannot see again from the model (a Bazel lock file that
@@ -77,6 +83,16 @@ type BuildConfig struct {
 	// inside it, so they cover every place the tool takes JVM options from.
 	// Nil when the exporter did not report them. May hold a proxy password.
 	ProxyProperties JVMProperties
+	// AppendedProperties are the Java system properties the build tool
+	// sets itself once its JVM started, over those it started with: the
+	// -D options of JeKa's jeka.cmd._append properties. Nil when there are
+	// none or the exporter did not read them. May hold a proxy password.
+	AppendedProperties JVMProperties
+	// JavaHome is the JDK the build tool runs on, when the exporter can
+	// tell without running it: JeKa's, as its launcher picks it. jvmup
+	// reads that JDK's conf/net.properties, as the tool's JVM does. Empty
+	// when not known.
+	JavaHome string
 	// MavenHome is the installation of the Maven that ran the build (its
 	// "Maven home"), whose conf/settings.xml is the global settings file
 	// unless -gs names another. Empty when not known: the settings file of
@@ -447,7 +463,9 @@ const (
 	// them as the tool's usual client does (maven-resolver over Apache
 	// HttpClient), but in JVMs of their own, which their launchers start
 	// with options of their own (JBANG_JAVA_OPTIONS, kotlinc's
-	// JAVA_OPTS) that may name a SOCKS proxy.
+	// JAVA_OPTS) that may name a SOCKS proxy. JBang's maven-resolver 2
+	// (through MIMA) does not follow a redirect from https to http, which
+	// Kotlin's maven-resolver 1.9 follows.
 	ClientJBang        = "jbang"
 	ClientKotlinScript = "kotlin-script"
 )

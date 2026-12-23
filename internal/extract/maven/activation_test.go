@@ -197,3 +197,43 @@ func TestFileActivationPaths(t *testing.T) {
 		t.Error("relative or absolute path not found")
 	}
 }
+
+// A -D without a value is an empty system property when the JVM's options
+// give it (MAVEN_OPTS, JAVA_TOOL_OPTIONS), as the JVM sets it, and "true"
+// on Maven's command line (.mvn/maven.config): a profile activated by the
+// name is off with the first and on with the second, one activated by
+// !name the other way round (observed with Maven 3.10.3 and 4.0.0-rc-7,
+// also for .mvn/jvm.config and MAVEN_ARGS) (#139).
+func TestValuelessDefineActivation(t *testing.T) {
+	for _, tc := range []struct {
+		name, opts, tool, config, jvm, args string
+		named                               bool
+	}{
+		{"none", "", "", "", "", "", false},
+		{"MAVEN_OPTS -Dx", "-Dx", "", "", "", "", false},
+		{"MAVEN_OPTS -Dx=", "-Dx=", "", "", "", "", false},
+		{"JAVA_TOOL_OPTIONS -Dx", "", "-Dx", "", "", "", false},
+		{"jvm.config -Dx", "", "", "", "-Dx", "", false},
+		{"maven.config -Dx", "", "", "-Dx\n", "", "", true},
+		{"MAVEN_ARGS -Dx", "", "", "", "", "-Dx", true},
+		{"MAVEN_OPTS -Dx=a", "-Dx=a", "", "", "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("MAVEN_OPTS", tc.opts)
+			t.Setenv("JAVA_TOOL_OPTIONS", tc.tool)
+			t.Setenv("JDK_JAVA_OPTIONS", "")
+			t.Setenv("MAVEN_ARGS", tc.args)
+			t.Setenv("MAVEN_SKIP_RC", "1")
+			root := t.TempDir()
+			writePOMs(t, root, map[string]string{".mvn/maven.config": tc.config, ".mvn/jvm.config": tc.jvm})
+			s := newSession(root, "", sessionEnv{home: t.TempDir(), goos: "linux", goarch: "amd64", runtime: parseRuntime([]byte(mvnV))})
+			c := activationContext{s: s, user: s.user, dir: root}
+			if got, _ := c.property("x", ""); got != tc.named {
+				t.Errorf("x: %v, want %v", got, tc.named)
+			}
+			if got, _ := c.property("!x", ""); got == tc.named {
+				t.Errorf("!x: %v, want %v", got, !tc.named)
+			}
+		})
+	}
+}

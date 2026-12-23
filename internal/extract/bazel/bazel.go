@@ -406,6 +406,18 @@ func (r *reader) get(key, module string) *install {
 	return in
 }
 
+// rjeCentral is Maven Central as rules_jvm_external names it: its
+// default repository (DEFAULT_REPOSITORIES in private/extensions/maven.bzl
+// of 6.1 to 7.3) and the URL a build writes without the trailing slash.
+// The maven resolver before 7.1 names each repository by its URL as
+// written (ResolutionRequest.addRepository: URI.create(url)), and a retry
+// option for one repository ends with that URL (bazelResolverRetrier), so
+// the URL keeps the build's spelling; the lookups take both as one.
+var rjeCentral = model.Repository{ID: model.MavenCentral.ID, URL: strings.TrimSuffix(model.MavenCentral.URL, "/")}
+
+// isCentral reports whether r is Maven Central, spelt either way.
+func isCentral(r model.Repository) bool { return r == model.MavenCentral || r == rjeCentral }
+
 // finish applies the default repository and marks versionless artifacts
 // as managed by the install's BOMs.
 func (in *install) finish() model.Module {
@@ -415,8 +427,8 @@ func (in *install) finish() model.Module {
 	}
 	// The extension falls back to Maven Central when the merged tags name no
 	// repository at all.
-	if (in.defaultRepos || in.bzlmod && len(in.repos) == 0 && in.unknownRepos == "" && !in.listed) && !slices.Contains(in.repos, model.MavenCentral) {
-		in.repos = append(in.repos, model.MavenCentral)
+	if (in.defaultRepos || in.bzlmod && len(in.repos) == 0 && in.unknownRepos == "" && !in.listed) && !slices.ContainsFunc(in.repos, isCentral) {
+		in.repos = append(in.repos, rjeCentral)
 	}
 	if in.stop != "" {
 		for i := range in.deps {
@@ -675,6 +687,10 @@ func (r *reader) repositories(file string, c *starlark.Call, v starlark.Value, i
 			in.unknownRepos = "a repository URL was refused"
 			r.warn(file, it.Line, "%v", err)
 			continue
+		}
+		if repo == model.MavenCentral && !strings.HasSuffix(strings.TrimSpace(url), "/") {
+			// Maven Central as the build writes it (rjeCentral).
+			repo = rjeCentral
 		}
 		if !slices.Contains(in.repos, repo) {
 			in.repos = append(in.repos, repo)

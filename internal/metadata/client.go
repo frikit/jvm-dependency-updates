@@ -48,10 +48,11 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
-	// BazelResolver, CoursierVersion and RulesJVMExternal are the model's
-	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
-	// "" when not known. Build's RulesJVMExternal wins when it has one.
-	BazelResolver, CoursierVersion, RulesJVMExternal string
+	// BazelResolver, CoursierVersion, RulesJVMExternal and JekaEngine are
+	// the model's (model.Project.BazelResolver, CoursierVersion,
+	// RulesJVMExternal and JekaEngine), "" when not known. Build's
+	// RulesJVMExternal wins when it has one.
+	BazelResolver, CoursierVersion, RulesJVMExternal, JekaEngine string
 	// Stop is the model's (model.Project.Stop): why the build tool stops
 	// before it resolves anything, "" when it does not. Build's Stop wins
 	// when it has one. Every lookup then fails with it.
@@ -126,6 +127,13 @@ type Client struct {
 	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
+	// held404 and heldReads are what repositories answered requests
+	// without credentials held for a challenge (heldAnswered).
+	held404, heldReads sync.Map
+	// rjeMissed holds, per repository and status, the warning for an
+	// answer rules_jvm_external's maven resolver takes as not found
+	// (rjeNotFound).
+	rjeMissed sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
@@ -321,9 +329,25 @@ func (c *Client) init() {
 				}
 			}()
 		}
+		// The request's own wire: a retry may have switched it (UTF-8
+		// after a challenge that asked for it).
+		w := c.requestWire(req.Context())
+		// Maven's native transport decides on the Location before it
+		// counts the redirect (#167).
+		if rc, ok := req.Context().Value(repoCtxKey{}).(model.Repository); ok {
+			if err := w.resolverRedirect(req, via, c.settings.writtenUserinfo(rc)); err != nil {
+				return err
+			}
+		}
+		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
+			restoreStatus(req.Response)
+			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
+		}
 		// Ivy over the JDK counts its redirects across the 401s it
-		// answers (jdkHop); other clients each request's own.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		// answers (jdkHop); other clients each request's own. The JDK's
+		// HttpClient has a limit of its own (jdkClientStops), which may be
+		// above jvmup's.
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && !w.jdkClient() && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -342,7 +366,7 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		if jdkClientStops(c.requestWire(req.Context()), req, via) {
+		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse
 		}
@@ -377,19 +401,17 @@ func (c *Client) init() {
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme || sent.coursierRedirects {
 			req.Header.Del("Authorization")
 			// net/http forwards other headers: a repository's own (tokens)
-			// stay with its host.
+			// stay with its host. Maven 4's JDK transport forwards them to
+			// another host but Authorization, Cookie, Origin, Referer and
+			// Host (Utils.DISALLOWED_REDIRECT_HEADERS_SET in JDK 21 and
+			// 25; observed with rc-5 on JDK 21) (#139); jvmup sends them
+			// only to the repository (SECURITY.md).
 			for name := range sent.headers {
 				req.Header.Del(name)
 			}
 			// Coursier forwards credentials, headers included, only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
 			// the new location, if any.
-			// The request's own wire: a retry may have switched it (UTF-8
-			// after a challenge that asked for it).
-			w := c.wire
-			if rw, ok := req.Context().Value(wireKey{}).(wire); ok {
-				w = rw
-			}
 			scheme := strings.ToLower(req.URL.Scheme)
 			// A tool that resolves with coursier holds that entry back
 			// until the new location asks (optional = true; getOnce).
@@ -427,6 +449,12 @@ func (c *Client) init() {
 		wo.bazelResolver = c.opts.BazelResolver
 	}
 	wo.authPref = c.settings.authPref
+	// JeKa's Ivy engine and rules_jvm_external's maven resolver before 7.1
+	// do not read repositories with the JDK's HttpClient, which JeKa's
+	// native engine (RepoClient: Redirect.NORMAL) and the resolver from 7.1
+	// (HttpDownloader: Redirect.ALWAYS) read them with (#167).
+	b := c.settings.bazel
+	wo.otherClient = c.opts.Tool == "jeka" && c.opts.JekaEngine == "ivy" || b != nil && b.before("7.1")
 	if c.opts.Tool == "bazel" && c.opts.Build != nil {
 		for _, r := range c.opts.Build.BazelResolvers {
 			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
@@ -485,10 +513,8 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// is sent once.
 	p := l.p
 	l.mu.Lock()
-	if l.once && p.immediate > 0 {
-		one := *p
-		one.immediate = 0
-		p = &one
+	if l.once {
+		p = p.sentOnce()
 	}
 	l.mu.Unlock()
 	return l.r.sendHop(req.Context(), p, l.b, func() (*http.Response, int, error) {
@@ -511,7 +537,13 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 				resp.Request = req.WithContext(context.WithValue(req.Context(), proxyAuthSentKey{}, true))
 			}
 		}
-		return resp, 1 + max(int(conns.Load()-calls.Load()), 0), err
+		extra := max(int(conns.Load()-calls.Load()), 0)
+		// The JDK's HttpClient counts every send against its attempt
+		// limit (jdkExchange), net/http's own re-sends too (#153).
+		if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok && extra > 0 {
+			ex.sent.Add(int32(extra))
+		}
+		return resp, 1 + extra, err
 	})
 }
 
@@ -528,7 +560,26 @@ func (r routing) base(req *http.Request) (*http.Response, error) {
 	if calls, ok := req.Context().Value(transportCallsKey{}).(*atomic.Int32); ok {
 		calls.Add(1)
 	}
+	if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok {
+		if n := ex.sent.Add(1); int(n) > ex.limit {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, fmt.Errorf("too many retries: the JDK's HttpClient makes %d attempts for a request at most, its redirects, its answers to a 401 or a 407 and its re-sends together (jdk.httpclient.redirects.retrylimit)", ex.limit)
+		}
+	}
 	return r.t.RoundTrip(req)
+}
+
+// jdkExchangeKey holds a *jdkExchange in a request's context: the
+// attempts of one request of Maven 4's JDK transport (jdkAttempts).
+type jdkExchangeKey struct{}
+
+// jdkExchange counts the requests sent for one request of the JDK's
+// HttpClient, which makes limit attempts at most (jdkAttempts).
+type jdkExchange struct {
+	limit int
+	sent  atomic.Int32
 }
 
 // roundTripHop sends one request.
@@ -701,7 +752,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
 	mode := d.challenge
 	w := r.c.requestWire(req.Context()).forProxy(d)
-	if mode == preemptive && w.proxyHeld {
+	// Maven's native transport waits for the proxy's first 407, also for a
+	// repository Maven 4.0.0-rc-5 reads with it while its JDK transport
+	// reads the others (mavenTransport.forURL).
+	if mode == preemptive && (w.proxyHeld || w.proxyOnce) {
 		mode = challengeOnce
 		// Gradle keeps the proxy's answer for the next request of a
 		// repository only when the repository has credentials of its own:
@@ -1080,6 +1134,16 @@ func (c *Client) Warnings() []string {
 		met = append(met, k.(string))
 		return true
 	})
+	c.held404.Range(func(k, v any) bool {
+		if _, read := c.heldReads.Load(k); !read {
+			met = append(met, v.(string))
+		}
+		return true
+	})
+	c.rjeMissed.Range(func(_, v any) bool {
+		met = append(met, v.(string))
+		return true
+	})
 	slices.Sort(met)
 	out := append(slices.Clone(c.settings.warnings), met...)
 	for _, r := range slices.Sorted(maps.Keys(c.bazel)) {
@@ -1296,7 +1360,8 @@ func repoKey(repo model.Repository) repoID {
 	switch client {
 	case model.ClientIvy, model.ClientIvyHTTPClient, model.ClientScalafmtDynamic:
 	case model.ClientJBang, model.ClientKotlinScript:
-		// Their JVMs may take different SOCKS proxies (#173).
+		// Their JVMs may take different SOCKS proxies (#173), and JBang follows
+		// fewer redirects (#181).
 	default:
 		client = ""
 	}
@@ -1394,6 +1459,8 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 // status asks the hop that answered with it (lookupRetry.takeResume).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	ctx = context.WithValue(ctx, repoURLKey{}, repo.URL)
+	ctx = context.WithValue(ctx, repoQueryKey{}, repo.QueryCredentials != "")
 	ctx = withIvy(ctx, repo.ReadByIvy())
 	r := c.retry
 	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {
@@ -1446,6 +1513,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		ctx = withJDKHops(ctx)
 	}
 	w := c.wire.forRepository(repo)
+	if w.refuse != nil {
+		return nil, "", w.refuse
+	}
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
 	// (extract.MoveUserinfo keeps it in the build's credentials), but a
@@ -1499,6 +1569,51 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// wire.userinfoAfterBasic says.
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
+	}
+	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not Maven's: they go
+	// with the first request, as for every tool (repoCredentials), so a
+	// repository that answers without them with no challenge still gets
+	// them.
+	if w.wagonAuth && cred.Username != "" && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+		// Wagon puts a server's username and password in its credentials
+		// only when neither is empty (AbstractHttpClientWagon in
+		// wagon-http-shared 3.5.3), and answers a 401 with them, for each
+		// file: the first request goes without, the server's headers on it
+		// (observed with Maven 3.8.8, 3.9.16 with
+		// maven.resolver.transport=wagon, and 3.10.3 and 4.0.0-rc-7 for a
+		// repository whose URL has a query; also for userinfo, and an
+		// empty password is never sent) (#167).
+		switch {
+		case cred.Password == "":
+			if note == "" {
+				note = "the username from " + cred.source + " was not sent: Maven's Wagon sends a username only with a password"
+			}
+			cred.Username = ""
+		case !cred.wagonPreemptive():
+			cred.afterBasic, cred.headersFirst = true, true
+		}
+	}
+	if w.jdkClient() {
+		// One request of the JDK's HttpClient: its attempts count together
+		// (jdkAttempts), afresh for each of the tool's retries.
+		props := c.settings.jdkProps
+		if w.maven != nil {
+			props = c.settings.mavenWagon
+		}
+		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(props)})
+	}
+	if w.maven != nil && w.maven.jdk && cred.Username != "" {
+		// Maven 4's JDK transport answers a 401 that asks for Basic
+		// through the JDK's Authenticator, and sends the server's headers
+		// from the first request, but not an Authorization header among
+		// them, which the Authenticator's HttpClient leaves out (observed
+		// with 4.0.0-rc-5 on JDK 21). JVMUP_REPO_<ID>_* are jvmup's own
+		// and go with the first request, as for Wagon above (#181).
+		if !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+			cred.afterBasic, cred.headersFirst = true, true
+		}
+		cred.headers = maps.Clone(cred.headers)
+		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
@@ -1754,8 +1869,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			at := effectiveURL(resp, u)
 			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
 				if hops == 0 {
-					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-						note = notAskedNote(cred, challenges, c.wire.tool)
+					if held && cred.sends() {
+						c.heldAnswered(repo, cred, w0, resp.StatusCode)
+						switch resp.StatusCode {
+						case http.StatusUnauthorized:
+							note = notAskedNote(cred, challenges, w0.tool)
+						case http.StatusForbidden:
+							note = fmt.Sprintf("credentials from %s not sent: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none", cred.source, w0.tool)
+						}
 					}
 					cred = server{}
 				}
@@ -1779,6 +1900,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				cred = server{}
 				break
 			} else if !cred.netrcHost && !sameOrigin(at, u) {
+				// Maven 4's JDK transport answers another host's 401 too
+				// (its Authenticator answers any host; observed with rc-5 on
+				// JDK 21) (#139), but jvmup sends a repository's credentials
+				// only to the repository (SECURITY.md).
+				note = fmt.Sprintf("credentials from %s not sent: the 401 came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, at.Host)
 				cred = server{}
 				break
 			}
@@ -2231,6 +2357,21 @@ func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
 	return ""
 }
 
+// heldAnswered records how repo answered a request without the
+// credentials cred, which wait for a 401 that asks for Basic
+// authentication: a 404 becomes a warning for the run unless the
+// repository also answered such a request with a file, as it then reads
+// without credentials (#167).
+func (c *Client) heldAnswered(repo model.Repository, cred server, w wire, status int) {
+	key := repoKey(repo)
+	switch status {
+	case http.StatusOK:
+		c.heldReads.Store(key, true)
+	case http.StatusNotFound:
+		c.held404.LoadOrStore(key, fmt.Sprintf("repository %s answered HTTP 404 to requests without the credentials from %s, which %s sends only after a 401 that asks for Basic authentication, and answered no such request with a file: what it has only for those credentials is not found, by the build either", repo.ID, cred.source, w.tool))
+	}
+}
+
 // sentTracker records whether the last request of a lookup sent
 // credentials (markSent), the one whose answer the lookup took.
 type sentTracker struct{}
@@ -2456,7 +2597,7 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		return nil, &Error{message: message, cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
@@ -2464,8 +2605,82 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
+		if c.rjeNotFound(repo, resp, hint) {
+			return nil, nil
+		}
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + hint}
 	}
+}
+
+// rjeNotFound reports whether the build takes resp, the answer of
+// repository repo with hint, as "not found" where jvmup would report it,
+// and then keeps a warning, once per repository and status: the
+// HttpDownloader of rules_jvm_external's maven resolver from 7.1 takes an
+// answer outside 200 to 299 that it does not ask again (500, 502, 503 and
+// 504), such as the last 3xx of a redirect chain, a 403 or a 429, as a file
+// that is not there (HttpDownloader.get returns none, and
+// HttpDownloaderTransporter.classify makes that ERROR_NOT_FOUND), so its
+// resolver moves on to the next repository and leaves the file out of the
+// lock file (from the sources of 7.1 to 7.3; Bazel is not run here). Only
+// some 401s are (rje401NotFound), and a 407 keeps its status. It holds
+// only for a build jvmup reads now whose rules_jvm_external is known to be
+// 7.1 or later: a model given to jvmup check --model, or a version not
+// known, keeps the status, and so does a repository that installs with
+// different resolvers share (#181).
+func (c *Client) rjeNotFound(repo model.Repository, resp *http.Response, hint string) bool {
+	status := resp.StatusCode
+	b := c.settings.bazel
+	if c.opts.Tool != "bazel" || !c.wire.jdkClient() || c.opts.Build == nil || b == nil || b.rje == "" || b.before("7.1") || status >= 200 && status < 300 {
+		return false
+	}
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusProxyAuthRequired:
+		return false
+	case http.StatusUnauthorized:
+		if !c.rje401NotFound(resp) {
+			return false
+		}
+	}
+	if c.opts.Build.BazelResolvers[repo.ID] == model.BazelMixedResolvers {
+		return false
+	}
+	type key struct {
+		repo   repoID
+		status int
+	}
+	c.rjeMissed.LoadOrStore(key{repoKey(repo), status}, fmt.Sprintf("repository %s answered HTTP %d%s, which rules_jvm_external's maven resolver takes as not found: it moves on to the next repository, and what this one holds is missing from the lock file too, as from jvmup's report", repo.ID, status, hint))
+	return true
+}
+
+// rje401NotFound reports whether a 401 reaches rules_jvm_external's
+// HttpDownloader as a 401 and not as an IOException, which it reports as
+// an error. Its JDK HttpClient always has an Authenticator, and the JDK's
+// AuthenticationFilter (JDK 21) then throws "WWW-Authenticate header
+// missing" for a 401 without the header, returns the 401 when no
+// challenge is Basic as it reads them, and otherwise asks the
+// Authenticator: one that answers with no ~/.netrc entry for the host
+// makes "No credentials provided", which HttpDownloader turns into a 401
+// again, and credentials the repository rejects end in "too many
+// authentication attempts". jvmup sends what the resolver would from
+// ~/.netrc (resolverNetrc), so a 401 to a request with credentials, a
+// ~/.netrc entry for the host jvmup did not send, or ~/.netrc credentials
+// jvmup holds back for the build keep the status.
+func (c *Client) rje401NotFound(resp *http.Response) bool {
+	challenges := resp.Header.Values("WWW-Authenticate")
+	if len(challenges) == 0 {
+		return false
+	}
+	if basic, _ := jdkBasic(challenges, resp.ProtoMajor == 2); !basic {
+		return true
+	}
+	if resp.Request == nil || resp.Request.URL == nil || resp.Request.Header.Get("Authorization") != "" {
+		return false
+	}
+	if c.settings.withheld != "" || c.settings.withheldResolver != "" {
+		return false
+	}
+	_, entry := c.settings.resolverNetrc(resp.Request.URL)
+	return !entry
 }
 
 func decode(r io.Reader) ([]string, error) {
@@ -2528,6 +2743,16 @@ var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 // redactURLs drops URLs (which may embed credentials) from error text.
 func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }
 
+// notFoundStatus is the status as the build tool reads it: JeKa takes a
+// 410 (Gone) as a 404, a file that is not there (RepoClient of JeKa
+// 0.11.73 to 0.11.79, from its sources) (#153).
+func (c *Client) notFoundStatus(status int) int {
+	if status == http.StatusGone && c.opts.Tool == "jeka" {
+		return http.StatusNotFound
+	}
+	return status
+}
+
 // hrefPattern finds links in a repository directory listing.
 var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
@@ -2541,11 +2766,13 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(&listing, repo), cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		return nil, nil
 	case http.StatusOK:
 	default:
+		// The listing is jvmup's own request, which no tool makes: its
+		// status is reported (rjeNotFound is for the tool's).
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

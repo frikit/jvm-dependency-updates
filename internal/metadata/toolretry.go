@@ -5,8 +5,11 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // Gradle repeats a repository request in ErrorHandlingModuleComponentRepository
@@ -99,7 +102,7 @@ func resolverRetrier(tool string) *retrier {
 		p.tool = name
 		return p
 	}
-	return &retrier{policy: policy(""), forRepo: policy, noIvy: true,
+	return &retrier{policy: policy(""), forRepo: func(id, _ string, _ bool) *retryPolicy { return policy(id) }, noIvy: true,
 		sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
 
@@ -125,7 +128,10 @@ func withIvy(ctx context.Context, ivy bool) context.Context {
 //     in 7.0), whose retry options come from the system properties of the
 //     pin's JVM (its session's configuration is System.getProperties()):
 //     as Maven 3.9.6 does. rules_jvm_external names each repository by its
-//     URL, so the options for one repository are not read;
+//     URL as the build writes it (RemoteRepositoryFactory.createFor and
+//     ResolutionRequest.addRepository: URI.create(url).toString()), so an
+//     option for one repository ends with that URL
+//     (...retryHandler.count.https://repo.example/maven2/);
 //   - from 7.1 it reads them through its HttpDownloader (rjeDownloaderPolicy);
 //   - the gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from
 //     7.1) through the tooling API, with Gradle's retries and the Java
@@ -141,6 +147,7 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 		props[k] = p.value
 	}
 	var p *retryPolicy
+	var forRepo func(id, url string, query bool) *retryPolicy
 	switch {
 	case b.resolver == "gradle":
 		gradle := "9.5.0"
@@ -149,11 +156,13 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 		}
 		p = gradleNamedPolicy(name+"'s gradle resolver (Gradle "+gradle+")", props)
 	case b.before("7.1"):
-		p = mavenTransportPolicy(mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}, props, nil, "")
+		t := mavenTransport{version: "3.9.6", name: name + "'s maven resolver"}
+		p = mavenTransportPolicy(t, props, nil, "")
+		forRepo = func(_, url string, _ bool) *retryPolicy { return mavenTransportPolicy(t, props, nil, url) }
 	default:
 		p = rjeDownloaderPolicy(name+"'s maven resolver", props)
 	}
-	return &retrier{policy: p, sleep: retrySleep, now: retryNow, jitter: retryJitter}
+	return &retrier{policy: p, forRepo: forRepo, sleep: retrySleep, now: retryNow, jitter: retryJitter}
 }
 
 // rjeDownloaderPolicy is how the HttpDownloader of rules_jvm_external 7.1
@@ -165,16 +174,10 @@ func bazelResolverRetrier(b *bazelSetup) *retrier {
 // attempts made, and it reads no Retry-After. A refused connection or an
 // unknown host (ConnectException) is not tried again; it calls that "not
 // found", while jvmup keeps it an error. Each attempt starts at the
-// repository's URL, and below it the JDK's HttpClient sends a hop once
-// more at once after a connection closed or refused before the answer
-// (as Maven's JDK transport, mavenTransportPolicy), a refused one not
-// when the pin JVM's system property jdk.httpclient.disableRetryConnect
-// is empty or true (MultiExchange.disableRetryConnect in JDK 21).
+// repository's URL, and below it the JDK's HttpClient sends a hop again
+// at once after a connection closed, reset or refused (jdkResends, with
+// the system properties of the pin JVM).
 func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
-	noConnectRetry := false
-	if v, ok := props["jdk.httpclient.disableRetryConnect"]; ok {
-		noConnectRetry = v == "" || strings.EqualFold(v, "true")
-	}
 	p := &retryPolicy{attempts: math.MaxInt32, errAttempts: 4, linear: 500 * time.Millisecond, endless: true, tool: tool}
 	p.kind = func(status int) retryKind {
 		switch status {
@@ -184,10 +187,61 @@ func rjeDownloaderPolicy(tool string, props map[string]string) *retryPolicy {
 		return final
 	}
 	p.errKind = func(f netFailure) bool { return f == resetFail || f == timeoutFail || f == tlsFail }
-	p.immediate = 1
-	p.immediateOn = func(err error) bool {
-		f := classifyFailure(err)
-		return f == resetFail || f == connectFail && !noConnectRetry
+	jdkResends(p, props)
+	return p
+}
+
+// jekaRetryPolicy is how JeKa of that version (jeka.version; "" when not
+// known, taken as 0.11.79) repeats a repository request (RepoClient.download,
+// from the sources of 0.11.73 to 0.11.79): a failure without an answer (an
+// IOException, but not an unknown host) or an HTTP 5xx until 5 attempts in
+// all, a 429 until 8, counted together; before each attempt it waits 0.5 s,
+// twice as long each time, or after a 429 the Retry-After in seconds when
+// that is longer (a date is not read). JeKa 0.11.73 and 0.11.74 make 3
+// attempts for each of them, a 429 too, and do not read Retry-After (#153).
+// A 404 or 410 is not found (Client.notFoundStatus), any other status an
+// error. Each attempt starts at the repository's URL, and below it the
+// JDK's HttpClient sends again at once (jdkResends, with the system
+// properties of its JVM).
+func jekaRetryPolicy(jekaVersion string, props map[string]string) *retryPolicy {
+	const first = 500 * time.Millisecond
+	p := &retryPolicy{attempts: 5, errDelay: first, multiplier: 2, oneBackoff: true, tool: "JeKa"}
+	older := jekaVersion != "" && version.Compare(jekaVersion, "0.11.75") < 0
+	if older {
+		p.attempts = 3
 	}
+	p.kind = func(status int) retryKind {
+		if status == http.StatusTooManyRequests || status >= 500 {
+			return failed
+		}
+		return final
+	}
+	if !older {
+		p.statusAttempts = func(status int) int {
+			if status == http.StatusTooManyRequests {
+				return 8
+			}
+			return 5
+		}
+	}
+	p.errKind = func(f netFailure) bool { return f != notNetwork && f != hostFail }
+	p.httpWait = func(resp *http.Response, _ time.Time, n int) (time.Duration, string) {
+		wait := backoff(first, 2, n-1, 0)
+		if resp.StatusCode == http.StatusTooManyRequests && !older {
+			// parseRetryAfter: Long.parseLong of the trimmed value, taken
+			// when above 0.
+			v := strings.TrimFunc(resp.Header.Get("Retry-After"), func(r rune) bool { return r <= ' ' })
+			if s, err := strconv.ParseInt(v, 10, 64); err == nil && s > 0 {
+				wait = max(wait, time.Duration(min(s, math.MaxInt64/int64(time.Second)))*time.Second)
+			}
+		}
+		return wait, ""
+	}
+	// From 0.11.76 a host whose 429s used up the 8 attempts of a request
+	// gets one attempt for each later 429 in the run, until it answers
+	// 200, 404 or 410; a 5xx and a failure still get 5 (THROTTLED_HOSTS of
+	// RepoClient in 0.11.76 to 0.11.79; 0.11.75 has none) (#167).
+	p.throttledHosts = jekaVersion == "" || version.Compare(jekaVersion, "0.11.76") >= 0
+	jdkResends(p, props)
 	return p
 }

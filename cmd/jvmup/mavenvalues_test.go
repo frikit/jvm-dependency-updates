@@ -11,7 +11,8 @@ import (
 
 // A value of the build that may hold a password is in no output: the
 // folder of the Maven wrapper's distribution is named after distributionUrl,
-// which may hold a user and password or a signed URL's token (#159).
+// which may hold a user and password or a signed URL's token (#159); an
+// option's name stands for its value (#167).
 func TestMavenValuesNotShown(t *testing.T) {
 	const wrapper = ".mvn/wrapper/maven-wrapper.properties"
 	const unlisted = "the Maven wrapper's distribution folder in "
@@ -27,6 +28,15 @@ func TestMavenValuesNotShown(t *testing.T) {
 		"ci:Zq9secret@repo.example",
 		"ci/Zq9secret",
 		"Zq9secret",
+		// The script-only wrapper takes what follows the last slash, without
+		// what follows its last dot (#167).
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret.x",
+		`https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret\b.x`,
+		// Its end is also the start of the file name.
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret/a",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip#a/Zq9secret",
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret.x",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip;sig=Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin;sig=Zq9secret.zip",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip%3Fsig%3DZq9secret",
@@ -43,10 +53,13 @@ func TestMavenValuesNotShown(t *testing.T) {
 	for _, url := range []string{
 		"https://ci:Zq9secret@repo.example/maven/apache-maven-3.9.9-bin.zip",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret",
-		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip#Zq9secret",
 	} {
 		cases = append(cases, testCase{url, wrapper, "distributionUrl=" + url + "\n", "apache-maven-3.9.9 cannot be listed"})
+	}
+	// An option's value may hold the rest of its line (#167).
+	for _, content := range []string{"-Daether.transport.http.redirectMode=ANY -Dcorp.pw=Zq9secret\n", "-Daether.transport.http.redirectMode=Zq9secret\n"} {
+		cases = append(cases, testCase{content, ".mvn/maven.config", content, "aether.transport.http.redirectMode"})
 	}
 	for i, tc := range cases {
 		// Not by name: the temporary folders have the test's name.
