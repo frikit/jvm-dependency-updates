@@ -209,7 +209,7 @@ func TestJDKClasses(t *testing.T) {
 	if _, ok := jdkClasses(""); ok {
 		t.Error("no java.home")
 	}
-	// The JDK the tests run with, when JAVA_HOME names one (Java 8 too).
+	// The JDK the tests run with, when JAVA_HOME names one.
 	if home := os.Getenv("JAVA_HOME"); home != "" {
 		if classes, ok := jdkClasses(home); ok {
 			if !classes["java/lang/String"] || !classes["javax/net/ssl/SSLException"] || !classes["javax/crypto/Cipher"] || classes["javax/net/ssl/Missing"] {
@@ -218,31 +218,5 @@ func TestJDKClasses(t *testing.T) {
 		} else if _, err := os.Stat(filepath.Join(home, "lib", "modules")); err == nil {
 			t.Errorf("%s: not read", home)
 		}
-	}
-}
-
-// Java 8 has no lib/modules: its classes are those of the jars of its
-// lib folder (the boot class path) and lib/ext, under the JRE that
-// java.home names or the JDK around it (#153).
-func TestJava8Classes(t *testing.T) {
-	jdk := t.TempDir()
-	object := testClass{name: "java/lang/Object", flags: accPublic}
-	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "rt.jar"), object, testClass{name: "javax/net/ssl/SSLException", super: "java/io/IOException"})
-	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "jce.jar"), testClass{name: "javax/crypto/Cipher", super: "java/lang/Object"})
-	writeClassJar(t, filepath.Join(jdk, "jre", "lib", "ext", "sunjce_provider.jar"), testClass{name: "com/sun/crypto/provider/AESCipher", super: "java/lang/Object"})
-	writeClassJar(t, filepath.Join(jdk, "lib", "tools.jar"), testClass{name: "com/sun/tools/javac/Main", super: "java/lang/Object"})
-	writeFiles(t, jdk, map[string]string{"jre/lib/broken.jar": "PK", "jre/lib/resources.jar.txt": ""})
-	for _, home := range []string{jdk, filepath.Join(jdk, "jre")} {
-		classes, ok := jdkClasses(home)
-		if !ok || !classes["javax/net/ssl/SSLException"] || !classes["javax/crypto/Cipher"] || !classes["com/sun/crypto/provider/AESCipher"] ||
-			classes["com/sun/tools/javac/Main"] || classes["javax/net/ssl/Missing"] {
-			t.Errorf("%s: %v %v", home, classes, ok)
-		}
-	}
-	empty := t.TempDir()
-	writeClassJar(t, filepath.Join(empty, "jre", "lib", "jce.jar"), testClass{name: "javax/crypto/Cipher", super: "java/lang/Object"})
-	writeFiles(t, empty, map[string]string{"jre/lib/rt.jar": "not a jar"})
-	if _, ok := jdkClasses(empty); ok {
-		t.Error("an rt.jar jvmup cannot read: read")
 	}
 }

@@ -3046,9 +3046,8 @@ use:
   `settings.xml` that drops Maven's default HTTP blocker mirror).
 
   The proxy properties and the transport settings are read from
-  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher of
-  JDK 9 and later puts before its command line; see
-  [Java 8](#maven-on-java-8)), `.mvn/jvm.config`, `MAVEN_OPTS`,
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher
+  puts before its command line), `.mvn/jvm.config`, `MAVEN_OPTS`,
   `MAVEN_DEBUG_OPTS` (which every launcher puts after them on `java`'s
   command line: the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-alpha-13
   and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `_JAVA_OPTIONS`
@@ -4526,16 +4525,6 @@ profiles, then `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`
 and `MAVEN_OPTS`, then the `-D` options of `.mvn/maven.config` and
 `MAVEN_ARGS` (Maven 3.9 and later), a later one winning.
 
-<a id="maven-on-java-8"></a>**Maven on Java 8.** The `java` launcher of
-Java 8 ignores `JDK_JAVA_OPTIONS`, so a Maven that runs on Java 8 takes
-none of these options, proxies or the transport from there; jvmup does
-the same (observed with Zulu 8u514 and Maven 3.9.16: a retry count of 0
-in `JDK_JAVA_OPTIONS` leaves 4 requests for a closed connection, in
-`JAVA_TOOL_OPTIONS` 1). jvmup takes the Java version from `mvn -v`, else
-from the `release` file of the JDK in `JAVA_HOME` (as Maven's rc files
-leave it). When neither tells, for example with a Maven wrapper whose
-version is pinned and no `JAVA_HOME`, it takes Java 9 or later.
-
 Wagon reads the system properties `maven.wagon.http.retryHandler.count`
 (3, read as `Integer.getInteger` does: `0x1` and `010` are numbers too) and
 `maven.wagon.http.serviceUnavailableRetryStrategy.class`: `standard`
@@ -4576,8 +4565,7 @@ public constructor without arguments, and a handler
 interfaces, which jvmup reads from the class files. A
 `nonRetryableClasses` entry may also be a class of the JDK Maven runs on,
 which jvmup lists from that JDK's `lib/modules` (the `java.home` of `mvn
--v`, else `JAVA_HOME`), or on Java 8 from the jars of its `lib` and
-`lib/ext` (`rt.jar`, `jce.jar`, `sunjce_provider.jar` and the like). So a
+-v`, else `JAVA_HOME`). So a
 name with a space or a slash, an empty entry, an HttpClient class under
 the other package, a class that is not there (a typo, a missing jar), a
 file that is not a class file (no magic number, or cut short: a
@@ -4601,12 +4589,10 @@ Maven's, or its class file has a constant pool entry jvmup does not
 know), and a JDK class when the JDK is not known or jvmup cannot read its
 classes and the name is in a JDK package (`java.`, `javax.`, `jdk.`,
 `sun.` and the like), are taken as there. Observed with Maven 3.9.16 on
-Zulu 8 (`mvn -X`: "Using transporter"): `javax.net.ssl.SSLException`
-and `com.sun.crypto.provider.SunJCE` (of `lib/ext`) among
-`nonRetryableClasses` keep Wagon, while
-`java.net.http.HttpTimeoutException`, a class of Java 11 and later, and
-a missing class give the native transport; on JDK 21 the first three
-keep Wagon.
+JDK 21 (`mvn -X`: "Using transporter"): `javax.net.ssl.SSLException`,
+`com.sun.crypto.provider.SunJCE` and
+`java.net.http.HttpTimeoutException` among `nonRetryableClasses` keep
+Wagon.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200

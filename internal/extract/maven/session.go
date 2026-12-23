@@ -99,7 +99,8 @@ var (
 	versionLine = regexp.MustCompile(`(?m)^Apache Maven (\S+)`)
 	homeLine    = regexp.MustCompile(`(?m)^Maven home: (.+?)\r?$`)
 	javaLine    = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: (.*), runtime: (.+?)\r?$`)
-	// Maven before 3.5 prints the Java home on a line of its own.
+	// Maven up to 3.5.0 prints the Java home on a line of its own, on any
+	// Java (observed with 3.2.5, 3.3.9 and 3.5.0 on JDK 21).
 	oldJavaLine  = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: ([^\r\n]*?)\r?$`)
 	javaHomeLine = regexp.MustCompile(`(?m)^Java home: (.+?)\r?$`)
 	osLine       = regexp.MustCompile(`(?m)^OS name: "([^"]*)", version: "([^"]*)", arch: "([^"]*)"`)
@@ -248,12 +249,7 @@ func newSession(root, known string, env sessionEnv) *session {
 	}
 	// Maven 3.9 and later read maven.config one option per line and take
 	// MAVEN_ARGS; earlier ones split it at white space and ignore MAVEN_ARGS.
-	// The Java it runs on decides whether JDK_JAVA_OPTIONS counts.
-	launcher := env.launcher
-	if launcher.Java == "" {
-		launcher.Java = rt.javaVersion
-	}
-	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, launcher)
+	inv := metadata.ReadMavenInvocation(root, s.mavenVersion, env.launcher)
 	for k, v := range inv.JVMProperties {
 		s.system[k] = v
 	}

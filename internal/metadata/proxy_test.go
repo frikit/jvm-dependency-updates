@@ -1304,11 +1304,6 @@ func TestNetProperties(t *testing.T) {
 	if got := route("mill", "1.0.6", model.JVMProperties{"java.home": javaHome, "https.proxyHost": "sys.example"}); got != "http://sys.example:3128 from -Dhttps.proxyHost (Mill's JVM)" {
 		t.Errorf("mill, a system property wins: %q", got)
 	}
-	java8 := t.TempDir()
-	writeFiles(t, java8, map[string]string{"lib/net.properties": "https.proxyHost=old.example\n"})
-	if got := route("sbt", "", model.JVMProperties{"java.home": java8}); !strings.HasPrefix(got, "http://old.example:443 from") {
-		t.Errorf("Java 8: %q", got)
-	}
 	if got := route("gradle", "", model.JVMProperties{"java.home": filepath.Join(javaHome, "missing")}); got != "" {
 		t.Errorf("no net.properties: %q", got)
 	}
