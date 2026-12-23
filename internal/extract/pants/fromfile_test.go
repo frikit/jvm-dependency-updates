@@ -80,6 +80,10 @@ func TestExpandValues(t *testing.T) {
 		"nulls.yaml":  "repos:\n  - https://repo.example/m2\nother:\n",
 		"nulls2.yaml": "repos:\n  - https://repo.example/m2\nother: [~]\n",
 		"nulls.txt":   "null",
+		// Tabs, as Pants 2.33.2 reads them (#166).
+		"tabline.yaml": "- https://a.example/m2\n\t\n- https://b.example/m2\n",
+		"tabdash.yaml": "-\thttps://a.example/m2\n",
+		"tabflow.yaml": "repos: [https://a.example/m2\n \t/x]\n",
 	})
 	scalar := func(v string) string {
 		s, found, err := expandScalar(root, v, false)
@@ -152,6 +156,12 @@ func TestExpandValues(t *testing.T) {
 		// reason Pants stops for.
 		"@anchor.yaml:repos": "error: @anchor.yaml uses YAML that jvmup does not read (line 1: anchors are not supported)",
 		"@twodocs.yaml:a":    "error: Pants stops: @twodocs.yaml is not valid YAML",
+		// A tab line between block nodes, or right after a '-', fails in
+		// Pants; a tab before a line of a plain scalar deeper than its
+		// block is a blank.
+		"@tabline.yaml":       "error: Pants stops: @tabline.yaml is not valid YAML",
+		"@tabdash.yaml":       "error: Pants stops: @tabdash.yaml is not valid YAML",
+		"@tabflow.yaml:repos": "=https://a.example/m2 /x",
 		// Pants stops at a list from a file with an item that is not a
 		// string (#51): fromfile.rs maps each item with FromVal.
 		"@repos.toml:repos":   "error: Pants stops: @repos.toml does not hold a list of strings",

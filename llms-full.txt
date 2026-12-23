@@ -1176,7 +1176,8 @@ libyaml, which also refuses, in a flow collection, a `:` inside a plain
 scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
 and `{a::b: x}` are read), a key whose `:` is on a later line, and
 a key whose `:` comes more than 1024 bytes after its start: jvmup does the
-same (checked with Pants 2.33.2). libyaml takes a carriage return, NEL,
+same (checked with Pants 2.33.2, whose libyaml port counts bytes there;
+PyYAML's libyaml counts characters). libyaml takes a carriage return, NEL,
 LS and PS as line breaks everywhere, as it does the line feed: a scalar
 folded over lines takes a space for one (`[a<NEL>b]` is `a b`) but keeps
 an LS or PS, and a line feed for each blank line between (`[a`, a blank
@@ -1192,10 +1193,15 @@ scalar, which starts a comment (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`,
 does not go on (`[a # c` then `b]` on the next line, or a comment line
 inside a scalar folded over lines, are not valid YAML), with a `%` at
 column 0 inside a scalar that goes on over lines (text, not a directive),
-with a document that is a plain scalar going on at column 0, with a tab
-before a line of a plain scalar (a blank) or where a block scalar's
-indentation is expected (not valid YAML), with a list item on a key's
-line (`'s': - x`, not valid YAML), and with block scalars: `|+` keeps
+with a document that is a plain scalar going on at column 0, with tabs
+(a tab before a line of a plain scalar is a blank, but not at a column of
+the block the scalar is in: `k: [a`, then a tab and `b]` on the next line,
+is not valid YAML; a tab where a block scalar's indentation is expected,
+right after a `-`, `?` or explicit `:` (`-\tx`), or on a line of blanks or
+a comment that no plain scalar goes on over, is not valid YAML; a tab
+between a quoted key and its `:` is a blank), with a list item on a key's
+line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
+valid YAML, and with block scalars: `|+` keeps
 the blank lines at its end, the blanks past the indentation of a blank
 line are text, and at the end of the file without a line break no line
 break is added. An explicit key in a block map (`? key`, then `: value`)
@@ -1275,6 +1281,15 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   checked as a build dependency.
 * Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
   toolchain catalogs (their version comes from the toolchain).
+* `project.yaml`, `module.yaml` and templates are read as snakeyaml-engine
+  3.2 reads YAML, as `bleep.yaml` is ([Bleep](#bleep)). The toolchain
+  itself reads them with IntelliJ's YAML parser (checked with Kotlin
+  Toolchain 0.15.0), which recovers from syntax errors: it reads files
+  that are not valid YAML, such as an unclosed `[`, a list item on a
+  key's line (`dependencies: - g:a:v`) or a tab as indentation, and may
+  drop or join values to do so (`- g:a:v` with `x: y` on the next line,
+  indented under it, reads as the map `x: y` alone). jvmup stops with an
+  error on such a file instead of guessing what the toolchain read.
 
 ## Bleep
 
@@ -1287,8 +1302,14 @@ Scala and platform suffixes bleep would use. `$version` is checked as
 at the HTTPS address bleep uses for them. `bleep.yaml` is read as
 snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
 `? key`, quoted scalars over lines, a key's `:` on its line and at most
-1024 characters after its start); anchors, aliases, tags and keys that
-are not scalars are not read.
+1024 characters after its start). So are tabs: a tab after a `-`, `?` or
+`:` indicator, or after the spaces that indent a value, is a blank
+(`-\tx` is a list item), but not before a list item or a key; a line of
+blanks with a tab is skipped, but not after a block scalar; and a tab
+before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
+on the next line, is not valid YAML). A list or map that starts on the
+`---` line is not valid YAML either. Anchors, aliases, tags and keys
+that are not scalars are not read.
 
 ## JeKa
 
