@@ -1627,8 +1627,8 @@ own, and jvmup sends it the same way: see
   `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning;
   `JDK_JAVA_OPTIONS` and `JAVA_OPTS` for Groovy Grape; sbt's JVM
   as the export reads it); jvmup stops there too. Over HttpClient, Ivy
-  follows 50 (see [redirects](#redirects)). For the clients of other tools
-  without a limit named there, jvmup stops at the 10th. Each 401 the JDK
+  follows 50. The table under [redirects](#redirects) has the limits of
+  the other tools. Over the JDK, each 401 it
   answers counts as one more redirect in the same budget: when it would be
   the last, the 401 stays the answer and no credentials go (observed with
   JDK 21 and `-Dhttp.maxRedirects=3`: a redirect and a 401 send them, two
