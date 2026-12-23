@@ -28,7 +28,10 @@ const (
 )
 
 // Extractor reads JeKa builds.
-type Extractor struct{}
+type Extractor struct {
+	// os stands for runtime.GOOS in tests (goos).
+	os string
+}
 
 func (Extractor) Name() string { return "jeka" }
 
@@ -57,11 +60,17 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 		return nil, fmt.Errorf("no %s or %s in %s", propertiesFile, depsFile, root)
 	}
 	x := &extractor{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}, seen: map[string]bool{},
-		env: environment(environ), readCreds: !opts.SkipBuildConfig}
+		env: environment(environ), exactEnv: exactEnvironment(environ), readCreds: !opts.SkipBuildConfig}
 	x.readGlobal(home)
 	x.readSystemProperties()
 	if err := x.readAppended(root); err != nil {
 		return nil, err
+	}
+	if javaHome := x.javaHome(root, home, e.goos()); javaHome != "" && x.readCreds {
+		if x.project.Build == nil {
+			x.project.Build = &model.BuildConfig{}
+		}
+		x.project.Build.JavaHome = javaHome
 	}
 	if err := x.base(root); err != nil {
 		return nil, err
@@ -74,7 +83,10 @@ type extractor struct {
 	project *model.Project
 	seen    map[string]bool
 	env     map[string]string
-	global  []byte
+	// exactEnv holds the environment variables by their own names only,
+	// as the jeka launcher reads them (launcherProp).
+	exactEnv map[string]string
+	global   []byte
 	// sysprops are the Java system properties jvmup can see.
 	sysprops map[string]string
 	// readCreds is false for jvmup export, which sends nothing.

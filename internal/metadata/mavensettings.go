@@ -897,7 +897,7 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 			return v, triOf(set)
 		}
 	}
-	if inst := wrapperInstallation(wrapper, home, env); inst != "" {
+	if inst := wrapperInstallation(wrapper, dir, home, env); inst != "" {
 		if mvn := filepath.Join(inst, "bin", "mvn"); isFile(mvn) {
 			return mvn
 		}
@@ -993,7 +993,7 @@ func mavenClassHome(opts Options, home string, env mavenEnv) string {
 	default:
 		if wrapperMain(launcher) {
 			// The JAR-based wrapper starts the distribution itself.
-			return wrapperInstallation(filepath.Dir(launcher), home, env)
+			return wrapperInstallation(filepath.Dir(launcher), opts.ProjectDir, home, env)
 		}
 		if real, err := filepath.EvalSymlinks(launcher); err == nil {
 			launcher = real
@@ -1895,7 +1895,7 @@ func mavenOption(arg string, names ...string) (value string, inline, found bool)
 func globalSettings(dir, home string, env mavenEnv) string {
 	if wrapper := mavenWrapperDir(dir, env.goos); wrapper != "" {
 		if _, err := os.Stat(filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")); !errors.Is(err, os.ErrNotExist) {
-			return wrapperGlobalSettings(wrapper, home, env)
+			return wrapperGlobalSettings(wrapper, dir, home, env)
 		}
 	}
 	if bin, err := env.lookPath("mvn"); err == nil {
@@ -1941,8 +1941,8 @@ func mavenWrapperDir(dir, goos string) string {
 
 // wrapperGlobalSettings is conf/settings.xml of the wrapper's distribution
 // (wrapperInstallation), or "".
-func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
-	if inst := wrapperInstallation(dir, home, env); inst != "" {
+func wrapperGlobalSettings(dir, runDir, home string, env mavenEnv) string {
+	if inst := wrapperInstallation(dir, runDir, home, env); inst != "" {
 		return filepath.Join(inst, "conf", "settings.xml")
 	}
 	return ""
@@ -1963,11 +1963,14 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 //     (wrapperFolders);
 //   - maven-wrapper.jar: the file name of the URL's path without what
 //     follows its last dot (PathAssembler.removeExtension), in the
-//     distributionPath (wrapper/dists) of the distributionBase,
-//     MAVEN_USER_HOME or PROJECT (the folder Maven runs in), then the
-//     hash, then the one folder the archive unpacked to, whatever its
-//     name (Installer).
-func wrapperInstallation(dir, home string, env mavenEnv) string {
+//     distributionPath (wrapper/dists; an absolute one as it is) of the
+//     distributionBase, MAVEN_USER_HOME (wrapperJarUserHome) or PROJECT
+//     (runDir, the folder Maven runs in), then the hash, then the one
+//     folder the archive unpacked to, whatever its name (Installer).
+//
+// dir is the wrapper's folder, runDir the folder Maven runs in ("" for
+// dir), home the user's home.
+func wrapperInstallation(dir, runDir, home string, env mavenEnv) string {
 	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties"))
 	if err != nil {
 		return ""
@@ -2002,7 +2005,7 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 		at     func(folder string) string
 		hashes []string
 	}
-	scriptDist, jarDist := wrapperDistFolders(dir, home, env, props)
+	scriptDist, jarDist := wrapperDistFolders(dir, runDir, home, env, props)
 	layouts := []layout{{scriptDist, func(folder string) string { return folder }, script}, {jarDist, wrapperJarHome, jar}}
 	if env.wrapperJAR(dir) {
 		slices.Reverse(layouts)
@@ -2035,7 +2038,10 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 // props: the script-only wrapper's and maven-wrapper.jar's, as
 // wrapperInstallation names them; "" for one that has none (a
 // distributionBase the JAR does not know, or a URL without a file name).
-func wrapperDistFolders(dir, home string, env mavenEnv, props map[string]string) (script, jar string) {
+func wrapperDistFolders(dir, runDir, home string, env mavenEnv, props map[string]string) (script, jar string) {
+	if runDir == "" {
+		runDir = dir
+	}
 	dist := props["distributionUrl"]
 	cache := env.getenv("MAVEN_USER_HOME")
 	if cache == "" {
@@ -2063,9 +2069,10 @@ func wrapperDistFolders(dir, home string, env mavenEnv, props map[string]string)
 	jarDists := ""
 	switch props["distributionBase"] {
 	case "", "MAVEN_USER_HOME":
-		jarDists = cache
+		jarDists = wrapperJarUserHome(dir, runDir, home, env)
 	case "PROJECT":
-		jarDists = dir
+		// user.dir (PathAssembler.getBaseDir): mvnw does not change folder.
+		jarDists = runDir
 	}
 	if jarDists != "" {
 		sub := "wrapper/dists"
@@ -2171,6 +2178,64 @@ func shellDistributionURL(data []byte) string {
 			}, value)
 		}
 	}
+}
+
+// wrapperJarUserHome is the folder maven-wrapper.jar of the wrapper in dir
+// takes for the Maven user home when Maven runs in runDir
+// (MavenWrapperMain.mavenUserHome in 3.3.4), a later source winning:
+//
+//   - the user.home of its JVM's options, then .m2, unless one below is
+//     set (DEFAULT_MAVEN_USER_HOME); home without one;
+//   - MAVEN_USER_HOME, set even to nothing;
+//   - the system property maven.user.home: the JVM's options
+//     (mavenStartProperties, as that wrapper's mvnw passes them to java), then the -D options on its command line
+//     (MAVEN_CONFIG), then systemProp.maven.user.home of maven.properties
+//     in the Maven user home so far, then in dir
+//     (SystemPropertiesHandler).
+//
+// A relative value, an empty one too, is taken from runDir, where mvnw
+// runs java (observed with Maven Wrapper 3.3.4 run from a module folder:
+// an empty MAVEN_USER_HOME unpacks to the module's wrapper/dists). The
+// script-only mvnw takes an empty MAVEN_USER_HOME as unset (#181).
+func wrapperJarUserHome(dir, runDir, home string, env mavenEnv) string {
+	// The environment as the JAR-based wrapper reads it, whichever runs.
+	jar := env
+	jar.config = true
+	if script, err := filepath.Abs(filepath.Join(dir, "mvnw")); err == nil && jar.script == "" {
+		jar.script = script
+	}
+	jvm := mavenStartProperties(runDir, jar)
+	userHome := home
+	if p, ok := jvm["user.home"]; ok {
+		userHome = p.value
+	}
+	value, state := env.jvmEnv("MAVEN_USER_HOME")
+	set := value != "" || state == triOf(true)
+	if p, ok := jvm["maven.user.home"]; ok {
+		value, set = p.value, true
+	}
+	if v, ok := defineOption(jar.envArgValues(runDir), "maven.user.home"); ok {
+		value, set = v, true
+	}
+	resolve := func() string {
+		if !set {
+			return filepath.Join(userHome, ".m2")
+		}
+		if p := filepath.FromSlash(value); filepath.IsAbs(p) {
+			return p
+		}
+		return filepath.Join(runDir, filepath.FromSlash(value))
+	}
+	for _, folder := range []func() string{resolve, func() string { return dir }} {
+		data, err := os.ReadFile(filepath.Join(folder(), "maven.properties"))
+		if err != nil {
+			continue
+		}
+		if v, ok := parseProperties(javaprops.Latin1(data))["systemProp.maven.user.home"]; ok {
+			value, set = v, true
+		}
+	}
+	return resolve()
 }
 
 func isFile(p string) bool {

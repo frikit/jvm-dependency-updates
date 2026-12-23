@@ -147,6 +147,33 @@ func TestResolverInsecureRedirects(t *testing.T) {
 	}
 }
 
+// JBang (maven-resolver 2.0.26) does not follow a redirect from https to
+// http (observed with JBang 0.145.0 for #167), while Kotlin scripts
+// (resolver 1.9.27) do; the scripts exporter marks JBang's repositories
+// (#181).
+func TestJBangInsecureRedirects(t *testing.T) {
+	var asked atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Add(1); fmt.Fprint(w, fixture) }))
+	defer plain.Close()
+	origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+	}))
+	defer origin.Close()
+	for _, client := range []string{"", model.ClientJBang} {
+		asked.Store(0)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "scripts"})
+		trust(c, origin)
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/", Client: client}, "g", "a")
+		follows := client == ""
+		if follows != (err == nil) || follows != (asked.Load() == 1) {
+			t.Errorf("client %q: error %v, http asked %d times", client, err, asked.Load())
+		}
+		if !follows && (err == nil || !strings.Contains(err.Error(), "JBang does not follow a redirect from https to http")) {
+			t.Errorf("client %q: error %v", client, err)
+		}
+	}
+}
+
 func TestSameAuthority(t *testing.T) {
 	for _, tc := range []struct {
 		a, b string

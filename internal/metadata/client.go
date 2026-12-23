@@ -130,6 +130,10 @@ type Client struct {
 	// held404 and heldReads are what repositories answered requests
 	// without credentials held for a challenge (heldAnswered).
 	held404, heldReads sync.Map
+	// rjeMissed holds, per repository and status, the warning for an
+	// answer rules_jvm_external's maven resolver takes as not found
+	// (rjeNotFound).
+	rjeMissed sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
@@ -1136,6 +1140,10 @@ func (c *Client) Warnings() []string {
 		}
 		return true
 	})
+	c.rjeMissed.Range(func(_, v any) bool {
+		met = append(met, v.(string))
+		return true
+	})
 	slices.Sort(met)
 	out := append(slices.Clone(c.settings.warnings), met...)
 	for _, r := range slices.Sorted(maps.Keys(c.bazel)) {
@@ -1352,7 +1360,8 @@ func repoKey(repo model.Repository) repoID {
 	switch client {
 	case model.ClientIvy, model.ClientIvyHTTPClient, model.ClientScalafmtDynamic:
 	case model.ClientJBang, model.ClientKotlinScript:
-		// Their JVMs may take different SOCKS proxies (#173).
+		// Their JVMs may take different SOCKS proxies (#173), and JBang follows
+		// fewer redirects (#181).
 	default:
 		client = ""
 	}
@@ -1598,8 +1607,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// through the JDK's Authenticator, and sends the server's headers
 		// from the first request, but not an Authorization header among
 		// them, which the Authenticator's HttpClient leaves out (observed
-		// with 4.0.0-rc-5 on JDK 21).
-		cred.afterBasic, cred.headersFirst = true, true
+		// with 4.0.0-rc-5 on JDK 21). JVMUP_REPO_<ID>_* are jvmup's own
+		// and go with the first request, as for Wagon above (#181).
+		if !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+			cred.afterBasic, cred.headersFirst = true, true
+		}
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
@@ -2593,8 +2605,82 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
+		if c.rjeNotFound(repo, resp, hint) {
+			return nil, nil
+		}
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("metadata request returned HTTP %d", resp.StatusCode) + hint}
 	}
+}
+
+// rjeNotFound reports whether the build takes resp, the answer of
+// repository repo with hint, as "not found" where jvmup would report it,
+// and then keeps a warning, once per repository and status: the
+// HttpDownloader of rules_jvm_external's maven resolver from 7.1 takes an
+// answer outside 200 to 299 that it does not ask again (500, 502, 503 and
+// 504), such as the last 3xx of a redirect chain, a 403 or a 429, as a file
+// that is not there (HttpDownloader.get returns none, and
+// HttpDownloaderTransporter.classify makes that ERROR_NOT_FOUND), so its
+// resolver moves on to the next repository and leaves the file out of the
+// lock file (from the sources of 7.1 to 7.3; Bazel is not run here). Only
+// some 401s are (rje401NotFound), and a 407 keeps its status. It holds
+// only for a build jvmup reads now whose rules_jvm_external is known to be
+// 7.1 or later: a model given to jvmup check --model, or a version not
+// known, keeps the status, and so does a repository that installs with
+// different resolvers share (#181).
+func (c *Client) rjeNotFound(repo model.Repository, resp *http.Response, hint string) bool {
+	status := resp.StatusCode
+	b := c.settings.bazel
+	if c.opts.Tool != "bazel" || !c.wire.jdkClient() || c.opts.Build == nil || b == nil || b.rje == "" || b.before("7.1") || status >= 200 && status < 300 {
+		return false
+	}
+	switch status {
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout, http.StatusProxyAuthRequired:
+		return false
+	case http.StatusUnauthorized:
+		if !c.rje401NotFound(resp) {
+			return false
+		}
+	}
+	if c.opts.Build.BazelResolvers[repo.ID] == model.BazelMixedResolvers {
+		return false
+	}
+	type key struct {
+		repo   repoID
+		status int
+	}
+	c.rjeMissed.LoadOrStore(key{repoKey(repo), status}, fmt.Sprintf("repository %s answered HTTP %d%s, which rules_jvm_external's maven resolver takes as not found: it moves on to the next repository, and what this one holds is missing from the lock file too, as from jvmup's report", repo.ID, status, hint))
+	return true
+}
+
+// rje401NotFound reports whether a 401 reaches rules_jvm_external's
+// HttpDownloader as a 401 and not as an IOException, which it reports as
+// an error. Its JDK HttpClient always has an Authenticator, and the JDK's
+// AuthenticationFilter (JDK 21) then throws "WWW-Authenticate header
+// missing" for a 401 without the header, returns the 401 when no
+// challenge is Basic as it reads them, and otherwise asks the
+// Authenticator: one that answers with no ~/.netrc entry for the host
+// makes "No credentials provided", which HttpDownloader turns into a 401
+// again, and credentials the repository rejects end in "too many
+// authentication attempts". jvmup sends what the resolver would from
+// ~/.netrc (resolverNetrc), so a 401 to a request with credentials, a
+// ~/.netrc entry for the host jvmup did not send, or ~/.netrc credentials
+// jvmup holds back for the build keep the status.
+func (c *Client) rje401NotFound(resp *http.Response) bool {
+	challenges := resp.Header.Values("WWW-Authenticate")
+	if len(challenges) == 0 {
+		return false
+	}
+	if basic, _ := jdkBasic(challenges, resp.ProtoMajor == 2); !basic {
+		return true
+	}
+	if resp.Request == nil || resp.Request.URL == nil || resp.Request.Header.Get("Authorization") != "" {
+		return false
+	}
+	if c.settings.withheld != "" || c.settings.withheldResolver != "" {
+		return false
+	}
+	_, entry := c.settings.resolverNetrc(resp.Request.URL)
+	return !entry
 }
 
 func decode(r io.Reader) ([]string, error) {
@@ -2685,6 +2771,8 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, nil
 	case http.StatusOK:
 	default:
+		// The listing is jvmup's own request, which no tool makes: its
+		// status is reported (rjeNotFound is for the tool's).
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))

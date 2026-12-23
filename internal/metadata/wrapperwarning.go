@@ -42,7 +42,7 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		// property" (#179).
 		return "the Maven wrapper's mvnw reads no distributionUrl line in " + props + " (it reads a line only when a line feed ends it, and only distributionUrl=… as written) and stops: jvmup reads no global settings for this build"
 	}
-	script, jar := wrapperDistFolders(wrapper, home, env, values)
+	script, jar := wrapperDistFolders(wrapper, dir, home, env, values)
 	for _, folder := range []string{script, jar} {
 		if folder == "" {
 			continue

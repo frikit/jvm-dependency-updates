@@ -189,7 +189,8 @@ func TestBazelResolverRetries(t *testing.T) {
 		{"503, then the answer", "maven", "7.2", "", n("503", 3), 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
 		{"503 without end", "maven", "7.2", "", n("503", 12), 8, []time.Duration{500 * ms, s, 1500 * ms, 2 * s, 2500 * ms, 3 * s, 3500 * ms},
 			"HTTP 503 (jvmup stops retrying after 15s; rules_jvm_external 7.2's maven resolver would wait longer)"},
-		{"429 is the answer", "maven", "7.2", "", []string{"429"}, 1, nil, "HTTP 429"},
+		// Not asked again, and "not found" (#181).
+		{"429 is the answer", "maven", "7.2", "", []string{"429"}, 1, nil, ""},
 		{"unknown version: the latest", "maven", "", "", []string{"502", "504", "500"}, 4, []time.Duration{500 * ms, s, 1500 * ms}, ""},
 		{"closed: 4 attempts, each sent twice", "maven", "7.2", "", n("close", 10), 8, []time.Duration{500 * ms, s, 1500 * ms},
 			"(after 4 attempts, as rules_jvm_external 7.2's maven resolver makes)"},
@@ -466,6 +467,31 @@ func TestJeKaThrottledHosts(t *testing.T) {
 				}
 				if i == 4 && tc.version != "0.11.75" && (err == nil || !strings.Contains(err.Error(), "kept answering 429")) {
 					t.Errorf("step 2: error %v", err)
+				}
+			}
+		})
+	}
+	// Right after a request whose 429s went to the end, a 5xx and a
+	// failure still get their 5 attempts: JeKa's state of the host takes
+	// the place of jvmup's own bound, which stays for 0.11.75 (#181).
+	for _, tc := range []struct {
+		version string
+		want    int
+	}{{"0.11.79", 5}, {"0.11.75", 1}} {
+		t.Run("a 503 after "+tc.version, func(t *testing.T) {
+			fakeRetryClock(t)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: tc.version})
+			for i, status := range []int{http.StatusTooManyRequests, http.StatusServiceUnavailable} {
+				a := fmt.Sprintf("b%d", i)
+				mu.Lock()
+				answers[a], asked[a] = status, 0
+				mu.Unlock()
+				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/m2/"}, "g", a)
+				mu.Lock()
+				n := asked[a]
+				mu.Unlock()
+				if want := []int{5, tc.want}[i]; n != want || err == nil {
+					t.Errorf("step %d (%d): %d requests, error %v; want %d", i, status, n, err, want)
 				}
 			}
 		})

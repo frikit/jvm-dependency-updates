@@ -272,7 +272,14 @@ func TestProxyCharsetEach407(t *testing.T) {
 				}
 				p.to(phase)
 				_, err := c.Versions(t.Context(), repo(fmt.Sprint("r", i)), "g", "a")
-				if (err == nil) != (i < 3 || i == 6) {
+				// The 403 of an HTTP proxy is the answer
+				// rules_jvm_external's maven resolver takes as "not found",
+				// with a warning (#181); a 403 to CONNECT fails it.
+				missed := phase == "f" && tc.tool == "bazel" && tc.scheme == "http"
+				if missed && !strings.Contains(strings.Join(c.Warnings(), "\n"), "answered HTTP 403") {
+					t.Errorf("warnings %q, want the 403", c.Warnings())
+				}
+				if (err == nil) != (i < 3 || i == 6 || missed) {
 					t.Errorf("phase %d (%s): error %v", i, phase, err)
 				}
 				if got := p.got(); !slices.Equal(got, tc.want[i]) {

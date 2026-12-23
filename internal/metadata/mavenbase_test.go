@@ -511,7 +511,7 @@ func TestWrapperGlobalSettingsMVNWRepoURL(t *testing.T) {
 	})
 	repo := func(k string) string { return map[string]string{"MVNW_REPOURL": "https://mirror.example/maven2"}[k] }
 	env := mavenEnv{getenv: func(string) string { return "" }, base: repo, goos: "linux"}
-	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9", "4e00d127", "conf", "settings.xml"); got != want {
+	if got, want := wrapperGlobalSettings(dir, "", home, env), filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9", "4e00d127", "conf", "settings.xml"); got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }

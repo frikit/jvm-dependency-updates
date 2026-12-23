@@ -428,17 +428,6 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	if rc, ok := client.(RelocationClient); ok {
 		poms.Go(func() { relocations(ctx, rc, report.Results, latest, parents, opts.Concurrency) })
 	}
-	if wc, ok := client.(WarningClient); ok {
-		// The export may have warned about the same file already.
-		for _, w := range wc.Warnings() {
-			if !slices.Contains(p.Warnings, w) {
-				p.Warnings = append(p.Warnings, w)
-			}
-		}
-	}
-	for _, name := range slices.Sorted(maps.Keys(retiredSeen)) {
-		p.Warnings = append(p.Warnings, fmt.Sprintf("repository %s not searched: %s", name, retiredSeen[name]))
-	}
 	if mc, ok := client.(MavenRequirementClient); ok && p.Tool == "maven" && strings.TrimSpace(p.ToolVersion) != "" {
 		poms.Go(func() {
 			mavenRequirements(ctx, mc, strings.TrimSpace(p.ToolVersion), report.Results, answered, parents, opts.Concurrency)
@@ -454,6 +443,18 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		})
 	}
 	poms.Wait()
+	// Read after the POM reads: they keep warnings too (#181).
+	if wc, ok := client.(WarningClient); ok {
+		// The export may have warned about the same file already.
+		for _, w := range wc.Warnings() {
+			if !slices.Contains(p.Warnings, w) {
+				p.Warnings = append(p.Warnings, w)
+			}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(retiredSeen)) {
+		p.Warnings = append(p.Warnings, fmt.Sprintf("repository %s not searched: %s", name, retiredSeen[name]))
+	}
 	return report
 }
 

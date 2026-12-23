@@ -468,11 +468,20 @@ files, as Maven reads them:
   follows its last dot, and for the script-only wrapper without `-bin`
   too: a `.tar.gz` URL is `apache-maven-3.9.9-bin.tar` (which the script
   uses only when it is already there: it downloads only a `.zip`). The
-  JAR's is in the `distributionPath` (`wrapper/dists`) of the
-  `distributionBase`, `MAVEN_USER_HOME` or `PROJECT` (the project
-  folder), and is the one folder the archive unpacked to, whatever its
-  name; the script-only wrapper reads neither property (checked by
-  running Maven Wrapper 3.3.4).
+  JAR's is in the `distributionPath` (`wrapper/dists`; an absolute one
+  as it is) of the `distributionBase`, `MAVEN_USER_HOME` or `PROJECT`
+  (the folder Maven runs in, which for a module checked on its own is
+  the module's, not the folder of `mvnw`), and is the one folder the
+  archive unpacked to, whatever its name; the script-only wrapper reads
+  neither property (checked by running Maven Wrapper 3.3.4). For the
+  JAR, the Maven user home is the system property `maven.user.home`
+  (from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config` and
+  `MAVEN_OPTS`, then the `-D` options of `MAVEN_CONFIG`, then
+  `systemProp.maven.user.home` in `maven.properties` of that home and
+  then of the project), else `MAVEN_USER_HOME`, else `.m2` in the JVM's
+  `user.home`; a relative or empty one is taken from the folder Maven
+  runs in. The script-only `mvnw` takes an empty `MAVEN_USER_HOME` as
+  unset (checked by running Maven Wrapper 3.3.4 from a module folder).
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
 
@@ -2284,7 +2293,10 @@ requests with the limit at 8, set in `JAVA_TOOL_OPTIONS` or
 7.3's `HttpDownloader` builds it. JeKa (`Redirect.NORMAL`) does not follow
 a redirect from `https` to `http`, while rules_jvm_external
 (`Redirect.ALWAYS`) does; the limit is read from the JVM options jvmup
-knows for the tool (for Bazel, those of the pin's JVM).
+knows for the tool (for Bazel, those of the pin's JVM), and for JeKa from
+the `conf/net.properties` of its JDK below them (see [proxies](#proxies)).
+For rules_jvm_external jvmup reads no `net.properties`: the pin runs on
+the Java runtime Bazel's toolchain picks, which jvmup does not follow.
 
 maven-resolver follows 5 redirects by default from 1.9.23, and these
 tools bundle 1.9.25 (Leiningen 2.13.1, through pomegranate 1.3.27),
@@ -2297,12 +2309,15 @@ Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 (over `https`: it refuses an
 (`ClientProtocolException`); Kotlin scripts from the sources. Ivy's
 repositories in Ant and Grape keep the row of the other tools. JBang
 also refuses a redirect from `https` to `http` (observed;
-`followInsecureRedirect` of resolver 2.0.26), which jvmup does not tell
-apart from a Kotlin script's: it follows it for both.
+`followInsecureRedirect` of resolver 2.0.26), and so does jvmup for the
+repositories of a JBang script, which the exporter marks as JBang's
+(`client` `jbang` in the model); it follows it for a Kotlin script's.
 
 rules_jvm_external's `HttpDownloader` takes the 3xx it gets after its
-redirects, as any answer other than a 2xx, as a file that is not there,
-and goes on to the next repository; jvmup reports the status (`HTTP 302`).
+redirects, as most answers other than a 2xx, as a file that is not there,
+and goes on to the next repository; so does jvmup, with a warning, for a
+build it reads whose rules_jvm_external is known to be 7.1 or later (see
+[the maven resolver's retries](#retries)).
 
 Maven's native transport also reads which redirects it follows at all,
 each option for all repositories or, with `.<id>` added, for one, which
@@ -3190,7 +3205,19 @@ use:
     reach its proxy and its HttpClient's limits too (checked with JeKa
     0.11.79 through a logging proxy and server, for `http.proxyHost` and
     `jdk.httpclient.redirects.retrylimit`). jvmup reads them when it reads
-    the build, not from a model `jvmup check --model` reads;
+    the build, not from a model `jvmup check --model` reads. Below all of
+    them, the `conf/net.properties` of the JDK the `jeka` launcher runs
+    JeKa on (`JEKA_JDK_HOME`; else `JAVA_HOME` when `jeka.java.version` is
+    not set; else `jeka.jdk.<version>`; else
+    `jdks/<jeka.java.distrib>-<version>` in JeKa's cache, `temurin-21` by
+    default), as the launcher reads those properties: an environment
+    variable of that very name, a `key=value` line of the build's
+    `jeka.properties`, its parents' while they have one, then
+    `global.properties` (from the source of its `jeka` script 0.11.79,
+    and observed with a JDK whose `net.properties` sets
+    `jdk.httpclient.redirects.retrylimit`, picked each of these ways).
+    The Windows launcher picks its JDK otherwise, and jvmup reads no
+    `net.properties` for it;
   * Pants: only `-D` options in `[coursier].jvm_options` (Pants 2.34), from
     `pants.toml`, the rc files or `PANTS_COURSIER_JVM_OPTIONS` (see
     [Pants](supported-builds.md#pants)). Pants runs coursier with an empty
@@ -4281,7 +4308,11 @@ jvmup keeps the same state for the run, and counts a request that it
 stops at its 15 s on a 429 as one JeKa gave up (observed with 0.11.79
 through a logging server: after a pom that got 429s to the end, its jar
 got one request, "HTTP 429 (1 attempt); the server has been
-rate-limiting requests in this run, not retried").
+rate-limiting requests in this run, not retried"). That state takes the
+place of jvmup's own bound, which asks a host once after a request to it
+used up its retries: a 5xx or a request that got no answer right after
+such a 429 still gets its 5 attempts. Before 0.11.76 jvmup's bound
+holds.
 
 The JeKa version is the build's `jeka.version` (of its `jeka.properties`,
 a parent's or `global.properties`, as the `jeka` launcher reads it); an
@@ -4324,10 +4355,27 @@ of the build (an unknown one is taken as the latest):
   its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
-  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3). jvmup asks the
-  other repositories too, but keeps the failure: the row names that
-  repository under `failedRepositories`, or, when no repository answers,
-  carries the error, rather than call the dependency missing.
+  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 403 (it logs
+  "Authentication failed for <host>. Results from this host will be
+  missing from the generated lock file."), the 3xx after its last
+  redirect, a 429 or any other status but the 5xx above. A 401 is such
+  an answer only when it asks for Basic authentication and `~/.netrc`
+  has no entry for the host (the JDK's "No credentials provided"), or
+  when none of its challenges is Basic. A 401 without `WWW-Authenticate`,
+  or one to the `~/.netrc` credentials the resolver sent ("too many
+  authentication attempts"), is an error the resolver reports (the JDK
+  21 `AuthenticationFilter`). jvmup takes the answers that are not found
+  as "not found" too, so what only that repository holds is missing from
+  the report as from the lock file, and warns once per repository and
+  status (from the sources; Bazel is not run here). It does so only when
+  jvmup reads the build itself and knows its rules_jvm_external is 7.1 or
+  later: with `jvmup check --model`, or an unknown version, the status
+  stays a failure. A repository that installs with different resolvers
+  share keeps the status, and so does a 401 when jvmup holds back the
+  build's `~/.netrc` credentials. jvmup keeps a refused connection, and a
+  5xx it stopped asking, as a failure: the row names that repository
+  under `failedRepositories`, or, when no repository answers, carries the
+  error.
 * The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
   1.9's native transport, which jvmup follows as Maven 3.9's below, with
   the retry options of the pin's JVM (`JAVA_TOOL_OPTIONS` and
@@ -4393,7 +4441,9 @@ settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
 `socksProxyHost`. Observed with rc-5 on JDK 21 through a logging server
 and proxy; rc-7, with the native transport, sends Basic in the first
 request, `é` as its ISO-8859-1 byte, and goes direct without
-`useSystemProperties`.
+`useSystemProperties`. `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` are
+jvmup's own, which Maven never reads: they go with the first request, as
+with Wagon.
 
 After a redirect to another host the JDK's `HttpClient` keeps the
 server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
