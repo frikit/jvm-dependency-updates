@@ -341,9 +341,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetIndent("", "  ")
-		err := enc.Encode(p)
+		err := enc.Encode(report.MarkProject(p))
 		if err == nil {
-			_, err = stdout.Write(redact.JSON(b.Bytes()))
+			_, err = io.WriteString(stdout, redact.Shown(string(redact.JSON(b.Bytes()))))
 		}
 		if err != nil || partialModel {
 			return 2
@@ -418,7 +418,8 @@ func writeFailure(stdout io.Writer, tool, dir, modelFile string, err error) {
 var colorSupported = report.ColorSupported
 
 // writeReport writes the report r in format to stdout without the secrets
-// jvmup knows the values of: in a JSON report, in its strings.
+// jvmup knows the values of: in a JSON report, in its strings. A user name
+// known without a password stays in coordinates and versions (#213).
 func writeReport(stdout io.Writer, r *check.Report, format string, opts report.Options) error {
 	// Asked of stdout: on Windows that turns a console's escape processing
 	// on, which the buffer cannot.
@@ -426,14 +427,14 @@ func writeReport(stdout io.Writer, r *check.Report, format string, opts report.O
 		opts.Color = colorSupported(stdout)
 	}
 	var b bytes.Buffer
-	if err := report.Write(&b, r, format, opts); err != nil {
+	if err := report.Write(&b, report.MarkCoordinates(r), format, opts); err != nil {
 		return err
 	}
-	out := []byte(redact.Values(b.String()))
+	out := redact.Values(b.String())
 	if format == "json" {
-		out = redact.JSON(b.Bytes())
+		out = string(redact.JSON(b.Bytes()))
 	}
-	_, err := stdout.Write(out)
+	_, err := io.WriteString(stdout, redact.Shown(out))
 	return err
 }
 

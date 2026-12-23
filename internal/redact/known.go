@@ -32,6 +32,9 @@ var known struct {
 	sync.RWMutex
 	forms  []string
 	around []aroundForm
+	// users are the forms known only as the user of a credential without a
+	// password, and written as an ordinary word (Coordinate).
+	users []string
 }
 
 // Secret makes Text, Partial, Writer, Values and JSON mask every
@@ -51,22 +54,26 @@ func Secret(values ...string) {
 			}
 		}
 	}
-	add(forms)
+	add(forms, "")
 }
 
 // Credentials is Secret for a password, or for a user without one (a
 // token written as userinfo), and the Basic authentication of both, in
-// each charset a build tool may send it in (basicCharsets).
+// each charset a build tool may send it in (basicCharsets). A user without a
+// password that is an ordinary word is shown in the report's coordinates
+// (Coordinate).
 func Credentials(user, pass string) {
 	if user == "" && pass == "" {
 		return
 	}
 	// The secret: the password, or the user (a token) without one.
-	secret := pass
-	if pass == "" {
-		secret = user
+	if pass == "" && ordinaryWord.MatchString(user) {
+		add(secretForms(user), user)
+	} else if pass == "" {
+		Secret(user)
+	} else {
+		Secret(pass)
 	}
-	Secret(secret)
 	passes := decodings(pass)
 	if pass == "" {
 		// Apache HttpClient sends a user without a password, as the
@@ -85,7 +92,7 @@ func Credentials(user, pass string) {
 			}
 		}
 	}
-	add(forms)
+	add(forms, "")
 }
 
 // basicCharsets encode the user and password of Basic authentication as
@@ -120,7 +127,7 @@ func singleByte(s string, limit rune, c1 bool) []byte {
 func ForgetSecrets() {
 	known.Lock()
 	defer known.Unlock()
-	known.forms = nil
+	known.forms, known.users = nil, nil
 	known.around = nil
 }
 
@@ -366,13 +373,22 @@ func longestKnown() int {
 	return n
 }
 
-func add(forms []string) {
+// add takes forms as known values; user is the one of them that is only the
+// user of a credential without a password, "" for none. A form taken as a
+// secret of another kind, before or after, is not in known.users.
+func add(forms []string, user string) {
 	known.Lock()
 	defer known.Unlock()
 	n := len(known.forms)
 	for _, f := range forms {
+		if f != user {
+			known.users = slices.DeleteFunc(known.users, func(u string) bool { return u == f })
+		}
 		if len(f) >= MinSecret && !slices.Contains(known.forms, f) {
 			known.forms = append(known.forms, f)
+			if f == user {
+				known.users = append(known.users, f)
+			}
 		}
 	}
 	// Each lookup registers its pair again: only a new form sorts.
@@ -493,8 +509,23 @@ func values(s string, partial bool) []span {
 }
 
 // Values masks the known values in s (see Secret), and nothing else: for
-// text that holds no URL or option of its own, such as a report.
-func Values(s string) string { return render(s, values(s, false)) }
+// text that holds no URL or option of its own, such as a report. A user
+// within a part of s that Coordinate marked stays, and so do the marks
+// (Shown).
+func Values(s string) string {
+	plain, at := unmark(s)
+	if at == nil {
+		return render(s, values(s, false))
+	}
+	users := knownUsers()
+	spans := slices.DeleteFunc(values(plain, false), func(sp span) bool {
+		return slices.Contains(users, plain[sp.start:sp.end]) && allMarked(at[sp.start:sp.end+1])
+	})
+	for i := range spans {
+		spans[i].start, spans[i].end = at[spans[i].start], at[spans[i].end]
+	}
+	return render(s, spans)
+}
 
 // JSON masks the known values in the strings of the JSON document data,
 // as encoding/json escapes them; object keys and everything outside
