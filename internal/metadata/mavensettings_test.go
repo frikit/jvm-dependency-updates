@@ -180,6 +180,20 @@ func TestMavenSettingsFiles(t *testing.T) {
 				"mvnw.cmd": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
 			home: map[string]string{".m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
+		// A cache whose path holds [ was read as a pattern, which failed:
+		// no global settings (#149).
+		{name: "wrapper 3.3 layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
+		{name: "older wrapper layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
 		{name: "mvn on PATH, Homebrew layout", maven: true,
 			home: map[string]string{"maven/bin/mvn": "", "maven/libexec/conf/settings.xml": "<settings/>"},
 			mvn:  "maven/bin/mvn",
@@ -290,6 +304,34 @@ func TestJARWrapperJVMConfig(t *testing.T) {
 		if got := props["socksProxyHost"]; (got.value != "") != (tc.base != "") || got.value != "" && got.source != ".mvn/jvm.config" {
 			t.Errorf("%s wrapper %v: JVM properties %q", tc.version, tc.config, props)
 		}
+	}
+}
+
+// A wrapper distribution folder that cannot be listed is not taken as
+// missing: the folder Maven Wrapper 3.3 unpacks to, named by the hash of
+// distributionUrl (3477a4f1 for 3.9.9 from Maven Central, as the wrapper
+// names it), is looked for by name (#149).
+func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	if got := wrapperHashes("https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"); !slices.Equal(got, []string{"3477a4f1"}) {
+		t.Errorf("hash %v", got)
+	}
+	if got := wrapperHashes("https://repo.example/é.zip"); len(got) != 2 {
+		t.Errorf("not ASCII: %v", got)
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>"})
+	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+	if err := os.Chmod(folder, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o755) })
+	env := mavenEnv{getenv: func(string) string { return "" }}
+	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, "3477a4f1", "conf", "settings.xml"); got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }
 

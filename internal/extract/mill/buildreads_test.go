@@ -3,6 +3,9 @@ package mill
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -105,6 +108,75 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 				t.Errorf("log %q", l)
 			}
 		})
+	}
+}
+
+// A folder of the build that cannot be listed, or a build file that cannot
+// be read, is named in a line before the note, in the log and the error,
+// since what its build code reads is not masked; the package.mill of a
+// folder that cannot be listed is still read by name (#149). Before, the
+// walk skipped them without a word.
+func TestUnreportedRunNamesUnreadBuildFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders and files the user cannot read")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-version":         "1.4.1\n",
+		"build.mill":            "package build\nval a = sys.env(\"JVMUP_T_ROOT_PW\")\n",
+		"hidden/package.mill":   "package build.hidden\nval a = sys.env(\"JVMUP_T_HIDDEN_PW\")\n",
+		"named/package.mill":    "package build.named\nval a = sys.env(\"JVMUP_T_NAMED_PW\")\n",
+		"named/extra.mill":      "val a = sys.env(\"JVMUP_T_EXTRA_PW\")\n",
+		"locked/package.mill":   "package build.locked\nval a = sys.env(\"JVMUP_T_LOCKED_PW\")\n",
+		".skipped/package.mill": "val a = sys.env(\"JVMUP_T_SKIPPED_PW\")\n",
+	})
+	for path, mode := range map[string]os.FileMode{"hidden": 0, "named": 0o300, "locked/package.mill": 0, ".skipped": 0} {
+		path = filepath.Join(dir, path)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(path, 0o755) })
+	}
+	for _, k := range []string{"ROOT", "HIDDEN", "NAMED", "EXTRA", "LOCKED", "SKIPPED"} {
+		t.Setenv("JVMUP_T_"+k+"_PW", k+"-Valu3-149")
+	}
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version 1.4.1\n", "stderr-resolve": "[error] read ROOT-Valu3-149 NAMED-Valu3-149 HIDDEN-Valu3-149\n",
+		"stderr-fallback": "[error] read ROOT-Valu3-149 NAMED-Valu3-149 HIDDEN-Valu3-149\n"})
+	var log strings.Builder
+	_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	line := "jvmup: could not read these Mill build files or folders: hidden/, locked/package.mill, named/; what they read by name is not masked\n"
+	note := extract.UnreportedNote("Mill", false)
+	if l := log.String(); !strings.Contains(l, "[error] read *** *** HIDDEN-Valu3-149\n") || !strings.HasSuffix(l, line+note) {
+		t.Errorf("log %q", l)
+	}
+	if !strings.HasSuffix(err.Error(), line+strings.TrimSuffix(note, "\n")) {
+		t.Errorf("error %v", err)
+	}
+	// The extra .mill file of the folder that could not be listed is not
+	// read; the hidden folder, which is skipped, is not named.
+	if got := redact.Values("EXTRA-Valu3-149 LOCKED-Valu3-149 SKIPPED-Valu3-149"); got != "EXTRA-Valu3-149 LOCKED-Valu3-149 SKIPPED-Valu3-149" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// At most five unread paths are named, each masked with the known secrets
+// and with a control character shown as ?, as the line is not redacted
+// with the output (#149).
+func TestUnreadNote(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	redact.Secret("Path-Valu3-149")
+	got := unreadNote([]string{"a/Path-Valu3-149/", "b\njvmup: fake/", "c/", "d/", "e/", "f/", "g/"})
+	if want := "jvmup: could not read these Mill build files or folders: a/***/, b?jvmup: fake/, c/, d/, e/ and 2 more; what they read by name is not masked"; got != want {
+		t.Errorf("got %q", got)
 	}
 }
 

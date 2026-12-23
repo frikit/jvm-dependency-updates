@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -1813,15 +1816,50 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
 	// Wrapper 3.3 unpacks to <name>/<hash>/; older ones to <name>-bin/<hash>/<name>/.
-	for _, pattern := range []string{
-		filepath.Join(dists, unpacked, "*", "conf", "settings.xml"),
-		filepath.Join(dists, name, "*", unpacked, "conf", "settings.xml"),
-	} {
-		if m, _ := filepath.Glob(pattern); len(m) > 0 {
-			return m[0]
+	// The folders are listed by name, in name order: the cache's path, or
+	// the distribution's name, may hold characters that filepath.Glob
+	// reads as a pattern (a MAVEN_USER_HOME with [), which made it find
+	// none.
+	for _, layout := range []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}} {
+		if layout.dist == "." || layout.dist == ".." {
+			continue
+		}
+		entries, err := os.ReadDir(filepath.Join(dists, layout.dist))
+		hashes := make([]string, 0, len(entries)+2)
+		for _, e := range entries {
+			hashes = append(hashes, e.Name())
+		}
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			// A folder that cannot be listed: the folder the wrapper itself
+			// unpacks to is looked for by name.
+			hashes = append(hashes, wrapperHashes(dist)...)
+		}
+		for _, h := range hashes {
+			if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
+				return conf
+			}
 		}
 	}
 	return ""
+}
+
+// wrapperHashes are the names of the folder Maven Wrapper 3.3 unpacks the
+// distribution at url to: the hash of the URL as mvnw's hash_string
+// computes it (Java's String.hashCode over its bytes, in hex; checked
+// with Maven Wrapper 3.3.2), and, when they differ (a URL that is not
+// ASCII), over its UTF-16 code units as Java computes it.
+func wrapperHashes(url string) []string {
+	var b, u uint32
+	for i := 0; i < len(url); i++ {
+		b = b*31 + uint32(url[i])
+	}
+	for _, c := range utf16.Encode([]rune(url)) {
+		u = u*31 + uint32(c)
+	}
+	if b == u {
+		return []string{strconv.FormatUint(uint64(b), 16)}
+	}
+	return []string{strconv.FormatUint(uint64(b), 16), strconv.FormatUint(uint64(u), 16)}
 }
 
 func isFile(p string) bool {
