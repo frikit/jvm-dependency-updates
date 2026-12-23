@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -77,6 +78,94 @@ func MaskValues(values ...string) {
 			redact.Secret(secretParts(v)...)
 		}
 	}
+}
+
+// MaskAroundVersion is MaskValues for a value build code read of which all
+// is known but a version: parts, with the version between each two (a
+// value that holds $MILL_VERSION when the version of the Mill that runs is
+// not known). Each part is taken on its own, as MaskValues takes a value,
+// and the whole value with any version in place (redact.SecretAround), so
+// that parts shorter than redact.MinSecret are masked where they stand
+// around a version. A value that secretParts leaves out, or takes only
+// the tokens of, with 1.0.0 in place (a URL without user information,
+// query or fragment) is not taken whole; an absolute path that exists
+// with a version in place (versionPath) is not taken at all, neither
+// whole nor by its parts, as secretParts leaves out an existing path.
+func MaskAroundVersion(parts ...string) {
+	if len(parts) >= 2 && versionPath(parts) {
+		return
+	}
+	MaskValues(parts...)
+	if len(parts) < 2 {
+		return
+	}
+	sample := strings.Join(parts, "1.0.0")
+	if got := secretParts(sample); len(got) == 1 && got[0] == sample {
+		redact.SecretAround(parts...)
+	}
+}
+
+// versionPath reports whether parts, with the same version
+// (redact.IsVersion) in place between each two, are an absolute path that
+// exists. The version is looked for in the names of the folder that holds
+// the first one, compared without case, as a file system that ignores
+// case finds them (#159); a folder that cannot be listed gives false, and
+// the value is masked.
+func versionPath(parts []string) bool {
+	const mark = "\x00"
+	joined := strings.Join(parts, mark)
+	if strings.ContainsAny(strings.Join(parts, ""), "\x00\n") || !filepath.IsAbs(strings.Join(parts, "1.0.0")) {
+		return false
+	}
+	first := strings.Index(joined, mark)
+	start := first
+	for start > 0 && !os.IsPathSeparator(joined[start-1]) {
+		start--
+	}
+	end := first
+	for end < len(joined) && !os.IsPathSeparator(joined[end]) {
+		end++
+	}
+	if start == 0 {
+		return false
+	}
+	// The name that holds the first version, with each version marked.
+	pieces := strings.Split(joined[start:end], mark)
+	entries, _ := os.ReadDir(joined[:start])
+	for _, e := range entries {
+		// Names are compared without case: on a file system that ignores
+		// case (macOS, Windows), mill-$MILL_VERSION is Mill-1.4.1. Stat
+		// decides whether the path exists as the value writes it.
+		name := e.Name()
+		at, ok := foldPrefix(name, pieces[0])
+		if !ok {
+			continue
+		}
+		for k := at + 1; k <= len(name); k++ {
+			v := name[at:k]
+			if redact.IsVersion(v) && strings.EqualFold(strings.Join(pieces, v), name) {
+				if _, err := os.Stat(strings.Join(parts, v)); err == nil {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// foldPrefix returns where prefix ends in s when s starts with it, case
+// ignored rune by rune: a rune and its case equivalent may differ in
+// length (ſ and s, K and the Kelvin sign).
+func foldPrefix(s, prefix string) (int, bool) {
+	at := 0
+	for _, r := range prefix {
+		c, n := utf8.DecodeRuneInString(s[at:])
+		if n == 0 || !strings.EqualFold(string(r), string(c)) {
+			return 0, false
+		}
+		at += n
+	}
+	return at, true
 }
 
 // secretParts returns what to mask of v, a value build code read: nothing
@@ -182,7 +271,15 @@ func UnreportedBuildsNote(tool string, stopped bool, builds string) string {
 	if builds != "" {
 		who = builds
 	}
-	return "jvmup: " + tool + " " + how + " before " + who + " reported the repository credentials it resolved; " +
-		"its output is masked with the secrets jvmup reads itself and the values of the environment variables " +
-		"and properties that the build files read by name, and may still show another secret\n"
+	return "jvmup: " + tool + " " + how + " before " + who + " reported the repository credentials it resolved; " + maskedWith
 }
+
+// UnreadNote is UnreportedNote for a run whose report of the repository
+// credentials jvmup could not read whole: the folder it was written to
+// could not be listed, or a file of it read.
+func UnreadNote(tool string) string {
+	return "jvmup: " + tool + " reported the repository credentials it resolved, but jvmup could not read all of them; " + maskedWith
+}
+
+const maskedWith = "its output is masked with the secrets jvmup reads itself and the values of the environment variables " +
+	"and properties that the build files read by name, and may still show another secret\n"

@@ -4,8 +4,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
@@ -201,5 +203,127 @@ func TestSecretName(t *testing.T) {
 		if SecretName(name) != want {
 			t.Errorf("%q: %v", name, !want)
 		}
+	}
+}
+
+// A value known but for a version between its parts is masked with any
+// version there, in the forms Secret masks but base64, wherever it ends in
+// output cut short, and in a long line of a ValueWriter; parts too short
+// together are not taken, and ForgetSecrets forgets it (#130).
+func TestSecretAround(t *testing.T) {
+	knownValues(t)
+	SecretAround("a/b", "c&d")
+	SecretAround("ab", "c")
+	for _, s := range []string{"a/b1.0.6c&d", "a%2Fb1.0.6c%26d", "a%2fb0.13.0-M1-28-c9e4f1c%26d", `a/b1.1.0-RC2c&d`} {
+		for _, read := range []func(string) string{Text, Values, Partial} {
+			if got := read("x " + s + " y"); got != "x *** y" {
+				t.Errorf("%q gave %q", s, got)
+			}
+		}
+	}
+	for _, s := range []string{"a/b c&d", "a/bc&d", "a/b1 0c&d", "ab1.0.6c", "a/b" + strings.Repeat("1", maxVersion+1) + "c&d", "a/b1." + strings.Repeat("1", maxVersion) + "c&d"} {
+		if got := Text("x " + s); got != "x "+s {
+			t.Errorf("%q gave %q", s, got)
+		}
+	}
+	for in, want := range map[string]string{"x a/b1.0.6c": "x ***", "x a/b1.0": "x a/b1.0", "x a/b": "x a/b", "x 1.0.6": "x 1.0.6", "x a/b1.0.6c&d y": "x *** y"} {
+		if got := Partial(in); got != want {
+			t.Errorf("Partial %q: %q, want %q", in, got, want)
+		}
+	}
+	if got := string(JSON([]byte(`{"k":"a/b1.0.6c&d"}`))); got != `{"k":"***"}` {
+		t.Errorf("JSON: %s", got)
+	}
+	var out strings.Builder
+	w := NewValueWriter(&out)
+	w.Write([]byte("c " + strings.Repeat("y", lineLimit) + " a/b1.0.6"))
+	w.Write([]byte("c&d"))
+	w.Close()
+	if got := out.String(); strings.Contains(got, "a/b") || !strings.HasSuffix(got, "yyy ***") {
+		t.Errorf("ValueWriter: ... %.100q", got[len(got)-100:])
+	}
+	ForgetSecrets()
+	if got := Text("x a/b1.0.6c&d"); got != "x a/b1.0.6c&d" {
+		t.Errorf("forgotten: %q", got)
+	}
+}
+
+// The version between the parts is one: digits, a dot and a digit first,
+// so an ordinary word between short parts is not masked, in full or where
+// output cut short ends (#149). Before, any letters were taken.
+func TestSecretAroundVersionShape(t *testing.T) {
+	knownValues(t)
+	SecretAround("ab12", "cd")
+	for in, want := range map[string]string{
+		"ab12hellocd ab12 cd ab12.cd ab121.cd":  "ab12hellocd ab12 cd ab12.cd ab121.cd",
+		"ab121.0.6cd ab120.13.0-M1-28-c9e4f1cd": "*** ***",
+		"x ab1212345678901234567.1cd":           "x ab1212345678901234567.1cd",
+	} {
+		if got := Values(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"x ab12he": "x ab12he", "x ab12": "x ***", "x ab121": "x ***", "x ab121.": "x ***", "x ab121.0-M": "x ***", "x ab121.x": "x ab121.x", "x ab121.0c": "x ***"} {
+		if got := Partial(in); got != want {
+			t.Errorf("Partial %q: %q, want %q", in, got, want)
+		}
+	}
+	// The limit is that of the whole version, 64 bytes, whatever its start.
+	v50, v64, v65 := "1.0"+strings.Repeat("a", 47), "1.0"+strings.Repeat("a", 61), "1.0"+strings.Repeat("a", 62)
+	lead := strings.Repeat("1", maxLead) + ".0" + strings.Repeat("a", maxVersion-maxLead-2)
+	for in, want := range map[string]string{"ab12" + v50 + "cd": "***", "ab12" + v64 + "cd": "***", "ab12" + v65 + "cd": "ab12" + v65 + "cd", "ab12" + lead + "cd": "***"} {
+		if got := Values(in); got != want {
+			t.Errorf("%d-byte version: got %q", len(in)-6, got)
+		}
+	}
+	if got := Partial("x ab12" + v64); got != "x ***" {
+		t.Errorf("Partial 64: %q", got)
+	}
+	if got := Partial("x ab12" + v65); got != "x ab12"+v65 {
+		t.Errorf("Partial 65: %q", got)
+	}
+	for v, want := range map[string]bool{v50: true, v64: true, v65: false, lead: true, "1.0.6": true, "0.13.0-M1-28-c9e4f1": true, "1.1.0-RC2": true, "hello": false, "1": false, "1.": false, "v1.0": false, "1.0 x": false} {
+		if IsVersion(v) != want {
+			t.Errorf("IsVersion(%q) = %v", v, !want)
+		}
+	}
+}
+
+// Review cases for SecretAround (#130): a part that is not UTF-8 once
+// decoded neither panics nor stays visible; parts that decode too short
+// are not taken; many versions in a row with a near miss at the end of
+// cut output take little time; a value that a ValueWriter's cut in a long
+// line would split stays whole.
+func TestSecretAroundEdges(t *testing.T) {
+	knownValues(t)
+	SecretAround("Ab%FF", "Xyz")
+	if got := Text("x Ab\xff1.0.6Xyz y"); got != "x *** y" {
+		t.Errorf("not UTF-8: %q", got)
+	}
+	if got := Text("x Ab%FF1.0.6Xyz y"); got != "x *** y" {
+		t.Errorf("as written: %q", got)
+	}
+	knownValues(t)
+	SecretAround("%61", "%74")
+	if got := Text("artifact a1.0.6t"); got != "artifact a1.0.6t" {
+		t.Errorf("decoded too short: %q", got)
+	}
+	knownValues(t)
+	parts := append([]string{"Head-"}, slices.Repeat([]string{""}, 40)...)
+	SecretAround(append(parts, "Tail")...)
+	start := time.Now()
+	Partial("x Head-" + strings.Repeat("1.", 1000) + "Tai!")
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("Partial took %v", d)
+	}
+	knownValues(t)
+	SecretAround("Abc12", "Xyz34")
+	var out strings.Builder
+	w := NewValueWriter(&out)
+	// The cut falls inside the value, which the line holds whole.
+	w.Write([]byte("c " + strings.Repeat("y", lineLimit) + " Abc121.0.6Xyz34" + strings.Repeat("z", 60)))
+	w.Close()
+	if got := out.String(); strings.Contains(got, "Abc12") || strings.Contains(got, "Xyz34") || !strings.Contains(got, "yyy ***zzz") {
+		t.Errorf("ValueWriter: ... %.120q", got[max(0, len(got)-120):])
 	}
 }

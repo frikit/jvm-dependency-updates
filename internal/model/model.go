@@ -181,6 +181,12 @@ type Credential struct {
 	// repository object, not to another of the same ID, host and scope
 	// (the Maven Central its coursier asks by default).
 	RepositoryURL string
+	// RepositoryURLCredentials, with RepositoryURL, says that the URL as the
+	// build declared it had user information or credential parameters,
+	// which extract.MoveUserinfo took out of RepositoryURL as out of the
+	// model's: the entry goes only to a declaration whose URL had them
+	// (Repository.URLUserinfo, QueryCredentials).
+	RepositoryURLCredentials bool
 	// CoursierRedirects follows a coursier Authentication on a redirect: the
 	// credentials are dropped on every redirect, to the same host too, unless
 	// PassOnRedirect is set and the new location is https://, or http://
@@ -207,6 +213,31 @@ type Credential struct {
 	// Source says where the build tool took them from, for messages,
 	// e.g. "Gradle's credentials for repository corp".
 	Source string
+	// Unsent marks credentials the build tool holds for the repository but
+	// never sends: Gradle's HTTP header credentials without an
+	// HttpHeaderAuthentication. Nothing goes, and no other source takes
+	// their place, but Gradle keeps a proxy's answer for the repository as
+	// it does for one with credentials it sends.
+	Unsent bool
+	// DigestOnly, with Unsent, says why nothing goes: the build tool
+	// answers only a Digest challenge with them (Gradle with a
+	// DigestAuthentication and no BasicAuthentication), which jvmup cannot
+	// send.
+	DigestOnly bool
+	// AfterBasic holds the username and password back from the first
+	// request until the repository answers with a 401 that asks for Basic
+	// authentication, as the tool reads challenges; they then go to the URL
+	// that asked, on the repository's scheme, host and port only: Gradle's
+	// for a repository whose authentication { } has no BasicAuthentication.
+	AfterBasic bool
+	// Fails, when set, says why every request of the build tool to the
+	// repository fails, or goes in a form jvmup cannot send: Gradle with an
+	// HttpHeaderAuthentication and user information in the repository URL
+	// fails before it sends anything, and sends HTTP header credentials with
+	// an empty name as a header line HTTP does not allow. Nothing goes, and
+	// no other source takes their place: the lookup fails with this reason.
+	// Never a secret.
+	Fails string
 }
 
 // Equal reports whether two credentials are the same, headers included.
@@ -214,9 +245,10 @@ func (c Credential) Equal(o Credential) bool {
 	return c.RepositoryID == o.RepositoryID && c.Host == o.Host && c.Username == o.Username &&
 		c.Password == o.Password && c.Source == o.Source && maps.Equal(c.Headers, o.Headers) &&
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
-		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL &&
+		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL && c.RepositoryURLCredentials == o.RepositoryURLCredentials &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
-		c.FromURL == o.FromURL && c.Query == o.Query
+		c.FromURL == o.FromURL && c.Query == o.Query && c.Unsent == o.Unsent && c.DigestOnly == o.DigestOnly &&
+		c.AfterBasic == o.AfterBasic && c.Fails == o.Fails
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

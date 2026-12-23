@@ -35,7 +35,8 @@ def secretsFile = { File dir ->
 
 // The values of the other credentials Gradle sends to the repositories (HTTP
 // header and AWS credentials, the password credentials of Ivy repositories),
-// for jvmup to mask in Gradle's output alone: they never reach the model.
+// for jvmup to mask in Gradle's output alone. The HTTP header credentials of a
+// Maven repository are also in the credentials file.
 def maskedFile = { File dir ->
     def out = new File(System.getProperty('jvmup.out'))
     new File(out.parentFile, nested ? 'masked-' + dir.canonicalPath.md5() + '.json' : 'masked.json')
@@ -422,7 +423,8 @@ def libraryDependencies(project) {
 // nor one of another credentials type (credentials(HttpHeaderCredentials)
 // with <name>Username and <name>Password set too), which would fail the
 // build for its own missing properties (providedCredentialsType).
-// HTTP header and AWS credentials are not returned (maskedCredentials).
+// HTTP header credentials are returned by headerCredentials, AWS credentials
+// not at all (maskedCredentials).
 // These are Gradle internals (checked with Gradle 8.5 to 9.9): a value held
 // by a provider of another kind, or a failure, is added to `problems` with
 // the class name only, never a message, which could quote a secret.
@@ -482,6 +484,180 @@ def providedCredentialsType(provider) {
     null
 }
 
+// Whether Gradle sends repo's HTTP header credentials: only when its
+// authentication { } holds an HttpHeaderAuthentication (observed with Gradle
+// 8.5 and 9.9.4 through a logging server: without one, no request carried the
+// header; with 9.9.4 a 401 then failed the request). Without one they still count as the
+// repository's credentials: Gradle keeps a proxy's answer for its later
+// requests (observed with 9.9.4).
+def headerAuthentication(repo) {
+    try {
+        return repo.authentication.any { it instanceof org.gradle.authentication.http.HttpHeaderAuthentication }
+    } catch (Throwable ignored) {
+        return false
+    }
+}
+
+// The schemes of repo's authentication { }, in its order: basic, digest,
+// header, or the class name of another. Gradle sends a username and
+// password, and the user information of the URL, with the first request
+// when they hold basic; with none, only after a 401 that asks for Basic
+// authentication (or Digest); with digest and no basic, the username and
+// password only as Digest authentication (observed with Gradle 8.5 and
+// 9.9.4 through a logging server).
+def authenticationSchemes(repo) {
+    try {
+        return repo.authentication.collect {
+            if (it instanceof org.gradle.authentication.http.BasicAuthentication) return 'basic'
+            if (it instanceof org.gradle.authentication.http.DigestAuthentication) return 'digest'
+            if (it instanceof org.gradle.authentication.http.HttpHeaderAuthentication) return 'header'
+            it.class.name
+        }
+    } catch (Throwable ignored) {
+        return []
+    }
+}
+
+// The kind of credentials repo has, without asking a provider of Gradle
+// properties (which fails the build when a property is missing): [none:
+// true], [type: <class>], or null when it cannot be told. The type of
+// credentials(<type>) is the class the provider of Gradle's
+// CredentialsProviderFactory holds (a Gradle internal, read with Gradle 8.5
+// and 9.9.4).
+def credentialsKind(repo) {
+    def property = repo.configuredCredentials
+    def kind = property.provider.class.name
+    if (kind.endsWith('$NoValueProvider')) return [none: true]
+    if (kind.endsWith('$FixedValueProvider')) {
+        def credentials = property.getOrNull()
+        return credentials == null ? [none: true] : [type: credentials.class]
+    }
+    if (!kind.endsWith('.MappingProvider')) return null
+    def seen = [] as Set
+    def find
+    find = { o, depth ->
+        if (o == null || depth > 4 || !seen.add(System.identityHashCode(o))) return null
+        for (def c = o.class; c != null && c != Object; c = c.superclass) {
+            for (f in c.declaredFields) {
+                if (java.lang.reflect.Modifier.isStatic(f.modifiers)) continue
+                def v
+                try {
+                    f.accessible = true
+                    v = f.get(o)
+                } catch (Throwable ignored) {
+                    continue
+                }
+                if (v instanceof Class) {
+                    if (v != org.gradle.api.credentials.Credentials && org.gradle.api.credentials.Credentials.isAssignableFrom(v)) return v
+                } else if (v != null && !(v.class.name ==~ /.*Factory(_Decorated)?/) &&
+                    (v.class.name.startsWith('org.gradle.api.internal.provider.') || v.class.name.contains('$$Lambda'))) {
+                    def t = find(v, depth + 1)
+                    if (t != null) return t
+                }
+            }
+        }
+        null
+    }
+    def type = find(property.provider, 0)
+    type == null ? null : [type: type]
+}
+
+// Why Gradle fails every resolution through repo before it sends anything,
+// or null: its authentication { } holds a scheme without credentials ("You
+// cannot configure authentication schemes for this repository type if no
+// credentials are provided"), credentials the scheme does not take
+// ("Credentials type of … is not supported by authentication scheme …"),
+// or two schemes of one kind. Gradle checks each scheme in order when it
+// first resolves through the repository, and fails the resolution of the
+// whole configuration, the repositories before it too (observed with Gradle
+// 8.5 and 9.9.4; RepositoryTransportFactory.validateConnectorFactoryCredentials
+// in 8.5).
+def authenticationProblem(repo) {
+    try {
+        def schemes = authenticationSchemes(repo)
+        if (schemes.empty) return null
+        def credentials = credentialsKind(repo)
+        if (credentials == null) return null
+        def takes = [basic: org.gradle.api.credentials.PasswordCredentials, digest: org.gradle.api.credentials.PasswordCredentials,
+                     header: org.gradle.api.credentials.HttpHeaderCredentials]
+        def seen = [] as Set
+        for (scheme in schemes) {
+            if (!takes[scheme]) return null
+            if (credentials.none) return 'authenticationWithoutCredentials'
+            if (!takes[scheme].isAssignableFrom(credentials.type)) return 'credentialsNotSupported'
+            if (!seen.add(scheme)) return 'authenticationTwice'
+        }
+    } catch (Throwable ignored) {
+    }
+    null
+}
+
+// The first repository of repos, the list a project resolves its
+// dependencies through, whose authentication { } Gradle refuses
+// (authenticationProblem), as [repository: name, fails: problem, schemes:
+// …, userinfo: whether its URL has user information], or null. Gradle
+// then fails every resolution of the project's dependencies, before any
+// request to any repository of the list; Ivy repositories are checked as
+// Maven ones are (observed with Gradle 8.5 and 9.9.4 through a logging
+// server: an Ivy repository with a BasicAuthentication and no credentials,
+// before, after or without a Maven repository). Only this project's list
+// counts: another project that declares a repository of the same name and
+// URL without such an authentication { } resolves through it.
+def refusedRepository(repos) {
+    for (repo in repos) {
+        try {
+            if (!repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) continue
+            def problem = authenticationProblem(repo)
+            if (problem) {
+                return [repository: repo.name, fails: problem, schemes: authenticationSchemes(repo),
+                        userinfo: repo.url?.userInfo != null]
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+    null
+}
+
+// The HTTP header credentials of a repository, which Gradle sends when it has
+// an HttpHeaderAuthentication, as [headerName: …, headerValue: …], or null: set
+// in the build, or by credentials(HttpHeaderCredentials) from the Gradle
+// properties <name>AuthHeaderName and <name>AuthHeaderValue. Those are read
+// themselves, only when both exist, as passwordCredentials does: the
+// provider is never asked. Gradle sends them with every request to the
+// repository's host and port, over a proxy too, never on a CONNECT or to
+// another host after a redirect, and a header without a value as an empty
+// one (observed with Gradle 8.5 and 9.9.4). Header credentials without a
+// name are [fails: 'headerWithoutName']: Gradle fails every request to the
+// repository before it sends anything, with an HttpHeaderAuthentication or
+// without ("Name may not be null", observed with Gradle 8.5 and 9.9.4). An
+// empty name is returned as one: Gradle sends it as the header line
+// ": value" (observed with Gradle 8.5 and 9.9.4, also from an empty
+// <name>AuthHeaderName).
+def headerCredentials(repo, providers, problems) {
+    try {
+        def property = repo.configuredCredentials
+        def kind = property.provider.class.name
+        if (kind.endsWith('$FixedValueProvider')) {
+            def credentials = property.getOrNull()
+            if (credentials instanceof org.gradle.api.credentials.HttpHeaderCredentials) {
+                if (credentials.name == null) return [fails: 'headerWithoutName']
+                return [headerName: credentials.name, headerValue: credentials.value ?: '']
+            }
+        } else if (kind.endsWith('.MappingProvider')) {
+            def type = providedCredentialsType(property.provider)
+            if (type != null && !org.gradle.api.credentials.HttpHeaderCredentials.isAssignableFrom(type)) return null
+            def name = providers.gradleProperty(repo.name + 'AuthHeaderName').getOrNull()
+            def value = providers.gradleProperty(repo.name + 'AuthHeaderValue').getOrNull()
+            if (name != null && value != null) return [headerName: name, headerValue: value]
+        } else if (!kind.endsWith('$NoValueProvider')) {
+            problems << [repository: repo.name, provider: kind]
+        }
+    } catch (Throwable e) {
+        problems << [repository: repo.name, error: e.class.name]
+    }
+    null
+}
+
 // The values of the HTTP header and AWS credentials Gradle sends to a
 // repository, added to `masked` as [header: value] or [secret: value]: the
 // header's value, the AWS secret key and session token. A value set in the
@@ -516,20 +692,111 @@ def maskedCredentials(repo, providers, masked) {
     }
 }
 
+// Why Gradle fails every request to repo, a Maven repository, before it
+// sends anything, or sends a header jvmup cannot send, as a code of
+// failReasons in jvmup, or null; an authentication { } Gradle refuses
+// fails first (refusedRepository):
+// - headerWithoutName: HttpHeaderCredentials without a name, with or
+//   without an HttpHeaderAuthentication ("Name may not be null");
+// - headerWithEmptyName: with an HttpHeaderAuthentication, a header with an
+//   empty name, which goes as the line ": value", which HTTP does not allow;
+// - userinfoWithHeader: user information in the URL next to an
+//   HttpHeaderAuthentication: Apache HttpClient takes it as the credentials
+//   of its host, which the HttpHeaderAuthentication refuses, whatever the
+//   header credentials.
+// (observed with Gradle 8.5 and 9.9.4 through a logging server).
+def requestFailure(repo, providers) {
+    try {
+        if (!(repo instanceof MavenArtifactRepository) || !repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) return null
+        if (authenticationProblem(repo)) return null
+        def header = headerAuthentication(repo)
+        if (header && repo.url?.userInfo != null) return 'userinfoWithHeader'
+        def credentials = headerCredentials(repo, providers, [])
+        if (credentials?.fails) return credentials.fails
+        if (header && credentials?.headerName == '') return 'headerWithEmptyName'
+    } catch (Throwable ignored) {
+    }
+    null
+}
+
+// The repositories of repos, the list a project resolves its dependencies
+// through, that Gradle fails every request to (requestFailure), as
+// [repository: name, url: …, fails: code]. Gradle fails the project's
+// resolution through such a repository, and resolves another project's
+// repository of the same name and URL without the failure: alone, before
+// it, and with Gradle 8.5 after it too; Gradle 9.9.4 disables the
+// repository for the rest of the build after the failure, so another
+// project resolved after it fails with no request (observed through a
+// logging server).
+def failingRepositories(repos, providers) {
+    def failing = []
+    for (repo in repos) {
+        try {
+            def fails = requestFailure(repo, providers)
+            if (fails) failing << [repository: repo.name, url: repo.url.toString(), fails: fails]
+        } catch (Throwable ignored) {
+        }
+    }
+    failing
+}
+
 // The credentials of the Maven repositories in the handlers, by repository
-// name and URL, for jvmup to match to the model's repositories. The values of
-// the other credentials of every repository go to `masked`, password
-// credentials of an Ivy repository set in the build as
-// [username: …, password: …].
-def repositoryCredentials(handlers, providers, problems, masked) {
+// name and URL, for jvmup to match to the model's repositories: a username and
+// password, or for a repository with an HttpHeaderAuthentication its HTTP
+// header; [unsent: true] for HTTP header credentials Gradle does not send
+// (headerAuthentication); [fails: …] for a repository Gradle fails every
+// request to before it sends anything, or sends a header jvmup cannot send.
+// A username and password come with the schemes of the repository's
+// authentication { } (authenticationSchemes), which say when Gradle sends
+// them, and so does a failure of its authentication { }, which jvmup does
+// not send credentials for: it takes the refusal from each project's own
+// list (refusedRepository), as another project may declare the same
+// repository without that authentication { }. The values of the
+// other credentials of every repository go to `masked`, password
+// credentials of an Ivy repository set in the build as [username: …,
+// password: …].
+def repositoryCredentials(handlers, providers, problems, masked, libraryHandlers = []) {
     def entries = []
     handlers.each { handler ->
+        def library = libraryHandlers.any { it.is(handler) }
         try {
             handler.each { repo ->
                 if (!repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) return
                 maskedCredentials(repo, providers, masked)
                 if (repo instanceof MavenArtifactRepository) {
-                    def credentials = passwordCredentials(repo, providers, problems)
+                    def header = headerAuthentication(repo)
+                    def credentials = header ? headerCredentials(repo, providers, problems) :
+                        passwordCredentials(repo, providers, problems)
+                    if (credentials?.username) credentials += [schemes: authenticationSchemes(repo)]
+                    // A username and password set in the build next to an
+                    // HttpHeaderAuthentication are not sent, only masked.
+                    if (header && repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                        def password = passwordCredentials(repo, providers, [])
+                        if (password) masked << password
+                    }
+                    if (!credentials && !header) {
+                        def unsent = headerCredentials(repo, providers, [])
+                        if (unsent && !unsent.fails) credentials = [unsent: true]
+                    }
+                    def fails = requestFailure(repo, providers)
+                    // A library repository's failure counts for the projects
+                    // whose own list holds it (failingRepositories), not
+                    // for another project's repository of the same name and
+                    // URL.
+                    if (fails) credentials = [fails: fails] + (library ? [library: true] : [:])
+                    // An authentication { } Gradle refuses fails first, with
+                    // user information in the URL too (observed with Gradle
+                    // 8.5 and 9.9.4: no credentials, or a username and
+                    // password, next to an HttpHeaderAuthentication).
+                    // The values of credentials a failure replaces are
+                    // masked all the same.
+                    def problem = authenticationProblem(repo)
+                    if (problem && credentials?.username) masked << [username: credentials.username, password: credentials.password]
+                    if (problem && repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
+                        def fixed = repo.configuredCredentials.getOrNull()
+                        if (fixed instanceof org.gradle.api.credentials.PasswordCredentials && fixed.password) masked << [secret: fixed.password]
+                    }
+                    if (problem) credentials = [fails: problem, schemes: authenticationSchemes(repo)]
                     if (credentials) entries << [id: repo.name, url: repo.url.toString()] + credentials
                 } else if (repo.configuredCredentials.provider.class.name.endsWith('$FixedValueProvider')) {
                     // Another kind of repository (Ivy): its credentials set
@@ -687,10 +954,20 @@ gradle.settingsEvaluated { settings ->
                 if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
                 first
             }
-            [name: project.path, dependencies: distinct, repositories: filters*.repo,
-             pluginRepositories: pluginRepositories,
-             // Read by jvmup to find dependencies an included build provides; not part of the model.
-             coordinates: "${project.group}:${project.name}".toString()]
+            def module = [name: project.path, dependencies: distinct, repositories: filters*.repo,
+                          pluginRepositories: pluginRepositories,
+                          // Read by jvmup to find dependencies an included build provides; not part of the model.
+                          coordinates: "${project.group}:${project.name}".toString()]
+            // Read by jvmup to leave the project's dependencies unchecked
+            // (markUnresolvable); not part of the model.
+            def refused = refusedRepository(repos)
+            if (refused) module.refusedRepository = refused
+            // Read by jvmup to fail the lookups of these repositories for
+            // this project alone (scopeFailingRepositories); not part of
+            // the model.
+            def failing = failingRepositories(repos, settings.providers)
+            if (failing) module.failingRepositories = failing
+            module
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,
@@ -709,7 +986,8 @@ gradle.settingsEvaluated { settings ->
                 def handlers = [pluginRepos, management.repositories, settings.buildscript.repositories] +
                     gradle.rootProject.allprojects.collectMany { [it.repositories, it.buildscript.repositories] }
                 def masked = []
-                def credentials = repositoryCredentials(handlers, settings.providers, problems, masked)
+                def library = [management.repositories] + gradle.rootProject.allprojects*.repositories
+                def credentials = repositoryCredentials(handlers, settings.providers, problems, masked, library)
                 if (credentials) writePrivate(credentialsFile(settings.settingsDir), JsonOutput.toJson(credentials))
                 if (masked) writePrivate(maskedFile(settings.settingsDir), JsonOutput.toJson(masked.unique()))
             } catch (Throwable e) {

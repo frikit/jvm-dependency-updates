@@ -191,15 +191,16 @@ func TestSendsCredentials(t *testing.T) {
 		repo model.Repository
 		want bool
 	}{
-		// coursier's entry for held.example goes after a redirect there
-		// (CheckRedirect) (#80).
-		{model.Repository{ID: "none-52", URL: "https://none.example/m2", QueryCredentials: "token"}, true},
+		// Nor coursier's entry for held.example after a redirect there:
+		// Maven reads none of them (#147).
+		{model.Repository{ID: "none-52", URL: "https://none.example/m2", QueryCredentials: "token"}, false},
 		{model.Repository{ID: "env-52", URL: "https://env.example/m2"}, true},
 		{model.Repository{ID: "server-52", URL: "https://server.example/m2"}, true},
 		{model.Repository{ID: "build-52", URL: "https://build.example/m2"}, true},
 		{model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true}, true},
 		{model.Repository{ID: "mirrored-52", URL: "https://mirrored.example/m2"}, true},
-		{model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, true},
+		// Maven reads none of coursier's credentials (#147).
+		{model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, false},
 		{model.Repository{ID: "bad-52", URL: "::"}, false},
 	} {
 		if got := c.SendsCredentials(tc.repo); got != tc.want {
@@ -222,7 +223,11 @@ func TestSendsCredentials(t *testing.T) {
 		{"sbt", model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, false},
 		{"sbt", model.Repository{ID: "build-52", URL: "https://build.example/m2"}, true},
 		{"maven", model.Repository{ID: "inline-52", URL: "https://u:p@inline.example/m2"}, true},
-		{"maven", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, true},
+		{"maven", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, false},
+		{"", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, true},
+		// coursier's entry for held.example goes after a redirect there
+		// (CheckRedirect) (#80).
+		{"", model.Repository{ID: "none-52", URL: "https://none.example/m2", QueryCredentials: "token"}, true},
 		{"mill", model.Repository{ID: "held-52", URL: "https://held.example/m2"}, true},
 		{"mill", model.Repository{ID: "realm-52", URL: "https://realm.example/m2"}, true},
 		{"ant", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2", Client: model.ClientIvy}, true},
@@ -231,8 +236,10 @@ func TestSendsCredentials(t *testing.T) {
 		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvy}, true},
 		{"ant", model.Repository{ID: "url-52", URL: "https://url.example/m2", URLUserinfo: true, Client: model.ClientIvy}, true},
 		{"ant", model.Repository{ID: "held-52", URL: "https://held.example/m2", Client: model.ClientIvyHTTPClient}, false},
-		// Ivy's entry never goes; coursier's for held.example may (#80).
-		{"maven", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2"}, true},
+		// Ivy's entry never goes; coursier's for held.example may after a
+		// redirect (#80), but not with Maven, which reads none (#147).
+		{"maven", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2"}, false},
+		{"", model.Repository{ID: "ivy-52", URL: "https://ivy.example/m2"}, true},
 	} {
 		c := NewClient(Options{HomeDir: home, ProjectDir: project, Tool: tc.tool, Build: ivyBuild})
 		if got := c.SendsCredentials(tc.repo); got != tc.want {

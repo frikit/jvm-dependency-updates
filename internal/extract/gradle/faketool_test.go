@@ -1,6 +1,7 @@
 package gradle
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -53,7 +54,8 @@ func TestMain(m *testing.M) {
 }
 
 // fakeWrite writes JVMUP_FAKE_CONTENT to the path in the argument that starts
-// with JVMUP_FAKE_PREFIX and prints the path. With JVMUP_FAKE_LEAK set, it
+// with JVMUP_FAKE_PREFIX, and the files of JVMUP_FAKE_NESTED next to it, and
+// prints the path. With JVMUP_FAKE_LEAK set, it
 // first starts a child that keeps stdout open and writes its PID there. It
 // exits with JVMUP_FAKE_EXIT, 0 by default.
 func fakeWrite() int {
@@ -63,6 +65,21 @@ func fakeWrite() int {
 			if err := os.WriteFile(out, []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
+			}
+			// JVMUP_FAKE_NESTED: more files next to it, as a JSON object of
+			// file names and contents (the exports of nested builds).
+			if nested := os.Getenv("JVMUP_FAKE_NESTED"); nested != "" {
+				var files map[string]string
+				if err := json.Unmarshal([]byte(nested), &files); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 1
+				}
+				for name, content := range files {
+					if err := os.WriteFile(filepath.Join(filepath.Dir(out), name), []byte(content), 0600); err != nil {
+						fmt.Fprintln(os.Stderr, err)
+						return 1
+					}
+				}
 			}
 			fmt.Println(out)
 			if pidFile := os.Getenv("JVMUP_FAKE_LEAK"); pidFile != "" {
@@ -90,7 +107,9 @@ func fakeWrite() int {
 // JVMUP_FAKE_PREFIX and fails. With JVMUP_FAKE_UNREPORTED set it writes no
 // file, as a build that failed before the init script wrote them; it
 // writes JVMUP_FAKE_MODEL as the main build's export when set; with
-// JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it.
+// JVMUP_FAKE_SLEEP set it sleeps before failing, for jvmup to stop it;
+// with JVMUP_FAKE_OK set it does not fail. JVMUP_FAKE_FILES, a JSON object
+// of file names and contents, are written last, over the others.
 func fakeCredentials() int {
 	out := ""
 	for _, arg := range os.Args[1:] {
@@ -114,6 +133,12 @@ func fakeCredentials() int {
 		if model := os.Getenv("JVMUP_FAKE_MODEL"); model != "" {
 			files[filepath.Base(out)] = model
 		}
+		if extra := os.Getenv("JVMUP_FAKE_FILES"); extra != "" {
+			if err := json.Unmarshal([]byte(extra), &files); err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				return 2
+			}
+		}
 		for name, content := range files {
 			if err := os.WriteFile(filepath.Join(filepath.Dir(out), name), []byte(content), 0600); err != nil {
 				fmt.Fprintln(os.Stderr, err)
@@ -124,6 +149,9 @@ func fakeCredentials() int {
 	fmt.Print(os.Getenv("JVMUP_FAKE_PREFIX"))
 	if os.Getenv("JVMUP_FAKE_SLEEP") != "" {
 		time.Sleep(5 * time.Minute)
+	}
+	if os.Getenv("JVMUP_FAKE_OK") != "" {
+		return 0
 	}
 	return 1
 }

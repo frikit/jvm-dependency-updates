@@ -15,11 +15,17 @@ import (
 // temporary folder, which would end Bazelisk's search there (#106).
 func TestMain(m *testing.M) {
 	metadata.BazelrcSystemFiles = func() []string { return nil }
+	// No .mvn folder above a test's folder, and no MAVEN_BASEDIR (#179).
+	mavenBase, err := testcache.MavenBase()
+	if err != nil {
+		panic(err)
+	}
 	removeRoot, err := testcache.TempRoot(".bazelversion", ".bazeliskrc")
 	if err != nil {
 		panic(err)
 	}
 	code := testcache.Run(m)
 	removeRoot()
+	mavenBase()
 	os.Exit(code)
 }

@@ -2,7 +2,9 @@ package maven
 
 import (
 	"maps"
+	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -229,5 +231,39 @@ func TestSessionGlobalSettingsFollowTheRunningMaven(t *testing.T) {
 	env = defaultSessionEnv(root, "3.10.3", &mavenRuntime{version: "3.10.3", home: mavenHome}, "mvn")
 	if env.settingsFiles[0] != gs {
 		t.Errorf("global settings %q, want %q", env.settingsFiles[0], gs)
+	}
+}
+
+// When the .mvn/maven.config Maven reads cannot be read, Maven stops before
+// it reads any settings file: the POM reader that stands in for it reads
+// none either, also not ~/.m2/settings.xml, and the settings are described
+// so (#179).
+func TestSessionReadsNoSettingsWhenMavenConfigIsUnreadable(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the user cannot read")
+	}
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_BASEDIR", "")
+	module := filepath.Join(root, "app")
+	writeTree(t, home, map[string]string{filepath.Join(".m2", "settings.xml"): "<settings><activeProfiles><activeProfile>p</activeProfile></activeProfiles></settings>"})
+	writeTree(t, root, map[string]string{filepath.Join(".mvn", "maven.config"): "", filepath.Join("app", "pom.xml"): "<project/>"})
+	if env := defaultSessionEnv(module, "3.10.3", nil, "mvn"); len(env.settingsFiles) != 2 {
+		t.Fatalf("readable: settings %q", env.settingsFiles)
+	}
+	config := filepath.Join(root, ".mvn", "maven.config")
+	if err := os.Chmod(config, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(config, 0o644) })
+	if env := defaultSessionEnv(module, "3.10.3", nil, "mvn"); len(env.settingsFiles) != 0 {
+		t.Errorf("unreadable: settings %q", env.settingsFiles)
+	}
+	if s := newSession(module, "3.10.3", defaultSessionEnv(module, "3.10.3", nil, "mvn")); s.active["p"] {
+		t.Error("unreadable: a profile of ~/.m2/settings.xml is active")
+	}
+	if d := describeSettings(findSettings(module, home, "3.10.3", nil, "mvn")); !strings.Contains(d, "Maven stops on "+config) {
+		t.Errorf("described as %q", d)
 	}
 }

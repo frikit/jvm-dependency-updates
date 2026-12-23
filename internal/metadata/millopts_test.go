@@ -1,8 +1,10 @@
 package metadata
 
 import (
+	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -68,21 +70,21 @@ func TestMillJVMOptionFiles(t *testing.T) {
 			}
 		})
 	}
-	opts, _ := millJVMOptions(t.TempDir(), func(string) string { return "" })
+	opts, _, _ := millJVMOptions(t.TempDir(), func(string) string { return "" })
 	if opts != nil {
 		t.Errorf("no files: %q", opts)
 	}
-	if opts, source := millJVMOptions("", func(string) string { return "" }); opts != nil || source != "" {
+	if opts, source, _ := millJVMOptions("", func(string) string { return "" }); opts != nil || source != "" {
 		t.Errorf("no directory: %q %q", opts, source)
 	}
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"build.mill": "//| mill-jvm-opts: [\n"})
-	if opts, source := millJVMOptions(dir, func(string) string { return "" }); opts != nil || source != "" {
+	if opts, source, _ := millJVMOptions(dir, func(string) string { return "" }); opts != nil || source != "" {
 		t.Errorf("a header Mill cannot read: %q %q", opts, source)
 	}
 	writeFiles(t, dir, map[string]string{".mill-jvm-opts": "-Dwhere=$PWD|$PWD_URI|$WORKSPACE|$$|${$}\n"})
 	abs, _ := filepath.Abs(dir)
-	opts, _ = millJVMOptions(dir, func(string) string { return "" })
+	opts, _, _ = millJVMOptions(dir, func(string) string { return "" })
 	uri := "file://" + filepath.ToSlash(abs) + "/"
 	if runtime.GOOS == "windows" {
 		uri = "file:///" + filepath.ToSlash(abs) + "/"
@@ -92,6 +94,178 @@ func TestMillJVMOptionFiles(t *testing.T) {
 	}
 	if got := millHeader("#!/usr/bin/env mill\n//| a: 1\n//|\n//| b: 2\npackage build\n//| c: 3\n"); got != "a: 1\n\nb: 2" {
 		t.Errorf("header %q", strings.ReplaceAll(got, "\n", `\n`))
+	}
+}
+
+// A mill-jvm-opts or mill-opts file, or root build file, that exists but
+// cannot be read stops Mill's launcher (checked with Mill 1.4.1:
+// AccessDeniedException, "Mill launcher failed"): jvmup takes no options
+// from it nor from a later source, and warns (#169). Before, it went on to
+// the next source without a word. A .config folder that cannot be searched
+// hides its file, as Mill's Files.exists finds none there (checked with
+// Mill 1.4.1: it goes on to the build header).
+func TestMillUnreadableOptionFile(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the user cannot read")
+	}
+	// readSettings reads the environment's MILL_VERSION.
+	t.Setenv("MILL_VERSION", "")
+	const host = "-Dhttps.proxyHost="
+	getenv := func(string) string { return "" }
+	for _, tc := range []struct {
+		name   string
+		files  map[string]string
+		chmod  string
+		unread string // the file named, "" for none
+		want   string // https.proxyHost, "" for none
+	}{
+		{"file", map[string]string{".mill-version": "1.4.1", ".mill-jvm-opts": host + "file.example\n", ".config/mill-jvm-opts": host + "config.example\n",
+			"build.mill": "//| mill-jvm-opts: " + host + "header.example\n"}, ".mill-jvm-opts", ".mill-jvm-opts", ""},
+		{".config file", map[string]string{".mill-version": "1.4.1", ".config/mill-jvm-opts": host + "config.example\n",
+			"build.mill": "//| mill-jvm-opts: " + host + "header.example\n"}, ".config/mill-jvm-opts", ".config/mill-jvm-opts", ""},
+		{"header", map[string]string{".mill-version": "1.4.1", "build.mill.yaml": "mill-jvm-opts: " + host + "yaml.example\n",
+			"build.mill": "//| mill-jvm-opts: " + host + "header.example\n"}, "build.mill.yaml", "build.mill.yaml", ""},
+		{".config folder", map[string]string{".mill-version": "1.4.1", ".config/mill-jvm-opts": host + "config.example\n",
+			"build.mill": "//| mill-jvm-opts: " + host + "header.example\n"}, ".config", "", "header.example"},
+		{"not reached", map[string]string{".mill-version": "1.4.1", ".mill-jvm-opts": host + "file.example\n", ".config/mill-jvm-opts": host + "config.example\n"},
+			".config/mill-jvm-opts", "", "file.example"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, tc.files)
+			path := filepath.Join(dir, filepath.FromSlash(tc.chmod))
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(path, 0o755) })
+			_, _, unread := millJVMOptions(dir, getenv)
+			p := jvmProxyProperties("mill", dir, t.TempDir(), getenv)["https.proxyHost"]
+			if unread != tc.unread || p.value != tc.want {
+				t.Errorf("unread %q, proxy %v; want %q, %q", unread, p, tc.unread, tc.want)
+			}
+			s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "mill", ProjectDir: dir})
+			warned := slices.ContainsFunc(s.warnings, func(w string) bool {
+				return strings.Contains(w, filepath.Join(dir, tc.chmod)+" cannot be read: Mill's launcher stops on it")
+			})
+			if err != nil || warned != (tc.unread != "") {
+				t.Errorf("warnings %q, %v", s.warnings, err)
+			}
+		})
+	}
+	// mill-opts is looked for the same way.
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1", ".config/mill-opts": "--no-daemon\n"})
+	path := filepath.Join(dir, ".config", "mill-opts")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	if _, _, unread := millConfig(dir, "mill-opts", getenv); unread != ".config/mill-opts" {
+		t.Errorf("mill-opts: unread %q", unread)
+	}
+	if w := optionFileWarnings("mill", dir, getenv, mavenEnv{}); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: Mill's launcher stops on it;") {
+		t.Errorf("mill-opts: %q", w)
+	}
+	// Mill 1.0's launcher takes an option file it cannot read as empty
+	// (its readOptsFileLines catches FileNotFoundException; read from the
+	// class files of 1.0.6), and does not go on to the build header either;
+	// with an unknown version, both are said.
+	dir = t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-jvm-opts": host + "file.example\n", "build.sc": "//| mill-jvm-opts: " + host + "header.example\n"})
+	path = filepath.Join(dir, ".mill-jvm-opts")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	for v, says := range map[string]string{"1.0.6": "Mill 1.0's launcher takes it as empty;", "": "Mill's launcher stops on it (Mill 1.0's takes it as empty);", "1.1.0-jvm": "Mill's launcher stops on it;"} {
+		env := func(k string) string {
+			if k == "MILL_VERSION" {
+				return v
+			}
+			return ""
+		}
+		if w := optionFileWarnings("mill", dir, env, mavenEnv{}); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: "+says) {
+			t.Errorf("%q: %q", v, w)
+		}
+		if opts, _, unread := millJVMOptions(dir, env); opts != nil || unread != ".mill-jvm-opts" {
+			t.Errorf("%q: %q, unread %q", v, opts, unread)
+		}
+	}
+	// Mill 1.0 reads no .config/mill-jvm-opts, so with an unknown version
+	// only the stop is said for one.
+	dir = t.TempDir()
+	writeFiles(t, dir, map[string]string{".config/mill-jvm-opts": host + "config.example\n"})
+	path = filepath.Join(dir, ".config", "mill-jvm-opts")
+	if err := os.Chmod(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(path, 0o644) })
+	if w := optionFileWarnings("mill", dir, getenv, mavenEnv{}); len(w) != 1 || !strings.HasPrefix(w[0], path+" cannot be read: Mill's launcher stops on it; jvmup") {
+		t.Errorf(".config, unknown version: %q", w)
+	}
+}
+
+// The JVM and tool option files of a Maven or sbt build that exist but
+// cannot be read are named in a warning (#169): Maven 3.10.3 stops on
+// .mvn/maven.config ("AccessDeniedException") and its launcher goes on
+// without .mvn/jvm.config; sbt 2.1.3's launcher goes on without .jvmopts
+// and .sbtopts ("Permission denied"). jvmup used none of their options and
+// masked none of their values without a word. The files of another tool,
+// and a file that is not there, give none.
+func TestUnreadableOptionFilesWarn(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the user cannot read")
+	}
+	// readSettings reads the environment's MILL_VERSION.
+	t.Setenv("MILL_VERSION", "")
+	dir := t.TempDir()
+	files := []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts"}
+	for _, f := range files {
+		writeFiles(t, dir, map[string]string{f: "-Dcorp.password=Opt-Secret-169\n"})
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(path, 0o644) })
+	}
+	getenv := func(string) string { return "" }
+	named := func(ws []string, f, says string) bool {
+		return slices.ContainsFunc(ws, func(w string) bool {
+			return strings.HasPrefix(w, filepath.Join(dir, filepath.FromSlash(f))+" cannot be read: "+says)
+		})
+	}
+	maven := optionFileWarnings("maven", dir, getenv, mavenEnv{})
+	if len(maven) != 2 || !named(maven, ".mvn/maven.config", "Maven stops on it") || !named(maven, ".mvn/jvm.config", "Maven's launcher goes on without it") {
+		t.Errorf("maven: %q", maven)
+	}
+	sbt := optionFileWarnings("sbt", dir, getenv, mavenEnv{})
+	if len(sbt) != 2 || !named(sbt, ".jvmopts", "sbt's launcher goes on") || !named(sbt, ".sbtopts", "sbt's launcher goes on") {
+		t.Errorf("sbt: %q", sbt)
+	}
+	for _, tool := range []string{"gradle", "scala-cli", ""} {
+		if w := optionFileWarnings(tool, dir, getenv, mavenEnv{}); len(w) != 0 {
+			t.Errorf("%q: %q", tool, w)
+		}
+	}
+	if w := optionFileWarnings("sbt", t.TempDir(), getenv, mavenEnv{}); len(w) != 0 {
+		t.Errorf("no files: %q", w)
+	}
+	if w := optionFileWarnings("maven", "", getenv, mavenEnv{}); len(w) != 0 {
+		t.Errorf("no folder: %q", w)
+	}
+	// A module run alone reads the .mvn folder of the nearest parent that
+	// has one, as Maven 3.10.3's bin/mvn finds it (checked: its
+	// .mvn/jvm.config and .mvn/maven.config apply to the module's run).
+	module := filepath.Join(dir, "module")
+	if err := os.MkdirAll(module, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if w := optionFileWarnings("maven", module, getenv, mavenEnv{}); len(w) != 2 || !named(w, ".mvn/maven.config", "Maven stops on it") {
+		t.Errorf("module: %q", w)
+	}
+	s, err := readSettings(Options{HomeDir: t.TempDir(), Tool: "sbt", ProjectDir: dir})
+	if err != nil || !named(s.warnings, ".sbtopts", "sbt's launcher goes on") {
+		t.Errorf("readSettings: %q, %v", s.warnings, err)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // RegisterSecrets makes jvmup mask, in all its output, the secrets that
@@ -39,7 +40,7 @@ func RegisterSecrets(opts Options) {
 			readSettings(o)
 		}
 	}
-	projectSecrets(opts.ProjectDir)
+	projectSecrets(opts.ProjectDir, mavenBaseOf(opts))
 	if opts.Tool == "maven" {
 		// The options Maven's rc files set reach Maven too: MAVEN_CONFIG
 		// for a JAR-based wrapper (#54), MAVEN_ARGS, MAVEN_OPTS and
@@ -72,11 +73,6 @@ func RegisterSecrets(opts Options) {
 				redact.Property(d.name, d.value)
 				redact.Property(d.name, d.raw)
 			}
-		}
-		// Maven reads .mvn from the base folder, which may be above the
-		// project folder (#97).
-		if base := env.baseDir(opts.ProjectDir); opts.ProjectDir != "" && base != opts.ProjectDir {
-			projectSecrets(base)
 		}
 	}
 }
@@ -568,30 +564,169 @@ func proxyEnvUserinfo(v string) (user, pass string, ok bool) {
 	return u.User.Username(), pass, true
 }
 
+// projectOptionFiles are the JVM and tool option files of a project, by
+// the build tool whose launcher reads them.
+var projectOptionFiles = []struct{ tool, file string }{
+	{"maven", ".mvn/jvm.config"}, {"maven", ".mvn/maven.config"},
+	{"sbt", ".jvmopts"}, {"sbt", ".sbtopts"},
+	{"mill", ".mill-jvm-opts"}, {"mill", ".config/mill-jvm-opts"}, {"mill", ".mill-opts"}, {"mill", ".config/mill-opts"},
+}
+
 // projectSecrets takes the values of password-like -D options in the JVM
-// and tool option files of the project in dir (.mvn/jvm.config,
-// .mvn/maven.config, .jvmopts, .sbtopts, .mill-jvm-opts), as redact.Secret
-// values.
-func projectSecrets(dir string) {
+// and tool option files of the project in dir (projectOptionFiles), as
+// redact.Secret values: split at white space as the JVM splits options,
+// and also as the tool reads them, one option a line: Maven 3.9 and later
+// .mvn/maven.config (mavenConfigArgs), Mill's mill-jvm-opts and mill-opts
+// with their variables put in (millConfig), so that a value with a space,
+// or one from a variable, is masked whole (#169). Maven's files are those
+// of the .mvn folder it reads: base (mavenEnv.baseDir), and also, when it
+// differs, the nearest one at or above dir (mavenBaseDir), which a build of
+// the folder run in another way reads. A file that cannot be read is named
+// by optionFileWarnings.
+func projectSecrets(dir, base string) {
 	if dir == "" {
 		return
 	}
-	for _, f := range []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts", ".mill-opts"} {
-		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f))); err == nil {
+	bases := []string{mavenBaseDir(dir)}
+	if base != "" && base != bases[0] {
+		bases = append(bases, base)
+	}
+	for _, f := range projectOptionFiles {
+		paths := []string{filepath.Join(dir, filepath.FromSlash(f.file))}
+		if f.tool == "maven" {
+			paths = nil
+			for _, b := range bases {
+				paths = append(paths, filepath.Join(b, filepath.FromSlash(f.file)))
+			}
+		}
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
 			redact.JVMOptions(string(data))
+			if f.file == ".mvn/maven.config" {
+				propertySecrets(mavenConfigArgs(path, ""))
+			}
+		}
+	}
+	for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+		opts, _, _ := millConfig(dir, name, os.Getenv)
+		propertySecrets(opts)
+	}
+}
+
+// propertySecrets takes the values of the password-like -Dname=value
+// options among args, each a whole option, as redact.Secret values.
+func propertySecrets(args []string) {
+	for _, a := range args {
+		if kv, ok := strings.CutPrefix(a, "-D"); ok {
+			if name, v, ok := strings.Cut(kv, "="); ok {
+				redact.Property(name, v)
+			}
 		}
 	}
 }
 
+// mavenBaseDir is the folder whose .mvn Maven reads for a build run in
+// dir: the nearest of dir and its parents with a .mvn folder, as bin/mvn's
+// find_maven_basedir finds it (Maven 3.10.3; checked: a module run alone
+// reads its parent's .mvn/jvm.config and .mvn/maven.config), else dir.
+func mavenBaseDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	if d := mvnFolder(abs); d != "" {
+		return d
+	}
+	return dir
+}
+
+// optionFileWarnings are the warnings for the option files of the build of
+// tool in dir that exist but cannot be read (#169): jvmup uses none of their
+// options and masks none of their values. Maven stops on .mvn/maven.config
+// and its launcher goes on without .mvn/jvm.config; sbt's launcher goes on
+// without .jvmopts and .sbtopts (checked with Maven 3.10.3 and sbt 2.1.3).
+// Mill's launcher stops on the mill-jvm-opts or mill-opts file it reads
+// (millConfig), which may be its root build file, except that Mill 1.0
+// takes an option file it cannot read as empty; one it does not reach
+// gives no warning. Maven's are those of the .mvn folder it reads
+// (env.baseDir), also a parent's; a Maven before 3.3.1 reads none, and
+// gives none. A file whose existence cannot be told
+// (its folder cannot be searched) is not there for these launchers either.
+// Maven reads no settings when it stops on .mvn/maven.config, and jvmup
+// then reads none either (readSettings) (#179).
+func optionFileWarnings(tool, dir string, getenv func(string) string, env mavenEnv) []string {
+	if dir == "" {
+		return nil
+	}
+	const unused = "jvmup uses none of its options, and the password-like values it may set are not masked in jvmup's output"
+	var out []string
+	if tool == "mill" {
+		for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+			if _, _, f := millConfig(dir, name, getenv); f != "" {
+				says := "Mill's launcher stops on it"
+				// Mill 1.0 reads no .config/<name> (Mill 1.1.7 and later do).
+				if strings.HasPrefix(f, ".") && !strings.HasPrefix(f, ".config/") {
+					switch v := millLauncherVersion(dir, getenv); {
+					case v == "":
+						says = "Mill's launcher stops on it (Mill 1.0's takes it as empty)"
+					case version.Compare(v, "1.1.0") < 0:
+						says = "Mill 1.0's launcher takes it as empty"
+					}
+				}
+				w := filepath.Join(dir, filepath.FromSlash(f)) + " cannot be read: " + says + "; " + unused
+				if !slices.Contains(out, w) {
+					out = append(out, w)
+				}
+			}
+		}
+		return out
+	}
+	base := dir
+	if tool == "maven" {
+		if !readsMvnDir(env.version) {
+			// Maven 3.2.5 reads no .mvn folder.
+			return nil
+		}
+		base = env.baseDir(dir)
+	}
+	for _, f := range projectOptionFiles {
+		if f.tool != tool {
+			continue
+		}
+		path := filepath.Join(base, filepath.FromSlash(f.file))
+		if _, found, err := readExisting(path); !found || err == nil {
+			continue
+		}
+		if st, err := os.Stat(path); tool == "maven" && err == nil && !st.Mode().IsRegular() {
+			// Maven's launchers and Maven read these only when they are
+			// files ([ -f ], isFile()), and skip a folder (checked with
+			// Maven 3.8.8 and 3.10.3) (#179).
+			continue
+		}
+		stops := map[string]string{"maven": "Maven's launcher goes on without it", "sbt": "sbt's launcher goes on without it"}[tool]
+		use := unused
+		if f.file == ".mvn/maven.config" {
+			stops = "Maven stops on it"
+			use = "jvmup reads no Maven settings file for this build either, uses none of its options, and the password-like values it may set are not masked in jvmup's output"
+		}
+		out = append(out, path+" cannot be read: "+stops+"; "+use)
+	}
+	return out
+}
+
 // registerHeldSecrets takes coursier's credentials and those a Bazel build
 // reads from ~/.netrc, also when jvmup withholds them (readSettings): the
-// build tool may still send them, and print them.
+// build tool may still send them, and print them. Those an sbt or Gradle
+// build does not use are taken too: build code may still read them.
 func (s *settings) registerHeldSecrets() {
 	// Also the entries the tool does not send: sbt's coursier entries, and
 	// an inline value its coursier ignores (#104).
 	// A user without a password too (host user: inline, an empty
 	// .password, scala-cli's "value:"): a token given as the user (#135).
-	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.sbtCoursier, s.ignoredCoursier) {
+	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.unusedCoursier, s.ignoredCoursier) {
 		redact.Credentials(c.username, c.password)
 	}
 	for _, e := range s.netrcResolver {

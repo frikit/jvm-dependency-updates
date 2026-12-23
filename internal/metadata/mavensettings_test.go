@@ -94,8 +94,9 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${session.rootDirectory}/s.xml"},
 			want: want{user: "build:${session.rootDirectory}/s.xml", global: "build:${maven.multiModuleProjectDirectory}/g.xml"}},
 		{name: "3.10.3: MAVEN_ARGS expanded", maven: true, version: "3.10.3",
-			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
-			want: want{user: "home:s.xml", global: "build:g.xml"}},
+			files: map[string]string{".mvn/jvm.config": ""},
+			env:   map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
+			want:  want{user: "home:s.xml", global: "build:g.xml"}},
 		// The mvn script of Maven 3.10.1 and later parses quotes in
 		// MAVEN_ARGS; 3.10.0's keeps them (#70), and Maven 3's
 		// CleanArgument then joins a word that starts with a quote and the
@@ -177,9 +178,23 @@ func TestMavenSettingsFiles(t *testing.T) {
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
 		{name: "older wrapper layout", maven: true,
 			files: map[string]string{
-				"mvnw.cmd": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
 			home: map[string]string{".m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
 			want: want{user: "home:.m2/settings.xml", global: "home:.m2/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
+		// A cache whose path holds [ was read as a pattern, which failed:
+		// no global settings (#149).
+		{name: "wrapper 3.3 layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.9.9/abc123/conf/settings.xml"}},
+		{name: "older wrapper layout, MAVEN_USER_HOME with [", maven: true,
+			files: map[string]string{
+				"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.8.8/apache-maven-3.8.8-bin.zip\n"},
+			home: map[string]string{"m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml": "<settings/>"},
+			env:  map[string]string{"MAVEN_USER_HOME": "home:m2[x"},
+			want: want{user: "home:.m2/settings.xml", global: "home:m2[x/wrapper/dists/apache-maven-3.8.8-bin/h1/apache-maven-3.8.8/conf/settings.xml"}},
 		{name: "mvn on PATH, Homebrew layout", maven: true,
 			home: map[string]string{"maven/bin/mvn": "", "maven/libexec/conf/settings.xml": "<settings/>"},
 			mvn:  "maven/bin/mvn",
@@ -290,6 +305,328 @@ func TestJARWrapperJVMConfig(t *testing.T) {
 		if got := props["socksProxyHost"]; (got.value != "") != (tc.base != "") || got.value != "" && got.source != ".mvn/jvm.config" {
 			t.Errorf("%s wrapper %v: JVM properties %q", tc.version, tc.config, props)
 		}
+	}
+}
+
+// A wrapper distribution folder that cannot be listed is not taken as
+// missing: the folder Maven Wrapper 3.3 unpacks to, named by the hash of
+// distributionUrl (3477a4f1 for 3.9.9 from Maven Central, as the wrapper
+// names it), is looked for by name (#149).
+func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	if got := wrapperHashes("https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"); !slices.Equal(got, []string{"3477a4f1"}) {
+		t.Errorf("hash %v", got)
+	}
+	if got := wrapperHashes("https://repo.example/é.zip"); len(got) != 2 {
+		t.Errorf("not ASCII: %v", got)
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	// The JAR-based wrapper unpacks to apache-maven-3.9.9-bin/<hash>/apache-maven-3.9.9,
+	// the hash java.net.URI's of the URL as java.util.Properties reads it
+	// (33b4b2b4); the only-script mvnw to apache-maven-3.9.9/<hash>, the
+	// hash that of the line as written, https\\://… (e2b92a57). Checked with
+	// maven-wrapper 3.3.2: each runs the distribution in its own folder
+	// only; before, jvmup looked for 3477a4f1, which neither uses (#179).
+	for _, tc := range []struct {
+		config            bool
+		dist, inner, hash string
+		others            []string
+	}{
+		{true, "apache-maven-3.9.9-bin", "apache-maven-3.9.9", "33b4b2b4", []string{"e2b92a57", "3477a4f1"}},
+		{false, "apache-maven-3.9.9", "", "e2b92a57", []string{"33b4b2b4", "3477a4f1"}},
+	} {
+		folder := filepath.Join(dists, tc.dist)
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: tc.config}
+		for _, h := range append([]string{tc.hash}, tc.others...) {
+			os.Chmod(folder, 0o755)
+			os.RemoveAll(folder)
+			conf := filepath.Join(folder, h, tc.inner, "conf", "settings.xml")
+			writeFiles(t, "/", map[string]string{strings.TrimPrefix(filepath.ToSlash(conf), "/"): "<settings/>"})
+			if err := os.Chmod(folder, 0o100); err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if h == tc.hash {
+				want = conf
+			}
+			if got := wrapperGlobalSettings(dir, home, env); got != want {
+				t.Errorf("JAR-based %v, folder %s: got %q, want %q", tc.config, h, got, want)
+			}
+		}
+	}
+}
+
+// When the folder can be listed, the folder the wrapper itself unpacks to
+// is taken before the others of the same distribution (#179).
+func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/00000000/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/33b4b2b4/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
+	})
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	jar := filepath.Join(dists, "apache-maven-3.9.9-bin", "33b4b2b4", "apache-maven-3.9.9", "conf", "settings.xml")
+	script := filepath.Join(dists, "apache-maven-3.9.9", "e2b92a57", "conf", "settings.xml")
+	for config, want := range map[bool]string{true: jar, false: script} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
+			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
+		}
+	}
+	// Without a line feed after it, the script-only mvnw does not read the
+	// line, and stops; the JAR-based wrapper reads it.
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"})
+	for config, want := range map[bool]string{true: jar, false: ""} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
+			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
+		}
+		// The warning says why none is read.
+		if w := wrapperUnlistedWarning(dir, home, env); (w != "") != !config || !config && !strings.Contains(w, "reads no distributionUrl line") {
+			t.Errorf("no line feed, JAR-based %v: warning %q", config, w)
+		}
+	}
+}
+
+// The only-script mvnw reads distributionUrl with IFS="=" read -r: the key
+// as written, the rest of the line with every white space taken out, no
+// escape taken out, the last line winning, and no last line without a line
+// feed (checked with maven-wrapper 3.3.2) (#179).
+func TestShellDistributionURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"distributionUrl=https\\://h/a-bin.zip\n":                            "https\\://h/a-bin.zip",
+		"distributionUrl= https://h/ a-bin.zip \r\n":                         "https://h/a-bin.zip",
+		"distributionUrl=https://h/a=b-bin.zip\n":                            "https://h/a=b-bin.zip",
+		"distributionUrl=https://h/1.zip\ndistributionUrl=https://h/2.zip\n": "https://h/2.zip",
+		"distributionUrl = https://h/a-bin.zip\n":                            "",
+		"distributionUrl:https://h/a-bin.zip\n":                              "",
+		"distributionUrl=https://h/a-bin.zip":                                "",
+		"distributionUrl=https://h/\\\n  a-bin.zip\n":                        "https://h/\\",
+	} {
+		if got := shellDistributionURL([]byte(in)); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A wrapper distribution folder that cannot be listed, of which no folder
+// named by the hash of distributionUrl holds conf/settings.xml, gives a
+// warning: jvmup reads no global settings, while Maven reads those of the
+// distribution it runs (#159). Before, there was none. There is none when
+// the folder is found by its hash, when the folders do not exist (the
+// wrapper has not downloaded it), when the build names its Maven
+// installation, or when Maven's effective settings replace the files.
+func TestWrapperUnlistedFolderWarns(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MAVEN_USER_HOME", "")
+	t.Setenv("MAVEN_ARGS", "")
+	const url = "https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"
+	build := func(t *testing.T, cached string) (dir, home, folder string) {
+		dir, home = t.TempDir(), t.TempDir()
+		writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + url + "\n"})
+		folder = filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+		if cached == "" {
+			return dir, home, folder
+		}
+		writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/" + cached + "/conf/settings.xml": "<settings/>"})
+		if err := os.Chmod(folder, 0o100); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
+		return dir, home, folder
+	}
+	warned := func(s settings, folder string) bool {
+		return slices.ContainsFunc(s.warnings, func(w string) bool {
+			return strings.Contains(w, folder) && strings.Contains(w, "cannot be listed")
+		})
+	}
+	// A folder other than the hash's, which the wrapper of another URL
+	// unpacked to.
+	dir, home, folder := build(t, "0other0")
+	s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, folder) {
+		t.Errorf("unlisted: %q, %v", s.warnings, err)
+	}
+	if len(s.warnings) != 1 {
+		t.Errorf("warnings %q", s.warnings)
+	}
+	inst := t.TempDir()
+	writeFiles(t, inst, map[string]string{"conf/settings.xml": "<settings/>"})
+	for name, opts := range map[string]Options{
+		"Maven home": {HomeDir: home, Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenHome: inst}},
+		"effective":  {HomeDir: home, Tool: "maven", ProjectDir: dir, Build: &model.BuildConfig{MavenSettings: []byte("<settings/>")}},
+		"gradle":     {HomeDir: home, Tool: "gradle", ProjectDir: dir},
+	} {
+		if s, err := readSettings(opts); err != nil || warned(s, folder) {
+			t.Errorf("%s: %q, %v", name, s.warnings, err)
+		}
+	}
+	dir, home, folder = build(t, "3477a4f1")
+	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) {
+		t.Errorf("by hash: %q, %v", s.warnings, err)
+	}
+	// A signed URL: the warning names the folder of the path's file name,
+	// never the token in the query or the user information.
+	dir, home, folder = build(t, "0other0")
+	signed := "https\\://ci:Us3r-Pw-159@repo.example/maven/apache-maven-3.9.9-bin.zip?token=Tok3n-Valu3-159#Frag-159"
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=" + signed + "\n"})
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, folder) || slices.ContainsFunc([]string{"Tok3n", "Us3r", "Frag"}, func(v string) bool { return strings.Contains(strings.Join(s.warnings, " "), v) }) {
+		t.Errorf("signed URL: %q, %v", s.warnings, err)
+	}
+	dir, home, folder = build(t, "")
+	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) || len(s.warnings) != 0 {
+		t.Errorf("not downloaded: %q, %v", s.warnings, err)
+	}
+	// A maven-wrapper.properties that cannot be read hides the
+	// distribution as well.
+	props := filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
+	if err := os.Chmod(props, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(props, 0o644) })
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !slices.ContainsFunc(s.warnings, func(w string) bool { return strings.Contains(w, props) && strings.Contains(w, "cannot be read") }) {
+		t.Errorf("unread properties: %q, %v", s.warnings, err)
+	}
+}
+
+// wrapperBuild writes a repository with a Maven wrapper at its root and a
+// module without one, the wrapper's distribution (3.9.9, in the folder its
+// hash names) in home's wrapper cache, and an installation inst whose
+// bin/mvn stands for the mvn on PATH.
+func wrapperBuild(t *testing.T) (root, module, home, inst, dist string) {
+	t.Helper()
+	root, home, inst = t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".git/HEAD": "ref: refs/heads/main\n", "mvnw": "#!/bin/sh\n",
+		".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n",
+		"module/pom.xml":                        "<project/>",
+	})
+	writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>"})
+	writeFiles(t, inst, map[string]string{"bin/mvn": "#!/bin/sh\n", "conf/settings.xml": "<settings/>"})
+	return root, filepath.Join(root, "module"), home, inst, filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9", "3477a4f1", "conf", "settings.xml")
+}
+
+// A module whose Maven wrapper is in a parent folder, up to the repository
+// root, reads the global settings of that wrapper's distribution, as
+// ../mvnw does (checked with both types of maven-wrapper 3.3.2, run from
+// the module: Maven reads conf/settings.xml of the distribution the
+// parent's maven-wrapper.properties names), not those of the mvn on PATH
+// (#169).
+func TestWrapperGlobalSettingsInParentFolder(t *testing.T) {
+	root, module, home, inst, dist := wrapperBuild(t)
+	env := mavenEnv{getenv: func(string) string { return "" }, lookPath: func(string) (string, error) { return filepath.Join(inst, "bin", "mvn"), nil }}
+	for _, dir := range []string{root, module} {
+		if got := globalSettings(dir, home, env); got != dist {
+			t.Errorf("%s: got %q, want %q", dir, got, dist)
+		}
+	}
+	// Only the script the export runs on the host counts (mavenCommand):
+	// mvnw, and mvnw.cmd on Windows. With only the other one, the mvn on
+	// PATH runs the build, and its settings are read.
+	real, err := filepath.EvalSymlinks(inst)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onPath := filepath.Join(real, "conf", "settings.xml")
+	if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: "windows"}); got != onPath {
+		t.Errorf("windows, mvnw only: got %q, want %q", got, onPath)
+	}
+	if err := os.Rename(filepath.Join(root, "mvnw"), filepath.Join(root, "mvnw.cmd")); err != nil {
+		t.Fatal(err)
+	}
+	if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: "windows"}); got != dist {
+		t.Errorf("windows, mvnw.cmd: got %q, want %q", got, dist)
+	}
+	for _, goos := range []string{"linux", "darwin"} {
+		if got := globalSettings(module, home, mavenEnv{getenv: env.getenv, lookPath: env.lookPath, goos: goos}); got != onPath {
+			t.Errorf("%s, mvnw.cmd only: got %q, want %q", goos, got, onPath)
+		}
+	}
+	if err := os.Rename(filepath.Join(root, "mvnw.cmd"), filepath.Join(root, "mvnw")); err != nil {
+		t.Fatal(err)
+	}
+	// Outside a repository the parent folders are not looked at, as the
+	// export does not run their wrapper.
+	if err := os.RemoveAll(filepath.Join(root, ".git")); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := globalSettings(module, home, env), onPath; got != want {
+		t.Errorf("no repository: got %q, want %q", got, want)
+	}
+}
+
+// A Maven wrapper whose .mvn/wrapper folder cannot be searched, or whose
+// maven-wrapper.properties cannot be read, stops (both types of
+// maven-wrapper 3.3.2: "Permission denied", also run as ../mvnw from a
+// module): the mvn on PATH does not run the build, so jvmup reads no
+// global settings and says why, as for a module of a parent's wrapper
+// whose distribution folder cannot be listed (#169). Before, the failed
+// look-up was taken as no wrapper, and the settings of the mvn on PATH
+// were read without a word.
+func TestWrapperUnsearchableFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot search")
+	}
+	root, module, home, inst, _ := wrapperBuild(t)
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_USER_HOME", "")
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	if err := os.Chmod(filepath.Join(inst, "bin", "mvn"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", filepath.Join(inst, "bin"))
+	folder := filepath.Join(root, ".mvn", "wrapper")
+	props := filepath.Join(folder, "maven-wrapper.properties")
+	t.Cleanup(func() {
+		os.Chmod(folder, 0o755)
+		os.Chmod(props, 0o644)
+	})
+	for _, chmod := range []struct {
+		path string
+		mode os.FileMode
+	}{{folder, 0}, {props, 0}} {
+		if err := os.Chmod(chmod.path, chmod.mode); err != nil {
+			t.Fatal(err)
+		}
+		for _, dir := range []string{root, module} {
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+			if err != nil || !slices.ContainsFunc(s.warnings, func(w string) bool { return strings.Contains(w, props) && strings.Contains(w, "cannot be read") }) {
+				t.Errorf("%s with %s at %o: %q, %v", dir, chmod.path, chmod.mode, s.warnings, err)
+			}
+			if f := mavenSettingsFiles(true, dir, home, defaultMavenEnv.forBuild(dir, MavenLauncher{})); f.global != "" {
+				t.Errorf("%s with %s at %o: global %q", dir, chmod.path, chmod.mode, f.global)
+			}
+		}
+		os.Chmod(folder, 0o755)
+		os.Chmod(props, 0o644)
+	}
+	// A module of the parent's wrapper whose distribution folder cannot be
+	// listed gets the warning of #159 too.
+	dists := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
+	if err := os.Rename(filepath.Join(dists, "3477a4f1"), filepath.Join(dists, "0other0")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dists, 0o100); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dists, 0o755) })
+	s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: module})
+	if err != nil || !slices.ContainsFunc(s.warnings, func(w string) bool { return strings.Contains(w, dists) && strings.Contains(w, "cannot be listed") }) {
+		t.Errorf("module, unlisted folder: %q, %v", s.warnings, err)
 	}
 }
 
@@ -431,10 +768,17 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 		{name: "a Maven without conf/settings.xml", mavenHome: "other", noConf: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newHeaderServer(t, func(http.Header) bool { return true })
+			// Maven 3.9 sends a server's credentials after a 401 that asks
+			// for Basic authentication (#175).
+			s := newHeaderServer(t, func(h http.Header) bool { return tc.want == "" || h.Get("Authorization") != "" })
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
 			writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.11/abc/conf/settings.xml": server("wrapper")})
-			writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n", "global.xml": server("gs"),
+			// Only the script the host runs counts (#169).
+			mvnw := "mvnw"
+			if runtime.GOOS == "windows" {
+				mvnw = "mvnw.cmd"
+			}
+			writeFiles(t, dir, map[string]string{mvnw: "#!/bin/sh\n", "global.xml": server("gs"),
 				".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.11-bin.zip\n"})
 			if tc.mavenConfig != "" {
 				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
@@ -453,7 +797,8 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 			if tc.want != "" {
 				want = "Basic " + base64.StdEncoding.EncodeToString([]byte(tc.want+":p"))
 			}
-			if got := s.requests()[0].Get("Authorization"); got != want {
+			reqs := s.requests()
+			if got := reqs[len(reqs)-1].Get("Authorization"); got != want {
 				t.Errorf("Authorization %q, want %q (%s)", got, want, tc.want)
 			}
 		})

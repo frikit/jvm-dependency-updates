@@ -118,6 +118,24 @@ func MoveUserinfo(p *model.Project) {
 			}
 		}
 	}
+	// A credential bound to a repository's URL (model.Credential's
+	// RepositoryURL) follows the model's URL, which loses its user
+	// information and credential parameters here.
+	if p.Build != nil {
+		for i := range p.Build.Credentials {
+			c := &p.Build.Credentials[i]
+			if c.RepositoryURL == "" {
+				continue
+			}
+			if bare, _, _, ok, err := splitRepositoryURL(c.RepositoryURL); err == nil {
+				var query string
+				c.RepositoryURL, query, _ = splitQueryCredentials(bare)
+				// Another declaration of the repository without them is
+				// another lookup.
+				c.RepositoryURLCredentials = ok || query != ""
+			}
+		}
+	}
 	for _, k := range order {
 		if conflict[k] {
 			warnings = append(warnings, fmt.Sprintf("repository %s (%s) is declared with different user information or credentials in its URL in different places; jvmup sends none of them: give each repository an ID of its own", k.id, k.url))

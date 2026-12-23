@@ -1,13 +1,17 @@
 package mill
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // maxBuildFile skips generated or vendored files that cannot be build
@@ -29,13 +33,42 @@ const maxBuildFile = 1 << 20
 // (read the same way), which set system properties for the build too, with
 // the variables in them replaced as Mill's launcher does
 // (launcherInterpolation), millVersion being the version of the Mill that
-// runs. When it is unknown (""), the text on each side of $MILL_VERSION is
-// masked, each part on its own, so a part shorter than redact.MinSecret is
-// not.
-func maskBuildReads(dir, millVersion string) {
+// runs. When it is unknown (""), the value is masked with any version in
+// its place, and the text on each side of $MILL_VERSION on its own too
+// (extract.MaskAroundVersion).
+//
+// It returns the folders it could not list and the build and option files
+// it could not read, relative to dir (a folder ends with /): what their
+// build code reads, or their -D options set, is not masked, but for the
+// package.mill (and, in dir, the root build file) of a folder that could
+// not be listed, which is read by name.
+func maskBuildReads(dir, millVersion string) (unread []string) {
 	var env, props []string
+	readFile := func(path string) bool {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return false
+		}
+		e, p := extract.ReadNames(data)
+		env, props = append(env, e...), append(props, p...)
+		return true
+	}
 	filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			// dir itself, or a folder that could not be listed (WalkDir
+			// goes on with the entries it did list).
+			if d == nil || d.IsDir() {
+				unread = append(unread, relPath(dir, path)+"/")
+				names := []string{"package.mill"}
+				if path == dir {
+					names = buildFiles
+				}
+				for _, name := range names {
+					if info, err := os.Stat(filepath.Join(path, name)); err == nil && info.Mode().IsRegular() && info.Size() <= maxBuildFile {
+						readFile(filepath.Join(path, name))
+					}
+				}
+			}
 			return nil
 		}
 		name := d.Name()
@@ -51,30 +84,66 @@ func maskBuildReads(dir, millVersion string) {
 			return nil
 		}
 		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+		if err != nil {
+			unread = append(unread, rel)
 			return nil
 		}
-		if data, err := os.ReadFile(path); err == nil {
-			e, p := extract.ReadNames(data)
-			env, props = append(env, e...), append(props, p...)
+		if !info.Mode().IsRegular() || info.Size() > maxBuildFile {
+			return nil
+		}
+		if !readFile(path) {
+			unread = append(unread, rel)
 		}
 		return nil
 	})
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
 	extract.SystemProperties(sysProps, extract.JVMOptions(os.Getenv("JAVA_OPTS")))
 	extract.MaskReadValues(env, props, sysProps)
-	// -D in mill-opts sets a system property for the build too.
-	for _, opt := range append(launcherOptions(dir, "mill-jvm-opts"), launcherOptions(dir, "mill-opts")...) {
+	// -D in mill-opts sets a system property for the build too. An option
+	// file that exists but cannot be read is named (#159): Mill's launcher
+	// fails on it, and the values it sets are not masked.
+	jvmOpts, unreadJVM := readLauncherOptions(dir, "mill-jvm-opts")
+	millOpts, unreadMill := readLauncherOptions(dir, "mill-opts")
+	for _, f := range append(unreadJVM, unreadMill...) {
+		if !slices.Contains(unread, f) {
+			unread = append(unread, f)
+		}
+	}
+	for _, opt := range append(jvmOpts, millOpts...) {
 		for _, o := range launcherInterpolation(opt, dir, millVersion) {
 			one := map[string]string{}
 			extract.SystemProperties(one, []string{o})
 			for k, v := range one {
-				for _, part := range strings.Split(v, unknownVersion) {
-					extract.MaskReadValues(nil, props, map[string]string{k: part})
+				if slices.Contains(props, k) {
+					extract.MaskAroundVersion(strings.Split(v, unknownVersion)...)
 				}
 			}
 		}
 	}
+	return unread
+}
+
+// unreadNote is the line jvmup adds, before UnreportedNote, when
+// maskBuildReads could not read the build files or folders unread. The
+// line is not redacted with the output: each path is masked with the
+// secrets known by now, and a control character in it (a newline that
+// would start a line of its own) is shown as ?.
+func unreadNote(unread []string) string {
+	const most = 5
+	shown := make([]string, 0, most)
+	for _, p := range unread[:min(len(unread), most)] {
+		shown = append(shown, strings.Map(func(r rune) rune {
+			if unicode.IsControl(r) {
+				return '?'
+			}
+			return r
+		}, redact.Values(p)))
+	}
+	list := strings.Join(shown, ", ")
+	if n := len(unread) - most; n > 0 {
+		list += fmt.Sprintf(" and %d more", n)
+	}
+	return "jvmup: could not read these Mill build files or folders: " + list + "; what they read by name or set is not masked"
 }
 
 // launcherInterpolation returns opt, a line of mill-jvm-opts or an item of

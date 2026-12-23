@@ -3,6 +3,9 @@ package mill
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -108,6 +111,135 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 	}
 }
 
+// A folder of the build that cannot be listed, or a build file that cannot
+// be read, is named in a line before the note, in the log and the error,
+// since what its build code reads is not masked; the package.mill of a
+// folder that cannot be listed is still read by name (#149). Before, the
+// walk skipped them without a word.
+func TestUnreportedRunNamesUnreadBuildFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs folders and files the user cannot read")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-version":         "1.4.1\n",
+		"build.mill":            "package build\nval a = sys.env(\"JVMUP_T_ROOT_PW\")\n",
+		"hidden/package.mill":   "package build.hidden\nval a = sys.env(\"JVMUP_T_HIDDEN_PW\")\n",
+		"named/package.mill":    "package build.named\nval a = sys.env(\"JVMUP_T_NAMED_PW\")\n",
+		"named/extra.mill":      "val a = sys.env(\"JVMUP_T_EXTRA_PW\")\n",
+		"locked/package.mill":   "package build.locked\nval a = sys.env(\"JVMUP_T_LOCKED_PW\")\n",
+		".skipped/package.mill": "val a = sys.env(\"JVMUP_T_SKIPPED_PW\")\n",
+	})
+	for path, mode := range map[string]os.FileMode{"hidden": 0, "named": 0o300, "locked/package.mill": 0, ".skipped": 0} {
+		path = filepath.Join(dir, path)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(path, 0o755) })
+	}
+	for _, k := range []string{"ROOT", "HIDDEN", "NAMED", "EXTRA", "LOCKED", "SKIPPED"} {
+		t.Setenv("JVMUP_T_"+k+"_PW", k+"-Valu3-149")
+	}
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version 1.4.1\n", "stderr-resolve": "[error] read ROOT-Valu3-149 NAMED-Valu3-149 HIDDEN-Valu3-149\n",
+		"stderr-fallback": "[error] read ROOT-Valu3-149 NAMED-Valu3-149 HIDDEN-Valu3-149\n"})
+	var log strings.Builder
+	_, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log})
+	if err == nil {
+		t.Fatal("no error")
+	}
+	line := "jvmup: could not read these Mill build files or folders: hidden/, locked/package.mill, named/; what they read by name or set is not masked\n"
+	note := extract.UnreportedNote("Mill", false)
+	if l := log.String(); !strings.Contains(l, "[error] read *** *** HIDDEN-Valu3-149\n") || !strings.HasSuffix(l, line+note) {
+		t.Errorf("log %q", l)
+	}
+	if !strings.HasSuffix(err.Error(), line+strings.TrimSuffix(note, "\n")) {
+		t.Errorf("error %v", err)
+	}
+	// The extra .mill file of the folder that could not be listed is not
+	// read; the hidden folder, which is skipped, is not named.
+	if got := redact.Values("EXTRA-Valu3-149 LOCKED-Valu3-149 SKIPPED-Valu3-149"); got != "EXTRA-Valu3-149 LOCKED-Valu3-149 SKIPPED-Valu3-149" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// A mill-jvm-opts or mill-opts file that exists but cannot be read is
+// named with the unread build files, once, since the -D values it sets are
+// not masked; a file that does not exist is not (#159). Before, it was
+// skipped without a word. Mill 1.4.1's launcher fails on such a file
+// (ClientUtil.readOptsFileLines reads any file that exists).
+func TestMaskBuildReadsNamesUnreadOptionFiles(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs files the user cannot read")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-jvm-opts":        "-Dlocked.pw=Locked-Valu3-159\n",
+		".config/mill-opts":     "-Dconfig.pw=Config-Valu3-159\n",
+		"build.mill.yaml":       "mill-opts: [\"-Dyaml.pw=Yaml-Valu3-159\"]\n",
+		"build.mill":            "package build\n",
+		"core/package.mill":     "package build.core\nval a = sys.props(\"locked.pw\") + sys.props(\"config.pw\") + sys.props(\"yaml.pw\") + sys.props(\"open.pw\")\n",
+		".config/mill-jvm-opts": "-Dopen.pw=Open-Valu3-159\n",
+	})
+	for _, f := range []string{".mill-jvm-opts", ".config/mill-opts", "build.mill.yaml", "build.mill"} {
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { os.Chmod(path, 0o644) })
+	}
+	unread := maskBuildReads(dir, "1.4.1")
+	slices.Sort(unread)
+	// A .config that is a file names nothing.
+	other := t.TempDir()
+	writeFiles(t, other, map[string]string{".config": "", "build.mill": "package build\n"})
+	if got := maskBuildReads(other, "1.4.1"); len(got) != 0 {
+		t.Errorf(".config file: unread %q", got)
+	}
+	// Nor does a .config folder that cannot be searched: Mill's launcher,
+	// which asks Files.exists first, finds no file in it and goes on
+	// (checked with Mill 1.4.1), as jvmup's lookups do (#169).
+	hidden := t.TempDir()
+	writeFiles(t, hidden, map[string]string{".config/mill-jvm-opts": "-Dhidden.pw=Hidden-Valu3-169\n", "build.mill": "package build\n"})
+	folder := filepath.Join(hidden, ".config")
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o755) })
+	if got := maskBuildReads(hidden, "1.4.1"); len(got) != 0 {
+		t.Errorf("unsearchable .config: unread %q", got)
+	}
+	if want := []string{".config/mill-opts", ".mill-jvm-opts", "build.mill", "build.mill.yaml"}; !slices.Equal(unread, want) {
+		t.Errorf("unread %q, want %q", unread, want)
+	}
+	// The file that can be read still is.
+	if got := redact.Values("Open-Valu3-159"); got != "***" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// At most five unread paths are named, each masked with the known secrets
+// and with a control character shown as ?, as the line is not redacted
+// with the output (#149).
+func TestUnreadNote(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	redact.Secret("Path-Valu3-149")
+	got := unreadNote([]string{"a/Path-Valu3-149/", "b\njvmup: fake/", "c/", "d/", "e/", "f/", "g/"})
+	if want := "jvmup: could not read these Mill build files or folders: a/***/, b?jvmup: fake/, c/, d/, e/ and 2 more; what they read by name or set is not masked"; got != want {
+		t.Errorf("got %q", got)
+	}
+}
+
 // A run that failed before the plugin reported is no reason for the note
 // when the plugin reported later (#76).
 func TestReportedRunHasNoNote(t *testing.T) {
@@ -184,24 +316,41 @@ func TestLauncherInterpolation(t *testing.T) {
 	}
 }
 
-// When the version of the Mill that runs is unknown, the text on each side
-// of $MILL_VERSION in a value the build reads is masked, each part on its
-// own (#117).
+// When the version of the Mill that runs is unknown, a value the build
+// reads with $MILL_VERSION in it is masked with any version in its place,
+// and the text on each side of it on its own (#117), also when each part
+// is shorter than redact.MinSecret, and where output cut short ends inside
+// it; not a plain URL, a value the build does not read, or one whose parts
+// are too short together (#130).
 func TestMaskBuildReadsUnknownVersion(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		".mill-jvm-opts": "-Dsplit.pw=Head-Valu3-117/${MILL_VERSION}/Tail-Valu3-117\n",
-		"build.mill":     "package build\nval q = sys.props(\"split.pw\")\n",
+		".mill-jvm-opts": "-Dsplit.pw=Head-Valu3-117/${MILL_VERSION}/Tail-Valu3-117\n-Dshort.pw=Abc12${MILL_VERSION}Xyz34\n" +
+			"-Drepo.url=https://repo.example/mill/${MILL_VERSION}/\n-Dtiny.pw=ab${MILL_VERSION}cd\n-Dunread.pw=Def56${MILL_VERSION}Uvw78\n",
+		"build.mill": "package build\nval q = sys.props(\"split.pw\") + sys.props(\"short.pw\") + sys.props(\"repo.url\") + sys.props(\"tiny.pw\")\n",
 	})
 	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
 		t.Setenv(k, "")
 	}
 	maskBuildReads(dir, "")
-	in := "Head-Valu3-117/1.4.1/Tail-Valu3-117 and /Tail-Valu3-117"
-	if got, want := redact.Values(in), "***1.4.1*** and ***"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for in, want := range map[string]string{
+		"Head-Valu3-117/1.4.1/Tail-Valu3-117 and /Tail-Valu3-117": "*** and ***",
+		"pw Abc121.4.1Xyz34, Abc120.13.0-M1-28-c9e4f1Xyz34 end":   "pw ***, *** end",
+		`{"pw":"Abc121.4.1Xyz34"}`:                                `{"pw":"***"}`,
+		"Abc12 and Xyz34 alone":                                   "Abc12 and Xyz34 alone",
+		"https://repo.example/mill/1.4.1/":                        "https://repo.example/mill/1.4.1/",
+		"ab1.4.1cd Def561.4.1Uvw78":                               "ab1.4.1cd Def561.4.1Uvw78",
+	} {
+		if got := redact.Values(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"stopped at Abc121.4": "stopped at ***", "stopped at Abc12": "stopped at ***", "stopped at 1.4.1": "stopped at 1.4.1"} {
+		if got := redact.Partial(in); got != want {
+			t.Errorf("Partial %q: got %q, want %q", in, got, want)
+		}
 	}
 }
 

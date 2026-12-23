@@ -210,7 +210,8 @@ func TestIvyIgnoresOtherHostCredentials(t *testing.T) {
 // Leiningen, the Clojure CLI and JBang send the user and password of a
 // repository URL only after a 401 with a Basic Challenge, never to a
 // repository that serves the file without (#43; observed with Leiningen
-// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0).
+// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0), and as Digest
+// authentication when the 401 offers Digest too (#162).
 func TestUserinfoAfterChallenge(t *testing.T) {
 	latin1 := wireHex(latin1Bytes, wireUser, wirePass)
 	for _, tool := range []string{"leiningen", "clojure", "scripts"} {
@@ -227,12 +228,24 @@ func TestUserinfoAfterChallenge(t *testing.T) {
 			// field (#56; observed with Maven 3.10.3's HttpClient).
 			{"Basic without the end of its quote", `Basic realm="r`, 401, [][]string{nil, {latin1}}},
 			{"Basic after another scheme", `Negotiate, Basic realm="r"`, 401, [][]string{nil}},
+			// A Basic and a Digest challenge, in either order: answered
+			// with Digest, which jvmup cannot send; with Basic when the
+			// Digest challenge has no nonce (#162; observed with Leiningen
+			// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0).
+			{"Basic and Digest", "Basic realm=\"r\"\nDigest realm=\"r\", nonce=\"n\", qop=\"auth\"", 401, [][]string{nil}},
+			{"Digest and Basic", "Digest realm=\"r\", nonce=\"n\", qop=\"auth\"\nBasic realm=\"r\"", 401, [][]string{nil}},
+			{"Digest without a nonce", "Basic realm=\"r\"\nDigest realm=\"r\"", 401, [][]string{nil, {latin1}}},
 		} {
 			t.Run(tool+" "+tc.name, func(t *testing.T) {
 				srv, seen := ivyRepo(t, tc.status, tc.challenge)
 				withUser := strings.Replace(srv.URL, "://", "://u%C3%A9:p%C3%A9%E2%82%AC@", 1) + "/m2/"
 				c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
-				c.Versions(t.Context(), model.Repository{ID: "corp", URL: withUser}, "g", "a")
+				_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: withUser}, "g", "a")
+				if strings.HasPrefix(tc.name, "Basic and") || strings.HasPrefix(tc.name, "Digest and") {
+					if err == nil || !strings.Contains(err.Error(), "not sent: the repository asks for Digest authentication, which jvmup cannot send") {
+						t.Errorf("error %v, want that Digest was asked for", err)
+					}
+				}
 				// Nothing sent means nothing sent later either.
 				got := seen()
 				sentLater := len(tc.want) == 1 && len(got) > 1 && got[1] != nil

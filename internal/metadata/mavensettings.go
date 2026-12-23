@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -9,7 +10,9 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
@@ -39,6 +42,9 @@ type mavenFiles struct {
 	// Maven's command line: MAVEN_ARGS, or MAVEN_CONFIG for a JAR-based
 	// wrapper.
 	envArgs string
+	// unreadable is the .mvn/maven.config Maven reads when it cannot be
+	// read, else "": Maven stops on it and reads no settings file (#179).
+	unreadable string
 }
 
 // Where a settings option was found.
@@ -998,6 +1004,22 @@ func javaReadsJDKOptions(javaVersion string) bool {
 	return !strings.HasPrefix(strings.TrimSpace(javaVersion), "1.")
 }
 
+// mavenBaseOf is the folder whose .mvn the Maven that runs the build opts
+// describe reads (MavenBaseDir).
+func mavenBaseOf(opts Options) string {
+	return MavenBaseDir(opts.ProjectDir, launcherOf(opts))
+}
+
+// MavenBaseDir is the folder whose .mvn (maven.config, jvm.config,
+// extensions.xml) the Maven that runs the build in dir reads, run as l
+// says (mavenEnv.baseDir), "" without dir.
+func MavenBaseDir(dir string, l MavenLauncher) string {
+	if dir == "" {
+		return ""
+	}
+	return defaultMavenEnv.forBuild(dir, l).baseDir(dir)
+}
+
 // MavenSettings says which settings files Maven uses for a build and how
 // they were named. jvmup reads the same files for its own lookups.
 type MavenSettings struct {
@@ -1026,6 +1048,10 @@ type MavenSettings struct {
 	// Maven's command line: "MAVEN_ARGS", or "MAVEN_CONFIG" when a
 	// JAR-based Maven wrapper runs the build.
 	EnvArgs string
+	// Unreadable is the .mvn/maven.config Maven reads when it exists and
+	// cannot be read, else "": Maven stops on it before it reads any
+	// settings file (#179).
+	Unreadable string
 }
 
 // FindMavenSettings returns the settings files of the Maven build in dir,
@@ -1037,12 +1063,13 @@ func FindMavenSettings(dir, home, mavenVersion string, l MavenLauncher) MavenSet
 	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
 	f := mavenSettingsFiles(true, dir, home, env)
-	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest, EnvArgs: f.envArgs}
+	return MavenSettings{User: f.user, Global: f.global, UserFrom: f.userFrom, GlobalFrom: f.globalFrom, Args: f.args, MavenArgs: f.rest, EnvArgs: f.envArgs, Unreadable: f.unreadable}
 }
 
 // mavenSettingsFiles returns the settings files Maven uses for the build in
 // dir. For a Maven build (maven is true) it reads -s / --settings and -gs /
-// --global-settings from .mvn/maven.config and MAVEN_ARGS, and finds the
+// --global-settings from .mvn/maven.config (of the .mvn folder Maven reads,
+// mavenEnv.baseDir) and MAVEN_ARGS, and finds the
 // global settings of the Maven that runs: the wrapper's distribution, else
 // mvn on PATH, else MAVEN_HOME. Other builds use ~/.m2/settings.xml only.
 //
@@ -1054,6 +1081,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 	if !maven {
 		return files
 	}
+	// Maven stops on a maven.config it cannot read, before it reads any
+	// settings: the lookups then read none (readSettings).
+	files.unreadable = env.unreadableConfig(dir)
 	var config []argToken
 	configArgs := mavenConfigFile(dir, env)
 	for _, a := range configArgs {
@@ -1187,7 +1217,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // ${...} in the value of the -D options of .mvn/maven.config and MAVEN_ARGS
 // as in a settings path (mavenInterpolator), not in a JVM option's
 // (observed with Maven 3.9.1, 3.9.9 and 3.10.3 and mvn --encrypt-password)
-// (#115). As in plexus-sec-dispatcher, a leading ~ is the home directory.
+// (#115). The .mvn folder is the one Maven reads (mavenEnv.baseDir;
+// checked: a module run alone takes the parent's jvm.config
+// -Dsettings.security) (#179). As in plexus-sec-dispatcher, a leading ~ is the home directory.
 // Other builds use the default file.
 func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	file := filepath.Join(home, ".m2", "settings-security.xml")
@@ -1458,15 +1490,20 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 // mvnw.cmd; observed with Maven 3.9.9, also under that wrapper from a
 // module) (#97).
 func (e mavenEnv) baseDir(dir string) string {
-	if v := e.getenv("MAVEN_BASEDIR"); v != "" {
-		if !filepath.IsAbs(v) && dir != "" {
-			v = filepath.Join(dir, v)
+	if e.getenv != nil {
+		if v := e.getenv("MAVEN_BASEDIR"); v != "" {
+			if !filepath.IsAbs(v) && dir != "" {
+				v = filepath.Join(dir, v)
+			}
+			return filepath.Clean(v)
 		}
-		return filepath.Clean(v)
 	}
 	start := dir
 	if e.script != "" && e.goos != "windows" {
 		start = filepath.Dir(e.script)
+		if !filepath.IsAbs(start) && dir != "" {
+			start = filepath.Join(dir, start)
+		}
 	}
 	if d := mvnFolder(start); d != "" {
 		return d
@@ -1498,7 +1535,37 @@ func mavenConfigFile(dir string, env mavenEnv) []string {
 	if dir == "" {
 		return nil
 	}
-	return mavenConfigArgs(filepath.Join(env.baseDir(dir), ".mvn", "maven.config"), env.version)
+	return mavenConfigArgs(env.mvnFile(dir, "maven.config"), env.version)
+}
+
+// mvnFile is the file name (maven.config, jvm.config) of the .mvn folder
+// that the Maven running the build in dir reads (baseDir), "" without dir.
+func (e mavenEnv) mvnFile(dir, name string) string {
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(e.baseDir(dir), ".mvn", name)
+}
+
+// unreadableConfig is the .mvn/maven.config the Maven running the build in
+// dir reads, when it is there and cannot be read: Maven then stops before
+// it reads any settings (checked with Maven 3.8.8 and 3.10.3, also for a
+// parent's file read from a module); "" otherwise, and for a Maven before
+// 3.3.1, which reads no maven.config.
+func (e mavenEnv) unreadableConfig(dir string) string {
+	if dir == "" || !readsMvnDir(e.version) {
+		return ""
+	}
+	file := e.mvnFile(dir, "maven.config")
+	if st, err := os.Stat(file); err == nil && !st.Mode().IsRegular() {
+		// Maven reads it only when it is a file (isFile()), and skips a
+		// folder (checked with Maven 3.8.8 and 3.10.3) (#179).
+		return ""
+	}
+	if _, found, err := readExisting(file); found && err != nil {
+		return file
+	}
+	return ""
 }
 
 // mavenInterpolator expands ${...} in an option value as Maven 3.9.2 and
@@ -1760,11 +1827,16 @@ func mavenOption(arg string, names ...string) (value string, inline, found bool)
 }
 
 // globalSettings returns conf/settings.xml of the Maven installation the
-// build runs, or "" if none is found.
+// build runs, or "" if none is found. With a Maven wrapper
+// (mavenWrapperDir) whose maven-wrapper.properties is there, it is the
+// wrapper's distribution; also when the properties, or their folder,
+// cannot be read: the wrapper then stops (both types of maven-wrapper
+// 3.3.2, checked), so the mvn on PATH never runs the build, and none is
+// found (wrapperUnlistedWarning says so).
 func globalSettings(dir, home string, env mavenEnv) string {
-	if dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")); err == nil && hasWrapperScript(dir) {
-			return wrapperGlobalSettings(dir, home, env)
+	if wrapper := mavenWrapperDir(dir, env.goos); wrapper != "" {
+		if _, err := os.Stat(filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")); !errors.Is(err, os.ErrNotExist) {
+			return wrapperGlobalSettings(wrapper, home, env)
 		}
 	}
 	if bin, err := env.lookPath("mvn"); err == nil {
@@ -1789,8 +1861,23 @@ func globalSettings(dir, home string, env mavenEnv) string {
 	return ""
 }
 
-func hasWrapperScript(dir string) bool {
-	return isFile(filepath.Join(dir, "mvnw")) || isFile(filepath.Join(dir, "mvnw.cmd"))
+// mavenWrapperDir is the folder of the Maven wrapper that runs the build in
+// dir on goos: dir or the nearest parent up to the repository root with
+// the script the export runs there (mavenCommand: mvnw, or mvnw.cmd on
+// Windows); "" when there is none, and the mvn on PATH runs the build.
+// Both types of maven-wrapper 3.3.2 read .mvn/wrapper/maven-wrapper.properties
+// next to the script, also when a module runs ../mvnw (checked: the
+// module's build then reads conf/settings.xml of the distribution the
+// parent's maven-wrapper.properties names).
+func mavenWrapperDir(dir, goos string) string {
+	if dir == "" {
+		return ""
+	}
+	name := "mvnw"
+	if goos == "windows" {
+		name = "mvnw.cmd"
+	}
+	return extract.WrapperDir(dir, name)
 }
 
 // wrapperGlobalSettings finds conf/settings.xml of the distribution that
@@ -1812,16 +1899,121 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 		cache = filepath.Join(home, ".m2")
 	}
 	dists := filepath.Join(cache, "wrapper", "dists")
-	// Wrapper 3.3 unpacks to <name>/<hash>/; older ones to <name>-bin/<hash>/<name>/.
-	for _, pattern := range []string{
-		filepath.Join(dists, unpacked, "*", "conf", "settings.xml"),
-		filepath.Join(dists, name, "*", unpacked, "conf", "settings.xml"),
-	} {
-		if m, _ := filepath.Glob(pattern); len(m) > 0 {
-			return m[0]
+	// The folder the wrapper itself unpacks to comes first: the JAR-based
+	// wrapper names it by java.net.URI's hash of the URL as
+	// java.util.Properties reads it (uriHash), the only-script mvnw by the
+	// hash of the line as written, escapes and all (checked with
+	// maven-wrapper 3.3.2: with distributionUrl=https\://… the only-script
+	// mvnw runs the distribution in the folder of that text's hash only, and
+	// the JAR-based one the folder it unpacked the unescaped URL to) (#179).
+	var own []string
+	switch {
+	case env.config:
+		if h := uriHash(dist); h != "" {
+			own = []string{h}
+		}
+	case env.goos != "windows":
+		raw := shellDistributionURL(data)
+		if raw == "" {
+			// The script stops: "cannot read distributionUrl property".
+			return ""
+		}
+		// MVNW_REPOURL is the script's own environment: no rc file is
+		// read before it.
+		getenv := env.base
+		if getenv == nil {
+			getenv = env.getenv
+		}
+		own = []string{byteHash(mvnwRepoURL(raw, getenv("MVNW_REPOURL")))}
+	default:
+		// The only-script mvnw.cmd names it by an MD5 sum, which is not
+		// computed here.
+		own = wrapperHashes(dist)
+	}
+	// The script-only wrapper 3.3 unpacks to <name>/<hash>/; the JAR-based
+	// one (and older ones) to <name>-bin/<hash>/<name>/ (seen with 3.3.2).
+	// The wrapper's own folder is tried in both first, then the folders
+	// listed by name, in name order: the cache's path, or the
+	// distribution's name, may hold characters that filepath.Glob reads as
+	// a pattern (a MAVEN_USER_HOME with [), which made it find none. A
+	// folder that cannot be listed is looked in by the wrapper's own name
+	// alone.
+	layouts := []struct{ dist, inner string }{{unpacked, ""}, {name, unpacked}}
+	for _, listed := range []bool{false, true} {
+		for _, layout := range layouts {
+			if layout.dist == "." || layout.dist == ".." {
+				continue
+			}
+			hashes := own
+			if listed {
+				hashes = nil
+				entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
+				for _, e := range entries {
+					hashes = append(hashes, e.Name())
+				}
+			}
+			for _, h := range hashes {
+				if conf := filepath.Join(dists, layout.dist, h, layout.inner, "conf", "settings.xml"); isFile(conf) {
+					return conf
+				}
+			}
 		}
 	}
 	return ""
+}
+
+// wrapperHashes are the names of the folder Maven Wrapper 3.3 unpacks the
+// distribution at url to: the hash of the URL as mvnw's hash_string
+// computes it (Java's String.hashCode over its bytes, in hex; checked
+// with Maven Wrapper 3.3.2), and, when they differ (a URL that is not
+// ASCII), over its UTF-16 code units as Java computes it.
+func wrapperHashes(url string) []string {
+	var u uint32
+	for _, c := range utf16.Encode([]rune(url)) {
+		u = u*31 + uint32(c)
+	}
+	b := byteHash(url)
+	if h := strconv.FormatUint(uint64(u), 16); h != b {
+		return []string{b, h}
+	}
+	return []string{b}
+}
+
+// byteHash is mvnw's hash_string of s: Java's String.hashCode over its
+// bytes, in hex.
+func byteHash(s string) string {
+	var b uint32
+	for i := 0; i < len(s); i++ {
+		b = b*31 + uint32(s[i])
+	}
+	return strconv.FormatUint(uint64(b), 16)
+}
+
+// shellDistributionURL is distributionUrl as the only-script mvnw of
+// maven-wrapper 3.3.2 reads it from maven-wrapper.properties (IFS="=" read
+// -r key value): each line that a line feed ends, whose text before the
+// first = is distributionUrl as written, gives the rest of the line with
+// all white space taken out, the last such line winning. No escape is
+// taken out and no line is continued; a last line without a line feed is
+// not read. "" when no line gives it.
+func shellDistributionURL(data []byte) string {
+	text, url := string(data), ""
+	for {
+		line, rest, ok := strings.Cut(text, "\n")
+		if !ok {
+			return url
+		}
+		text = rest
+		if key, value, _ := strings.Cut(line, "="); key == "distributionUrl" {
+			// tr -d '[:space:]'
+			url = strings.Map(func(r rune) rune {
+				if strings.ContainsRune(" \t\n\v\f\r", r) {
+					return -1
+				}
+				return r
+			}, value)
+		}
+	}
 }
 
 func isFile(p string) bool {
@@ -1842,7 +2034,8 @@ type MavenInvocation struct {
 }
 
 // ReadMavenInvocation reads the options the Maven of version mavenVersion
-// ("" if not known), run as l says (forBuild), takes for the build in dir. .mvn/maven.config is split
+// ("" if not known), run as l says (forBuild), takes for the build in dir,
+// from the .mvn folder it reads (mavenEnv.baseDir). .mvn/maven.config is split
 // as mavenConfigArgs splits it (checked with Maven 3.10.3: the line
 // "-Da=1 -Db=2" sets a to "1 -Db=2"); Maven before 3.9 ignores MAVEN_ARGS.
 func ReadMavenInvocation(dir, mavenVersion string, l MavenLauncher) MavenInvocation {

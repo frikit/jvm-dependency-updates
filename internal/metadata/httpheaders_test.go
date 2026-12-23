@@ -14,21 +14,37 @@ import (
 )
 
 // headerServer is a repository that records the headers of each request and
-// answers 401 unless check accepts them.
+// answers 401 unless check accepts them, with the challenge when one is set
+// (setChallenge).
 type headerServer struct {
 	*httptest.Server
-	mu   sync.Mutex
-	seen []http.Header
+	mu        sync.Mutex
+	seen      []http.Header
+	challenge string
+}
+
+// setChallenge makes the server's 401 carry challenge as its
+// WWW-Authenticate header.
+func (h *headerServer) setChallenge(challenge string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.challenge = challenge
 }
 
 func newHeaderServer(t *testing.T, check func(http.Header) bool) *headerServer {
 	t.Helper()
-	h := &headerServer{}
+	// Maven 3.9 and 3.10 send a server's username and password after a 401
+	// that asks for Basic authentication (#175).
+	h := &headerServer{challenge: `Basic realm="r"`}
 	h.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h.mu.Lock()
 		h.seen = append(h.seen, r.Header.Clone())
+		challenge := h.challenge
 		h.mu.Unlock()
 		if !check(r.Header) {
+			if challenge != "" {
+				w.Header().Set("WWW-Authenticate", challenge)
+			}
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -137,14 +153,17 @@ func TestSettingsHTTPHeaderRules(t *testing.T) {
 			settings: func(string) string {
 				return settingsWith(header("corp", "Private-Token", "s3cret-t", "<username>u</username><password>s3cret-p</password>"), "")
 			},
-			repoID: "corp", want: map[string]string{"Private-Token": "s3cret-t", "Authorization": "Basic dTpzM2NyZXQtcA=="},
+			// Maven 3.10 holds the username and password back until a 401
+			// that asks for Basic authentication, which the header spares
+			// (#175).
+			repoID: "corp", want: map[string]string{"Private-Token": "s3cret-t", "Authorization": ""},
 		},
 		{
 			name: "undefined variable",
 			settings: func(string) string {
 				return settingsWith(header("corp", "Private-Token", "pre-${env.JVMUP_TEST_UNSET}", "<username>u</username><password>s3cret-p</password>"), "")
 			},
-			repoID: "corp", want: map[string]string{"Private-Token": "pre-${env.JVMUP_TEST_UNSET}", "Authorization": "Basic dTpzM2NyZXQtcA=="},
+			repoID: "corp", want: map[string]string{"Private-Token": "pre-${env.JVMUP_TEST_UNSET}", "Authorization": ""},
 		},
 		{
 			name: "undefined variable, rejected",

@@ -111,3 +111,103 @@ func TestUnreportedNote(t *testing.T) {
 		t.Errorf("note %q", n)
 	}
 }
+
+// The line for a run whose report could not all be read (#130).
+func TestUnreadNote(t *testing.T) {
+	if n := UnreadNote("Gradle"); !strings.HasPrefix(n, "jvmup: Gradle reported the repository credentials it resolved, but jvmup could not read all of them;") || !strings.HasSuffix(n, "secret\n") {
+		t.Errorf("note %q", n)
+	}
+}
+
+// An absolute path that exists with a version in place of the unknown one,
+// such as the folder of the Mill that runs, is not masked, whole or by its
+// parts; one that does not exist, or exists only with a name that is no
+// version in that place, is (#149). Before, only 1.0.0 was tried, so the
+// path with the real version was masked, and its tail on its own.
+func TestMaskAroundVersionPath(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	root := t.TempDir()
+	for _, d := range []string{"mill/1.4.1/bin-launcher", "other/latest/other-launcher", "twice/m-1.4.1/1.4.1-jars"} {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sep := string(filepath.Separator)
+	mill := []string{filepath.Join(root, "mill") + sep, sep + "bin-launcher"}
+	other := []string{filepath.Join(root, "other") + sep, sep + "other-launcher"}
+	twice := []string{filepath.Join(root, "twice", "m-"), sep, "-jars"}
+	gone := []string{filepath.Join(root, "gone") + sep, sep + "gone-launcher"}
+	for _, parts := range [][]string{mill, other, twice, gone} {
+		MaskAroundVersion(parts...)
+	}
+	shown := strings.Join(mill, "1.4.1") + " " + strings.Join(twice, "1.4.1")
+	if got := redact.Values(shown); got != shown {
+		t.Errorf("got  %q\nwant %q", got, shown)
+	}
+	// latest is no version: the path is taken as one that does not exist.
+	for s, want := range map[string]string{strings.Join(other, "1.4.1"): "***", strings.Join(gone, "1.4.1"): "***", strings.Join(other, "latest"): other[0] + "latest***"} {
+		if got := redact.Values(s); got != want {
+			t.Errorf("%q: got %q, want %q", s, got, want)
+		}
+	}
+	if !versionPath([]string{filepath.Join(root, "twice", "m-"), sep, "-jars"}) || versionPath([]string{filepath.Join(root, "twice", "m-"), sep + "x-", "-jars"}) {
+		t.Error("versionPath")
+	}
+}
+
+// A path whose folder name differs in case from the value only (Mill-1.4.1
+// for mill-$MILL_VERSION) is one that exists on a file system that ignores
+// case, as macOS and Windows do by default, and is not masked there; on
+// one that does not ignore case it does not exist, and is masked (#159).
+// Before, names were compared in case, so it was masked everywhere.
+func TestMaskAroundVersionPathCase(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "Mill-1.4.1", "Bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err := os.Stat(filepath.Join(root, "mill-1.4.1", "bin"))
+	folds := err == nil
+	sep := string(filepath.Separator)
+	parts := []string{filepath.Join(root, "mill-"), sep + "bin"}
+	if got := versionPath(parts); got != folds {
+		t.Errorf("versionPath = %v, file system ignores case: %v", got, folds)
+	}
+	// A case equivalent of another length (ſ for s, two bytes for one).
+	if err := os.MkdirAll(filepath.Join(root, "ſ-2.0.1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	_, err = os.Stat(filepath.Join(root, "s-2.0.1"))
+	if got, want := versionPath([]string{filepath.Join(root, "s-"), ""}), err == nil; got != want {
+		t.Errorf("long s: versionPath = %v, file system folds it: %v", got, want)
+	}
+	MaskAroundVersion(parts...)
+	path := strings.Join(parts, "1.4.1")
+	want := "***"
+	if folds {
+		want = path
+	}
+	if got := redact.Values(path); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A value known but for a version is masked with any version in place,
+// and each part of 6 characters or more on its own; not a URL that
+// secretParts leaves out, nor parts too short together (#130).
+func TestMaskAroundVersion(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	MaskAroundVersion("Abc12", "Xyz34")
+	MaskAroundVersion("Long-Head-130/", "/x")
+	MaskAroundVersion("https://repo.example/mill/", "/")
+	MaskAroundVersion("ab", "cd")
+	MaskAroundVersion("Only-Valu3-130")
+	in := "Abc121.0.6Xyz34 Long-Head-130/0.12.17/x Long-Head-130/ https://repo.example/mill/1.0.6/ ab1.0.6cd Only-Valu3-130 Abc12"
+	want := "*** *** *** https://repo.example/mill/1.0.6/ ab1.0.6cd *** Abc12"
+	if got := redact.Values(in); got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}

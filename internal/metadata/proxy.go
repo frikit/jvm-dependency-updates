@@ -431,7 +431,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// that JVM are used instead (buildProxyProperties).
 		env("JDK_JAVA_OPTIONS")
 		env("JAVA_OPTS")
-		opts, source := millJVMOptions(projectDir, getenv)
+		opts, source, _ := millJVMOptions(projectDir, getenv)
 		addJVMProperties(props, opts, source)
 		if !millNativeLauncher(projectDir, runtime.GOOS, getenv) {
 			// The JVM launcher (a mill on PATH, a -jvm version) also passes
@@ -547,7 +547,8 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // on Java 8, javaReadsJDKOptions), then .mvn/jvm.config and MAVEN_OPTS in
 // the order the launcher puts them (addMavenJVMOptions), a later one
 // winning (observed with Maven 3.10.3 on JDK 21, through
-// -Daether.transport.http.retryHandler.count in each). Maven then sets the
+// -Daether.transport.http.retryHandler.count in each); the .mvn folder is
+// the one Maven reads (mavenEnv.baseDir). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
 // system properties before it resolves anything, so the JDK's proxy
 // settings (netPropertyKeys) and the resolver's transport settings

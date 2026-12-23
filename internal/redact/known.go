@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/url"
 	"regexp"
@@ -25,10 +26,12 @@ const MinSecret = 6
 const cutPrefix = 4
 
 // known holds the secrets jvmup knows the values of, in each form they may
-// be written in (see Secret), longest first.
+// be written in (see Secret), longest first, and those it knows all but a
+// version of (see SecretAround).
 var known struct {
 	sync.RWMutex
-	forms []string
+	forms  []string
+	around []aroundForm
 }
 
 // Secret makes Text, Partial, Writer, Values and JSON mask every
@@ -118,6 +121,249 @@ func ForgetSecrets() {
 	known.Lock()
 	defer known.Unlock()
 	known.forms = nil
+	known.around = nil
+}
+
+// A version SecretAround takes between two parts is one as Mill's launcher
+// puts $MILL_VERSION in (1.0.6, 1.1.0-RC2, 0.13.0-M1-28-c9e4f1): up to
+// maxLead digits, a dot and a digit, then letters, digits, dots, hyphens
+// and underscores, up to maxVersion bytes in all (versionPattern); every
+// version of com.lihaoyi:mill-dist and mill-main_2.13 on Maven Central is
+// one. An ordinary word, which starts with a letter, is not.
+const (
+	maxLead    = 16
+	maxVersion = 64
+)
+
+// versionPattern is the regular expression of a version: one alternative
+// for each number of leading digits, so that the whole is maxVersion bytes
+// at most.
+var versionPattern = func() string {
+	alts := make([]string, maxLead)
+	for n := 1; n <= maxLead; n++ {
+		alts[n-1] = fmt.Sprintf(`[0-9]{%d}\.[0-9][0-9A-Za-z._-]{0,%d}`, n, maxVersion-n-2)
+	}
+	return "(?:" + strings.Join(alts, "|") + ")"
+}()
+
+// IsVersion reports whether v is a version as SecretAround takes one.
+func IsVersion(v string) bool {
+	ends, _ := versionEnds(v, 0)
+	return len(ends) > 0 && ends[len(ends)-1] == len(v)
+}
+
+// versionByte reports whether c may follow the first digit after the dot
+// of a version.
+func versionByte(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '.' || c == '-' || c == '_'
+}
+
+// versionEnds returns the ends of the versions that start at s[p:] (each
+// end is an index of s), and whether s ends inside one, or right after
+// one: the start of a version that output cut short broke off.
+func versionEnds(s string, p int) (ends []int, cut bool) {
+	i := p
+	for i < len(s) && i-p < maxLead && '0' <= s[i] && s[i] <= '9' {
+		i++
+	}
+	switch {
+	case i == p:
+		return nil, false
+	case i == len(s):
+		return nil, true
+	case s[i] != '.':
+		return nil, false
+	}
+	i++
+	if i == len(s) {
+		return nil, true
+	}
+	if s[i] < '0' || s[i] > '9' {
+		return nil, false
+	}
+	for ; i < len(s) && i-p < maxVersion && versionByte(s[i]); i++ {
+		ends = append(ends, i+1)
+	}
+	return ends, i == len(s)
+}
+
+// aroundForm is a form of a value SecretAround took: its parts, written in
+// one form, with a version between each two.
+type aroundForm struct {
+	parts []string
+	re    *regexp.Regexp
+}
+
+// maxLen is the length of the longest text the form matches.
+func (f aroundForm) maxLen() int {
+	n := (len(f.parts) - 1) * maxVersion
+	for _, p := range f.parts {
+		n += len(p)
+	}
+	return n
+}
+
+// cutAt reports whether s, the end of output cut short, is the start of
+// the value: a part, a version or the next part breaks off at its end, and
+// s holds cutPrefix bytes or more of the parts (a version alone is not
+// the value). It follows every place a version may end at once, so that
+// many versions in a row take no longer than one.
+func (f aroundForm) cutAt(s string) bool {
+	at := make([]bool, len(s)+1) // where the next part may start
+	at[0] = true
+	seen := 0 // the bytes of the parts before that part
+	for k, part := range f.parts {
+		after := make([]bool, len(s)+1)
+		for p, ok := range at {
+			if !ok {
+				continue
+			}
+			switch rest := s[p:]; {
+			case len(rest) <= len(part):
+				if strings.HasPrefix(part, rest) && seen+len(rest) >= cutPrefix {
+					return true
+				}
+			case strings.HasPrefix(rest, part):
+				after[p+len(part)] = true
+			}
+		}
+		seen += len(part)
+		if k == len(f.parts)-1 {
+			return false
+		}
+		at = make([]bool, len(s)+1)
+		for p, ok := range after {
+			if !ok {
+				continue
+			}
+			ends, cut := versionEnds(s, p)
+			if cut && seen >= cutPrefix {
+				return true
+			}
+			for _, e := range ends {
+				if e < len(s) {
+					at[e] = true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// partPattern is the regular expression of part as written: a byte that
+// is not UTF-8, which a pattern cannot name, is matched by any such byte.
+func partPattern(part string) string {
+	var b strings.Builder
+	for i := 0; i < len(part); {
+		r, n := utf8.DecodeRuneInString(part[i:])
+		if r == utf8.RuneError && n == 1 {
+			b.WriteString(`\x{FFFD}`)
+		} else {
+			b.WriteString(regexp.QuoteMeta(part[i : i+n]))
+		}
+		i += n
+	}
+	return b.String()
+}
+
+// SecretAround is Secret for a value of which all is known but a version:
+// parts, with a version (versionPattern, up to maxVersion bytes) between each
+// two, such as a -D option of mill-jvm-opts that holds $MILL_VERSION when
+// the version of the Mill that runs is not known. It is masked in the
+// forms Secret masks, but for base64, which hides where the version is.
+// The parts together must be MinSecret long or more; each part is not
+// masked on its own here.
+func SecretAround(parts ...string) {
+	if len(parts) < 2 {
+		Secret(parts...)
+		return
+	}
+	n := 0
+	for _, p := range parts {
+		n += len(p)
+	}
+	if n < MinSecret || placeholder.MatchString(strings.Join(parts, "0")) {
+		return
+	}
+	var forms [][]string
+	for _, w := range partDecodings(parts) {
+		if known := len(strings.Join(w, "")); known < MinSecret {
+			// Decoded, the parts may be shorter.
+			continue
+		}
+		user := func(s string) string { return url.UserPassword("u", s).String()[len("u:"):] }
+		for _, enc := range []func(string) string{
+			func(s string) string { return s },
+			url.QueryEscape, url.PathEscape, user,
+			func(s string) string { return lowerHex(url.QueryEscape(s)) },
+			func(s string) string { return lowerHex(url.PathEscape(s)) },
+			func(s string) string { return lowerHex(user(s)) },
+			func(s string) string { return jsonEscaped(s, false) },
+			func(s string) string { return jsonEscaped(s, true) },
+		} {
+			form := make([]string, len(w))
+			for i, p := range w {
+				form[i] = enc(p)
+			}
+			forms = append(forms, form)
+		}
+	}
+	known.Lock()
+	defer known.Unlock()
+	for _, form := range forms {
+		if slices.ContainsFunc(known.around, func(f aroundForm) bool { return slices.Equal(f.parts, form) }) {
+			continue
+		}
+		quoted := make([]string, len(form))
+		for i, p := range form {
+			quoted[i] = partPattern(p)
+		}
+		re, err := regexp.Compile(strings.Join(quoted, versionPattern))
+		if err != nil {
+			// Not expected; the error, which would quote the value, is not shown.
+			continue
+		}
+		known.around = append(known.around, aroundForm{parts: form, re: re})
+	}
+}
+
+// partDecodings are the parts as written, and each percent-decoded as a
+// path and as a query (see decodings), all of them alike.
+func partDecodings(parts []string) [][]string {
+	out := [][]string{parts}
+	for _, decode := range []func(string) (string, error){url.PathUnescape, url.QueryUnescape} {
+		d := make([]string, len(parts))
+		for i, p := range parts {
+			v, err := decode(p)
+			if err != nil {
+				v = p
+			}
+			d[i] = v
+		}
+		if !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, d) }) {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// knownAround returns the forms SecretAround took.
+func knownAround() []aroundForm {
+	known.RLock()
+	defer known.RUnlock()
+	return known.around
+}
+
+// longestKnown is the length of the longest text a known value matches.
+func longestKnown() int {
+	n := 0
+	if forms := knownForms(); len(forms) > 0 {
+		n = len(forms[0])
+	}
+	for _, f := range knownAround() {
+		n = max(n, f.maxLen())
+	}
+	return n
 }
 
 func add(forms []string) {
@@ -219,11 +465,25 @@ func values(s string, partial bool) []span {
 			i += j + len(f)
 		}
 	}
+	around := knownAround()
+	for _, f := range around {
+		for _, m := range f.re.FindAllStringIndex(s, -1) {
+			spans = append(spans, span{start: m[0], end: m[1], mask: true})
+		}
+	}
 	if partial {
 		for _, f := range forms {
 			for n := len(f) - 1; n >= cutPrefix; n-- {
 				if strings.HasSuffix(s, f[:n]) {
 					spans = append(spans, span{start: len(s) - n, end: len(s), mask: true})
+					break
+				}
+			}
+		}
+		for _, f := range around {
+			for i := max(0, len(s)-f.maxLen()); i <= len(s)-cutPrefix; i++ {
+				if f.cutAt(s[i:]) {
+					spans = append(spans, span{start: i, end: len(s), mask: true})
 					break
 				}
 			}
@@ -240,7 +500,7 @@ func Values(s string) string { return render(s, values(s, false)) }
 // as encoding/json escapes them; object keys and everything outside
 // strings stay as they are.
 func JSON(data []byte) []byte {
-	if len(knownForms()) == 0 {
+	if len(knownForms()) == 0 && len(knownAround()) == 0 {
 		return data
 	}
 	var out []byte
@@ -426,11 +686,18 @@ func (v *ValueWriter) Write(p []byte) (int, error) {
 	}
 	if len(v.line) > lineLimit {
 		// A line that goes on: what no value can reach into goes.
-		keep := 0
-		if forms := knownForms(); len(forms) > 0 {
-			keep = len(forms[0]) - 1
-		}
+		keep := max(0, longestKnown()-1)
 		cut := len(v.line) - keep
+		// A value held whole that the cut would split goes on with the rest.
+		spans := values(string(v.line), false)
+		for moved := true; moved; {
+			moved = false
+			for _, sp := range spans {
+				if sp.start < cut && cut < sp.end {
+					cut, moved = sp.start, true
+				}
+			}
+		}
 		io.WriteString(v.w, Values(string(v.line[:cut])))
 		v.line = v.line[cut:]
 	}

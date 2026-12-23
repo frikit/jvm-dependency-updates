@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | builds that resolve with coursier (Mill, scala-cli, bleep, Pants, Bazel's coursier resolver) and models of other tools jvmup does not know |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -189,10 +189,19 @@ password=secret
 
 ### 3. Coursier credentials
 
-Mill and scala-cli download through
-[coursier](https://get-coursier.io/docs/other-credentials), so the
-credentials coursier reads are used for every build, matched by host,
-except sbt builds. sbt 1.3 and later download through coursier too, but
+Mill, scala-cli, bleep, Pants and Bazel's coursier resolver download
+through [coursier](https://get-coursier.io/docs/other-credentials), so
+the credentials coursier reads are used for their builds, matched by host,
+and for a model (`jvmup check --model`) of a tool jvmup does not know.
+The other builds read none of them, so jvmup does not use them there
+either: with Gradle 8.5 and 9.9.4 and with Maven 3.8.8 and 3.10.3,
+`COURSIER_CREDENTIALS` naming the repository's host left its 401
+unanswered (checked against a local server); Leiningen, the Clojure CLI,
+JBang, Kotlin scripts, Groovy Grape, Ant, JeKa, bld, Amper, Buck2 and
+Please resolve with maven-resolver, Ivy or a client of their own (from
+their sources, not checked on the wire). A 401 or 403 names the coursier
+entry for that host that was not used.
+sbt 1.3 and later download through coursier too, but
 send none of these credentials: with sbt 1.11.7 and 2.1.3, entries given
 by `COURSIER_CREDENTIALS`, inline or as a file, or in
 `credentials.properties` of `COURSIER_CONFIG_DIR`, were not sent, over
@@ -215,7 +224,10 @@ read:
   | macOS | `~/Library/Application Support/Coursier` and `~/Library/Preferences/Coursier` |
   | Windows | `%APPDATA%\Coursier\config` |
 
-  `COURSIER_CONFIG_DIR` replaces the folder, as in coursier.
+  `COURSIER_CONFIG_DIR` replaces the folder, as in coursier. A
+  `credentials` folder that cannot be listed is taken as empty, as
+  coursier 2.1.27 takes it, and a lookup the repository rejects then says
+  `coursier credentials folder cannot be read`.
 
 Each entry has a prefix of your choice:
 
@@ -248,8 +260,8 @@ corp.pass-on-redirect=false
   with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
   their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
-  does the same; for builds that do not resolve with coursier, jvmup
-  ignores the case.
+  does the same; for a model of a tool jvmup does not know, it ignores
+  the case.
 * `https-only`: a bare host is used for HTTPS only; set it to `false`, or
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
@@ -260,7 +272,7 @@ corp.pass-on-redirect=false
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
   but does for the host written `http://127.0.0.1:<port>`; checked against
   a local server);
-  `true` for builds that do not resolve with coursier. Bazel's maven and
+  `true` for a model of a tool jvmup does not know. Bazel's maven and
   gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
   (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does.
@@ -300,9 +312,9 @@ corp.pass-on-redirect=false
   before 2.1.26 also holds an entry it picks at a 4xx back for one more
   request, and asks once more without credentials when a 4xx names a
   realm it had not seen; jvmup does the same for those versions
-  (observed with Mill 1.1.10; Mill 1.4.1 does neither). For other
-  builds, entries without a realm go with the first request; sbt builds
-  use none (above).
+  (observed with Mill 1.1.10; Mill 1.4.1 does neither). For a model
+  of a tool jvmup does not know, entries without a realm go with the first
+  request; the builds that do not resolve with coursier use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -401,9 +413,15 @@ files, as Maven reads them:
   the nearest folder at or above the build with a `.mvn` folder, else the
   build itself; a JAR-based wrapper's Unix `mvnw` searches from its own
   folder, so in a module below it the wrapper's `.mvn` counts (checked
-  with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module).
+  with Maven 3.9.9's `mvn` and maven-wrapper 3.3.2, from a module; see
+  [which `.mvn` folder](#which-mvn-folder)).
   `.mvn/maven.config` is read as the Maven that runs reads it (see
-  [below](#how-mvnmavenconfig-is-read)).
+  [below](#how-mvnmavenconfig-is-read)). When it is a file that cannot be
+  read, Maven stops before it reads any settings, and jvmup reads no
+  settings file either, also not for the POM reader that stands in for
+  Maven: it sends none of their credentials, and the report warns. Maven's
+  effective settings from a run that read the file still count. A folder
+  named `maven.config` or `jvm.config` is skipped, as Maven skips it.
 * **Maven builds** also read the global settings, `conf/settings.xml` of the
   Maven that runs. When jvmup runs Maven, that is the installation Maven
   names as its "Maven home" (`mvn -v`), also with `--command`, or, when
@@ -412,10 +430,52 @@ files, as Maven reads them:
   installation that `--command` names, when it is `bin/mvn` of one.
   Otherwise (`mvnw` runs the build, or `jvmup check --model` without
   `--command`) it is the wrapper's distribution in `~/.m2/wrapper/dists` (or
-  `MAVEN_USER_HOME`) when the build has `mvnw`, otherwise the installation
+  `MAVEN_USER_HOME`; the folder the wrapper itself unpacks to first, and
+  when the distribution's folder there cannot be listed, that one alone.
+  As maven-wrapper 3.3.2 names it, the JAR-based wrapper unpacks to
+  `apache-maven-<version>-bin/<hash>/apache-maven-<version>`, the hash
+  `java.net.URI`'s of the URL as a properties file reads it (a host that
+  is not a valid host name, such as `nexus_repo:8081`, is hashed whole and
+  as written, as Java does), and the script-only `mvnw` to
+  `apache-maven-<version>/<hash>`, the hash that of the line as written,
+  escapes such as `https\://` and all, after it puts `MVNW_REPOURL` in
+  front as it does; a script-only `mvnw` that reads no `distributionUrl`
+  line (one without a line feed after it) stops, so none is found, and the
+  report warns. The script-only `mvnw.cmd` names the folder by an MD5 sum,
+  which jvmup does not compute. When that is not
+  there either, or
+  `maven-wrapper.properties`, or its `.mvn/wrapper` folder, cannot be
+  read, the report warns that jvmup reads no global settings for the
+  build: the wrapper stops then, so the `mvn` on `PATH` never runs it)
+  when the build has `mvnw` (`mvnw.cmd` on Windows; the other one alone
+  means `mvn` runs), in the project or a parent up to the
+  repository root, as the export runs it (both wrapper types of
+  maven-wrapper 3.3.2 read the `maven-wrapper.properties` next to the
+  script, also as `../mvnw` from a module), otherwise the installation
   of `mvn` on `PATH`, otherwise `MAVEN_HOME`. `-gs` wins over all of these.
   As in Maven, a user-settings server or mirror wins over a global one with
   the same ID.
+
+For the Clojure CLI and JBang, a server's username and password wait for a
+401 that asks for Basic authentication, its `<httpHeaders>` going with the
+first request, as the tools send them (see
+[userinfo in repository URLs](#userinfo-in-repository-urls)).
+So do Maven 3.9's and 3.10's own transport, without `preemptiveAuth`
+([Maven's resolver options](#non-ascii-characters-on-the-wire)): a 401
+that also offers Digest is answered with Digest, which jvmup cannot send,
+and a 403, a 404 or a 401 without a challenge gets nothing. Once a 401 was
+answered with Basic authentication, Maven 3.10 sends the credentials at
+once with the later requests to that repository, and Maven 3.9 with the
+later requests to every repository on the same scheme, host and port,
+each with its own server's credentials, also to one whose 401 offers
+Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
+first request (observed with Maven 3.9.11 and 3.10.3 through a logging
+server). Wagon, and Maven 4, are unchanged by this. Only the tool's own
+credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
+other sources the tool never reads go with the first request. For a
+repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
+`JVMUP_REPO_<ID>_PASSWORD`: jvmup sends them as Basic authentication with
+the first request.
 
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
@@ -762,6 +822,30 @@ when the Maven version is known before Maven runs (the wrapper's, or what
 `mvn -v` said); the report and the model carry them too, and `jvmup
 export` and the JSON report do not print them on stderr a second time.
 
+#### Which `.mvn` folder
+
+Maven reads `.mvn/maven.config`, `.mvn/jvm.config` and
+`.mvn/extensions.xml` from one folder, `MAVEN_PROJECTBASEDIR`, and jvmup
+reads the same one for every reader (settings files, `settings.security`,
+proxies and resolver options, the static fallback's properties, the core
+extensions, the masked values and the warnings): the
+nearest folder that has a `.mvn`, from the folder Maven runs in up to the
+file system root, so a module run alone reads its parent's when it has
+none of its own (as `bin/mvn` and `mvnw.cmd` find it); for the `mvnw` of a
+JAR-based wrapper, from the script's own folder up (so `../mvnw` run from a
+module with a `.mvn` of its own reads the parent's); `MAVEN_BASEDIR` wins
+in all of them. `mvn` and `mvn.cmd` of Maven 3.10 and later put that
+folder in for `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` in
+`jvm.config`, and jvmup does the same; earlier Mavens and the JAR-based
+wrapper's scripts leave them as written (Maven 3.9.11 looked for the
+file `${MAVEN_PROJECTBASEDIR}/sec.xml`), and so does jvmup.
+Checked with Maven 3.9.11 and 3.10.3 and both script types of
+maven-wrapper 3.3.2, run from a module (`-X` names the settings read, and
+`mvn --encrypt-password` the `settings.security` of the parent's
+`jvm.config`); the `mvn.cmd` and `mvnw.cmd` rules are read from the
+scripts. With a Maven before 3.3.1, which reads no `.mvn` folder, an
+unreadable file there gives no warning.
+
 #### How `.mvn/maven.config` is read
 
 jvmup splits `.mvn/maven.config` as the Maven that runs the build splits it
@@ -1081,22 +1165,138 @@ nothing:
   not know (...), so they were not read`. The warning names the repository
   and a Java class name, never a value. jvmup then uses the credential files
   it reads itself; set `JVMUP_REPO_<ID>_*` if those do not have them.
-* HTTP header credentials (`HttpHeaderCredentials`) and AWS credentials are
-  not reported; use `JVMUP_REPO_<ID>_*` for such repositories. Their
-  values (the header's value, the AWS secret key and session token), set
-  in the build or taken from the Gradle properties `<name>AuthHeaderValue`,
-  `<name>SecretKey` and `<name>SessionToken` by
-  `credentials(HttpHeaderCredentials)` and `credentials(AwsCredentials)`,
-  and the passwords of Ivy repositories (with the Basic authentication of
-  their user, also when `credentials(PasswordCredentials)` takes both from
-  `<name>Username` and `<name>Password`), are written to a file of their own
-  and only masked in Gradle's output (checked with Gradle 8.5 and 9.9.4).
+* HTTP header credentials (`HttpHeaderCredentials`) of a Maven repository
+  are reported when it has an `authentication { header(HttpHeaderAuthentication) }`,
+  set in the build or taken from the Gradle properties `<name>AuthHeaderName`
+  and `<name>AuthHeaderValue` by `credentials(HttpHeaderCredentials)` (read
+  only when both exist; an empty `<name>AuthHeaderName` counts). jvmup sends the header as Gradle does: with every
+  request to the repository's host and port, through a proxy too, but not
+  on a CONNECT, and not to another host or port after a redirect. A header
+  without a value goes with an empty one. In the request that answers an
+  `http://` proxy's 407, Gradle sends the header twice, and so does jvmup,
+  except an `Authorization` header, which goes once (observed with Gradle
+  8.5 and 9.9.4 through a logging proxy; through a CONNECT tunnel the proxy
+  never sees it). Without
+  an `HttpHeaderAuthentication` Gradle sends the header with no request,
+  and nothing else in its place, so jvmup sends nothing to that repository
+  either, not even its `<name>Username` and `<name>Password` Gradle
+  properties; only `JVMUP_REPO_<ID>_*`, and a 401 says why (observed with
+  Gradle 8.5 and 9.9.4 through a logging server).
+* Gradle fails every request to a repository, before it sends anything,
+  when its URL has user information (`https://user:password@host/...`) and
+  its `authentication { }` an `HttpHeaderAuthentication` with
+  `HttpHeaderCredentials` ("Only HttpClientHttpHeaderCredentials supported
+  ... got UsernamePasswordCredentials"), and when its
+  `HttpHeaderCredentials` have no name, with an `HttpHeaderAuthentication`
+  or without ("Name may not be null"; both observed with Gradle 8.5 and
+  9.9.4 through a logging server). `HttpHeaderCredentials` with an empty
+  name (`name = ''`, or an empty `<name>AuthHeaderName`) and an
+  `HttpHeaderAuthentication` go as the header line `: value`, which HTTP
+  does not allow and jvmup cannot send (observed with Gradle 8.5 and
+  9.9.4; a server that follows HTTP answers it with 400). jvmup sends
+  nothing to such a repository either, and its lookups fail with the
+  reason, unless `JVMUP_REPO_<ID>_*` is set. Without an
+  `HttpHeaderAuthentication`, an empty name is held and not sent, as any
+  other header. For the repositories projects resolve their dependencies
+  through, only the projects whose own repository list holds the failing
+  one count: another project that declares a repository of the same name
+  and URL without the failure is looked up there with its own credentials,
+  as Gradle resolves it alone or before the failing one. After the failing
+  one, Gradle 9.9.4 fails it too, with no request ("Repository corp is
+  disabled due to earlier error"), while Gradle 8.5 still resolves it
+  (observed through a logging server). A plugin or buildscript repository's
+  failure counts for every repository of its name and URL.
+* Gradle refuses a repository's `authentication { }` when it first
+  resolves through it, and then fails the whole resolution, before any
+  request, also to the repositories listed before it: a scheme without
+  credentials ("You cannot configure authentication schemes for this
+  repository type if no credentials are provided"), credentials of a kind
+  the scheme does not take (a username and password next to an
+  `HttpHeaderAuthentication`, `HttpHeaderCredentials` next to a
+  `BasicAuthentication`: "Credentials type of ... is not supported by
+  authentication scheme ..."), or two schemes of one kind (observed with
+  Gradle 8.5 and 9.9.4 through a logging server, also with user
+  information in the URL, which fails later). Ivy repositories are
+  checked the same way: one with such an `authentication { }` fails the
+  resolution, and the Maven repositories next to it are not asked either
+  (observed with Gradle 8.5 and 9.9.4, the Ivy repository before, after or
+  without a Maven one). jvmup then checks none of
+  the library dependencies of a project that resolves through such a
+  repository: they are unchecked with the reason, for example `Gradle
+  cannot resolve the dependencies of this project through repository
+  corp: its authentication { } needs credentials and it has none; give it
+  the credentials its authentication { } takes, or remove the
+  authentication { }`; `JVMUP_REPO_<ID>_*` does not change that, as
+  Gradle would fail all the same. Only the projects whose own repository
+  list holds it count: another project that declares a repository of the
+  same name and URL without that `authentication { }` resolves through it
+  (observed with Gradle 8.5 and 9.9.4), and jvmup looks its dependencies
+  up there with that project's credentials. Its
+  plugins and buildscript classpath resolve through repositories of their
+  own while Gradle configures the build, where such a repository fails the
+  export itself. The kind of `credentials(PasswordCredentials)` and
+  `credentials(HttpHeaderCredentials)` is read from Gradle internals
+  (checked with Gradle 8.5 and 9.9.4), never by asking for the
+  credentials; where that fails, nothing is marked.
+* When Gradle sends a username and password depends on the repository's
+  `authentication { }` (observed with Gradle 8.5 and 9.9.4 through a
+  logging server), and jvmup sends them the same way:
+  * With a `BasicAuthentication` (`authentication { basic(BasicAuthentication) }`),
+    with the first request.
+  * Without `authentication { }`, only after a 401 that asks for Basic
+    authentication as Apache HttpClient 4.5 reads it, on any realm, to the
+    URL that asked on the repository's own scheme, host and port: a 401
+    from another port after a redirect gets nothing. Once a 401 was
+    answered, the later requests to that repository carry them at once,
+    until one is refused, as Gradle shares an HTTP context between the
+    requests to a repository with credentials. Gradle keeps it within one
+    dependency resolution: the first request of the next configuration it
+    resolves waits for a 401 again (observed with Gradle 8.5 and 9.9.4
+    through a logging server, two configurations in one build). jvmup has
+    no resolutions and keeps it per repository name and URL for all its
+    lookups, so a repository sees fewer 401s from jvmup than from Gradle;
+    the credentials sent, and whether a lookup succeeds, are the same. A 401
+    without a challenge goes unanswered, and one that asks for Digest
+    authentication, which Gradle answers, is not answered by jvmup either:
+    the lookup fails, and says so. Gradle answers a 401 with both a Basic
+    and a Digest challenge, in either order, with Digest, and falls back to
+    Basic only when it cannot answer the Digest one (one without a
+    `nonce`), so jvmup sends nothing to the first and Basic to the second.
+    `<name>Username` and `<name>Password` that jvmup reads from the Gradle
+    properties itself (when the export did not report the repository's
+    credentials, as for `jvmup check --model`) wait for such a 401 too.
+  * With a `DigestAuthentication` and no `BasicAuthentication`, only as
+    Digest authentication, which jvmup cannot send: nothing goes, and a
+    401 says to add `basic(BasicAuthentication)` or to set
+    `JVMUP_REPO_<ID>_*`; either variable alone keeps the build's other
+    value.
+
+  The user and password in a repository URL follow the same rule: with
+  the first request next to a `BasicAuthentication`, else after a 401 that
+  asks for Basic authentication, also next to a `DigestAuthentication`
+  alone; without credentials of the repository's own, Gradle waits for a
+  401 at each request. `JVMUP_REPO_<ID>_*` goes with the first request.
+* AWS credentials are not reported; use `JVMUP_REPO_<ID>_*` for such
+  repositories. Their values (the AWS secret key and session token), set
+  in the build or taken from the Gradle properties `<name>SecretKey` and
+  `<name>SessionToken` by `credentials(AwsCredentials)`, the values of HTTP
+  header credentials, and the passwords of Ivy repositories (with the
+  Basic authentication of their user, also when
+  `credentials(PasswordCredentials)` takes both from `<name>Username` and
+  `<name>Password`) and of Maven repositories with an
+  `HttpHeaderAuthentication`, are written to
+  a file of their own and masked in Gradle's output (checked with Gradle
+  8.5 and 9.9.4).
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
-  none), each credential is matched by the repository's host instead, if
-  every repository on that host gets the same one. Otherwise it is not used,
-  and the export warns, naming the repository: give it a name of its own.
+  none), each credential is matched by the repository's name and URL
+  instead (a declaration with user information in its URL and one without
+  are two), never by its host alone: Gradle sends a repository's credentials
+  to that repository only, and another repository on that host may use
+  another port. When declarations with the same name and URL get different
+  credentials, none is used, and the export warns, naming the repository:
+  give it a name of its own.
   A `buildscript` repository's credentials apply to the plugin repository
   with the same URL.
 
@@ -1354,6 +1554,9 @@ own, and jvmup sends it the same way: see
   output). `:mirrors` are applied as Leiningen applies them: a mirror
   keyed by a repository ID or a `#"regex"` takes the place of every
   repository it matches, under its `:name`, with its own credentials.
+  The username and password wait for a 401 that asks for Basic
+  authentication, as Leiningen sends them (see
+  [userinfo in repository URLs](#userinfo-in-repository-urls)).
 * **Ivy.** `<credentials host="…" realm="…" username="…" passwd="…"/>`
   in `ivysettings.xml` (Ant) or Groovy Grape's `grapeConfig.xml` and the
   files they include, with `${…}` properties expanded. Ivy keeps one entry
@@ -1729,9 +1932,9 @@ too, and one that works works.
 | Bazel, rules_jvm_external's gradle resolver (7.2) | after a Basic 401, US-ASCII as Gradle, whatever the challenge asks for | — | observed on the wire, over TLS (Bazel 7 sends a fetch-time `JDK_JAVA_OPTIONS` `é` as `??`) |
 | Please 17 | the bytes of the file, unchanged | — | source |
 
-jvmup does not use header credentials from Gradle (`HttpHeaderCredentials`),
-it only masks their values; the header column matters for the tools whose headers it reads (Maven's
-`<httpHeaders>`, JeKa, bleep, Mill).
+The header column matters for the tools whose headers jvmup reads (Maven's
+`<httpHeaders>`, JeKa, bleep, Mill, and Gradle's `HttpHeaderCredentials`
+with an `HttpHeaderAuthentication`).
 
 So `é` (U+00E9) goes as the byte `E9` with ISO-8859-1 and as `C3 A9` with
 UTF-8, and `€` (U+20AC) goes as `?` with ISO-8859-1. When a repository
@@ -2059,8 +2262,8 @@ them, so there is no such reason: a dependency the repository lacks is
 missing. So may an entry for another host, when the tool picks the
 credentials of each host a redirect leads to (coursier's entries for
 Mill, scala-cli, bleep, Pants and Bazel's coursier, sbt's credentials,
-Ivy's over the JDK, and for other tools coursier's entries without a
-realm, sent with the request a redirect leads to; see
+Ivy's over the JDK, and for a model of a tool jvmup does not know
+coursier's entries without a realm, sent with the request a redirect leads to; see
 [redirects](#redirects)): a repository without
 credentials of its own that redirects to that host gets the entry there. Some of those go only when the repository asks for them, such
 as a coursier entry or sbt credential for a realm, which goes only to a
@@ -2090,7 +2293,7 @@ wire):
 
 | Tool | Userinfo |
 |---|---|
-| Gradle (9.9.4) | percent-decoded, US-ASCII; it wins over the repository's `credentials` |
+| Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
 | Maven 3.9 and later (3.9.11, 3.10.3) | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
@@ -2109,11 +2312,44 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
-Leiningen, the Clojure CLI and JBang send the userinfo after a 401 whose
-`WWW-Authenticate` header starts with `Basic` and white space, as Apache
-HttpClient 4.5 reads it (also a Basic challenge without its end quote,
-not `Negotiate, Basic realm="x"` in one header), and only to the
-repository's own scheme, host and port.
+Leiningen, the Clojure CLI, JBang, Gradle, and Maven 3.9 and 3.10 without
+`preemptiveAuth`, send the userinfo after a 401
+whose `WWW-Authenticate` header starts with `Basic` and white space, as
+Apache HttpClient 4.5 reads it (also a Basic challenge without its end
+quote, not `Negotiate, Basic realm="x"` in one header), and only to the
+repository's own scheme, host and port; Gradle with the first request
+when the repository's `authentication { }` has a `BasicAuthentication`
+(see [credentials Gradle and sbt resolved](#credentials-gradle-and-sbt-resolved)).
+A 401 that offers Digest as well as Basic, in either order, or Digest
+first in one header, they all answer with Digest, which jvmup cannot
+send: jvmup sends nothing, and the lookup's 401 says that the repository
+asks for Digest authentication. A Digest challenge without a `nonce`,
+which they cannot answer, gets Basic (observed with Leiningen 2.13.1,
+Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging server;
+Kotlin scripts use the same maven-resolver transport, from its source).
+Leiningen's `:username` and `:password` and a `settings.xml` server's
+username and password wait for the 401 in the same way, and jvmup holds
+them back as the tools do: they go after a 401 that asks for Basic
+authentication, not to one that offers Digest too, and not after a 403,
+a 404 or a 401 without a challenge; a `settings.xml` server's
+`<httpHeaders>` go with the first request (observed with Leiningen
+2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
+server). `JVMUP_REPO_<ID>_*`, an sbt credentials file and the other
+sources the tool never reads still go with the first request, also to a
+repository that offers Digest.
+Once a 401 was answered, the Clojure CLI and JBang send the credentials
+at once with each later request to that repository, other files and
+`maven-metadata.xml` alike; another repository on
+the same host and port waits for its own 401. jvmup waits for a 401 again
+once such a request is refused (the tools end the resolution there, so
+what they do next is not observed). Leiningen waits for a 401
+at each file (it sends them at once only for the checksum of a file it
+just got, which jvmup does not ask for). jvmup does the same per
+repository, for the user and password in the URL too (observed with the
+same versions). Kotlin scripts (2.5.0) keep the answer only within one
+resolution, so each `@file:DependsOn` waits for its 401 again (observed);
+jvmup cannot tell their repositories from JBang's and keeps it, so such a
+repository sees fewer 401s from jvmup, with the same credentials sent.
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,
@@ -2243,10 +2479,31 @@ they are). It reads them before the build tool runs:
   and `*_OPTIONS` variables (`JAVA_TOOL_OPTIONS`, `MAVEN_OPTS`,
   `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
   `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
-  `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
-  `.mill-opts` (under the `eval` of Maven 4.0.0-rc-4 to rc-7, the values it
-  gives them; one it makes with a command substitution jvmup cannot know,
-  and warns about: see [MAVEN_ARGS](#4-maven-settingsxml-servers));
+  `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts`,
+  `.config/mill-jvm-opts`, `.mill-opts` and `.config/mill-opts` (under
+  the `eval` of Maven 4.0.0-rc-4 to rc-7, the values it gives them; one it
+  makes with a command substitution jvmup cannot know, and warns about:
+  see [MAVEN_ARGS](#4-maven-settingsxml-servers)). They are split at
+  white space and also one option a line, as Maven 3.9 and later read
+  `.mvn/maven.config` and Mill reads its option files (with their
+  variables put in), so that a value with a space, or from a variable,
+  is masked whole. Maven's files are those of the
+  [`.mvn` folder it reads](#which-mvn-folder), and those of the nearest
+  of the project and its parents that has one when that differs. When an
+  option file of the build's tool exists but cannot be read, the report
+  warns that jvmup uses none of its options and masks none of its values,
+  and says what the tool does: Maven stops on `.mvn/maven.config` (jvmup
+  then reads no settings file either), and
+  its launcher goes on without `.mvn/jvm.config`; sbt's launcher goes on
+  without `.jvmopts` and `.sbtopts` (checked with Maven 3.10.3 and sbt
+  2.1.3); Mill's launcher stops on the `mill-jvm-opts` or `mill-opts`
+  file, or root build file, it reads (checked with Mill 1.4.1; Mill 1.0
+  takes such an option file as empty, from its class files, and reads no
+  `.config` file), while one
+  after the first that exists is never read and gives no warning. The
+  warning shows in a report: a tool that stops on the file fails jvmup's
+  export, so it shows when a model is checked (`jvmup check --model`);
+  a Mill run that fails names the file in its own line instead;
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
@@ -2296,7 +2553,15 @@ included build whose settings had run when the main build failed in its
 own configuration did not fail: what it reads is masked too, but the line
 does not name it (`jvmup: Gradle failed before it reported ...`). A build
 is matched to its export by its settings directory, also when its settings
-script moves its root project (`rootProject.projectDir = file("core")`). A stopped
+script moves its root project (`rootProject.projectDir = file("core")`).
+When the folder that jvmup's init script writes to cannot be listed, or a
+file of it read (the proxy file included), any Gradle run counts as one,
+failed or not: the credentials of the files found are still masked, and
+the main build's files are looked for by name; what every build Gradle
+had started reads is masked, those that wrote their export too; the line
+at the end says that jvmup could not read all the credentials Gradle
+reported; and the export fails rather than leave the nested builds'
+modules out. A stopped
 run's error names the stop (`context canceled`), not the signal that ended
 the tool. jvmup then also masks the values that the build definition reads
 by a literal name:
@@ -2310,9 +2575,17 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
 `appendReplacement` makes it, as Mill passes it, and as it is; when the
-version of the Mill that runs is unknown, the text on each side of
-`$MILL_VERSION` is masked, each part on its own, so a part shorter than 6
-characters is not) or a
+version of the Mill that runs is unknown, the value is masked with any
+version in place of `$MILL_VERSION` (up to 64 characters: digits, a dot
+and a digit, then letters, digits, `.`, `-` and `_`, as every Mill version
+on Maven Central is, so that a word between the parts is not one; not in
+base64; an absolute path that exists with such a version in place, such as
+a folder of the Mill that runs, is not masked at all; the folder's name is
+compared without case, so `mill-$MILL_VERSION` that a file system ignoring
+case, as macOS and Windows do by default, finds as `Mill-1.4.1` is such a
+path), when the text around it is 6 characters
+or more in all, and the text on each side of it on its own when that is 6
+characters or more) or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
@@ -2339,7 +2612,18 @@ the builds that its settings scripts include by a literal path
 `.groovy` and `.java` sources of an included build such as its convention
 plugins, and the init scripts of the Gradle user home; for Mill, its
 `*.mill` files, `build.mill.scala`, `build.sc` and the sources of
-`mill-build/`. A value that is an existing file or directory by absolute
+`mill-build/`; of a Mill folder that cannot be listed, only its
+`package.mill` is read, by name, and a line before the note names the
+folders and build files jvmup could not read, whose reads are not masked
+(`jvmup: could not read these Mill build files or folders: core/; ...`).
+Mill 1.4.1 itself skips a folder whose `package.mill` it cannot see, and
+fails on one it cannot list (read from its source). The line also names a
+`mill-jvm-opts` or `mill-opts` file (`.mill-jvm-opts`,
+`.config/mill-opts`, `build.mill.yaml`) that exists but cannot be read,
+whose `-D` values are then not masked; Mill 1.4.1's launcher fails on
+such a file (read from its class files). A file in a `.config` folder
+that cannot be searched is not named: Mill finds no file there and goes
+on (checked with Mill 1.4.1). A value that is an existing file or directory by absolute
 path, or a URL without userinfo, query or fragment, is not masked; of such
 a URL, a segment of its path that may be a token is masked, wherever it
 appears, and the rest of the URL still shows
@@ -2682,7 +2966,11 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     (Mill 1.1.7 and later) and the `mill-jvm-opts` entry of the root build
     file's header (`build.mill.yaml`, then `//| mill-jvm-opts:` in
     `build.mill`; before Mill 1.1, `build.mill`, `build.mill.scala` and
-    `build.sc`), a string or a list. An empty file hides the others. Each
+    `build.sc`), a string or a list. An empty file hides the others; one
+    that exists but cannot be read stops Mill's launcher (checked with Mill
+    1.4.1; Mill 1.0 takes it as empty), so jvmup takes no `mill-jvm-opts`
+    then and warns, while a
+    `.config` folder that cannot be searched hides its file, as for Mill. Each
     line, or list item, is one option, not split at spaces, with `$VAR`
     and `${VAR}` filled in as Mill does. The native launcher, which the
     `./mill` script downloads on macOS and Linux, stops there. The JVM
@@ -2803,10 +3091,9 @@ Proxy credentials:
   `HttpURLConnection` and `HttpClient`, through a logging proxy). For Mill,
   scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
   once more only when that 407's charset changes their bytes, never the
-  same bytes twice in a row, where the JDK, with an `Authenticator` that
-  always answers, repeats them up to its retry limit. Gradle and Maven
-  ignore the charset. Credentials in `HTTPS_PROXY` or `HTTP_PROXY` are
-  jvmup's own and go as UTF-8.
+  same bytes twice in a row, where the tools repeat them while the proxy
+  keeps refusing. Gradle and Maven ignore the charset. Credentials in
+  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
@@ -2815,10 +3102,35 @@ Proxy credentials:
   credentials of its own (a username and password, or an HTTP header), and
   waits for a new 407 at each request to a repository without, or with
   only a user and password in its URL (observed with Gradle 9.9.4 through
-  a logging proxy). jvmup does the same, per repository name and URL, so a
-  proxy that never asks never sees them, and a 407 it does not answer says
-  why. The export does not pass HTTP header credentials on, so jvmup waits
-  for a new 407 at each request to a repository that has only those.
+  a logging proxy). An HTTP header counts without an
+  `HttpHeaderAuthentication` too, when Gradle does not send it, also one
+  without a value (observed with Gradle 8.5 and 9.9.4). Gradle keeps the
+  answer only within one dependency resolution: the first request of the
+  next configuration it resolves waits for a 407 again (observed with
+  Gradle 8.5 and 9.9.4 through a logging proxy, two configurations in one
+  build). jvmup has no resolutions, and keeps the answer per repository
+  name and URL for all its lookups, so a proxy sees fewer 407s from jvmup
+  than from Gradle; the credentials sent, and whether a lookup succeeds,
+  are the same. A proxy that never asks never sees them, and a 407 it does
+  not answer says why.
+* A proxy that refuses the credentials it asked for gets them once from
+  jvmup (once more only when a 407 changes their charset); the tools
+  repeat the same bytes, which cannot change the proxy's answer, and fail
+  as jvmup reports the 407:
+  * Mill, scala-cli and coursier: coursier's proxy setup installs an
+    `Authenticator` that answers every time (coursier 2.1.25), so the
+    JDK's `HttpURLConnection` makes 20 requests, or 20 CONNECTs, before it
+    gives up with `Server redirected too many times (20)`, and coursier
+    tries a file again (observed with scala-cli 1.20.0 through a logging
+    proxy, on `http://` and over a CONNECT tunnel);
+  * Bazel's maven resolver answers from `~/.netrc` every time, so the
+    JDK's `HttpClient` repeats them up to its limit of 3 retries ("too many
+    authentication attempts"), and rules_jvm_external then retries the
+    request up to 3 times (read in rules_jvm_external 7.2's
+    `HttpDownloader`);
+  * the JDK's `HttpURLConnection` also resends a cached value once more
+    after the proxy refused it, before it asks again (observed with JDK
+    21 and 25).
 * Mill, scala-cli, Pants and Bazel send what coursier's proxy setup gives
   (next section), through the JDK's `HttpURLConnection`: never with the
   first request, only in answer to the proxy's 407, already in the charset

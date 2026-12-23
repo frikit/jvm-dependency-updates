@@ -73,15 +73,44 @@ type server struct {
 	// asks for them (model.Credential's Realm and Optional).
 	realm    string
 	optional bool
+	// unsent and digestOnly are model.Credential's Unsent and DigestOnly;
+	// digestUser and digestPassword the username and password of
+	// digestOnly credentials, which go only with JVMUP_REPO_<ID>_*.
+	unsent, digestOnly         bool
+	digestUser, digestPassword string
+	// build marks the credentials the build tool resolved for the
+	// repository (model.Project's Build), Gradle's username and password
+	// among them.
+	build bool
+	// fails is model.Credential's Fails: the lookup fails with it, and
+	// nothing is sent.
+	fails string
+	// gradleHeader marks the headers of Gradle's HttpHeaderAuthentication,
+	// which Gradle sends twice in the request that answers a proxy's 407
+	// (routing.roundTrip).
+	gradleHeader bool
 	// ivy marks Ivy's <credentials> (model.Credential's Ivy): held back
 	// until a 401 whose Basic challenge names a realm that one of the
 	// host's entries has (settings.ivyFor).
 	ivy bool
 	// afterBasic holds credentials back until a 401 asks for Basic
 	// authentication as the tool reads it (wire.asksForBasic), on any
-	// realm: the userinfo of maven-resolver's tools, and ~/.netrc for
-	// Bazel's maven and gradle resolvers (the JDK's HttpClient, Gradle).
+	// realm: the userinfo of maven-resolver's tools and of Gradle,
+	// Gradle's username and password without a BasicAuthentication
+	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
+	// gradle resolvers (the JDK's HttpClient, Gradle), and the configured
+	// credentials of Leiningen, the Clojure CLI and JBang
+	// (wire.configuredAfterBasic).
 	afterBasic bool
+	// headersFirst sends the headers on the request that waits for the
+	// 401 (wire.configuredAfterBasic).
+	headersFirst bool
+	// settingsServer marks a settings.xml server's credentials, which
+	// Maven, the Clojure CLI and JBang read themselves; with build, it
+	// tells the tool's own credentials from jvmup's other sources (sbt
+	// credentials files, coursier's, JVMUP_REPO_<ID>_*), which go with the
+	// first request (wire.configuredAfterBasic).
+	settingsServer bool
 	// netrcHost marks the ~/.netrc entry of a Bazel resolver: after a
 	// redirect, the entry of the host that asks answers for the maven
 	// resolver from 7.1, this one only where it is bound for the others
@@ -259,9 +288,10 @@ type settings struct {
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
-	// sbtCoursier are coursier's credentials an sbt build has, which sbt
-	// does not send: only for the hint of a 401 or 403.
-	sbtCoursier []coursierCredential
+	// unusedCoursier are coursier's credentials, which sbt and the builds
+	// that do not resolve with coursier do not send: only for the hint of
+	// a 401 or 403.
+	unusedCoursier []coursierCredential
 	// sbtAuto are sbt's credentials (sbtHostCredential) as sbt's coursier
 	// holds them: coursier DirectCredentials for HTTP and HTTPS, held back
 	// until a repository asks and picked by URL and realm at each hop
@@ -510,12 +540,12 @@ func readSettings(opts Options) (s settings, err error) {
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
 		// Their notes go to scalafmt-dynamic's 401s only.
-		s.sbtCoursier, s.coursier, s.scalafmtNotes, s.notes = s.coursier, nil, s.notes, nil
+		s.unusedCoursier, s.coursier, s.scalafmtNotes, s.notes = s.coursier, nil, s.notes, nil
 		// scalafmt-dynamic's coursier (2.1.24) reads an inline host of
 		// letters, digits, dots and hyphens only: one line with a scheme
 		// or a port makes it ignore the whole value (checked with
 		// sbt-scalafmt 2.5.6) (#80).
-		kept, _, note := oldInline(s.sbtCoursier)
+		kept, _, note := oldInline(s.unusedCoursier)
 		if note != "" {
 			s.scalafmtNotes = append(s.scalafmtNotes, note)
 		}
@@ -537,6 +567,9 @@ func readSettings(opts Options) (s settings, err error) {
 				s.sbtAuto = append(s.sbtAuto, cc)
 			}
 		}
+	}
+	if noCoursierCredentials[opts.Tool] {
+		s.unusedCoursier, s.coursier, s.notes = s.coursier, nil, nil
 	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
@@ -582,6 +615,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	mavenEnv := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 	mavenEnv.version = opts.ToolVersion
+	s.warnings = append(s.warnings, optionFileWarnings(opts.Tool, opts.ProjectDir, os.Getenv, mavenEnv)...)
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)
 	s.warnings = append(s.warnings, files.warnings...)
 	// The global settings are those of the Maven that ran the build, which
@@ -599,10 +633,25 @@ func readSettings(opts Options) (s settings, err error) {
 	if opts.Build != nil {
 		effective = opts.Build.MavenSettings
 	}
-	if eff, ok := readEffectiveSettings(effective, home, files); ok {
+	eff, effOK := readEffectiveSettings(effective, home, files)
+	if files.unreadable == "" && !effOK && opts.Tool == "maven" && files.global == "" && mavenHomeOf(opts) == "" {
+		// The wrapper's global settings were looked for and not found.
+		if w := wrapperUnlistedWarning(opts.ProjectDir, home, mavenEnv); w != "" {
+			s.warnings = append(s.warnings, w)
+		}
+	}
+	switch {
+	case effOK:
+		// Maven ran, and read what its effective settings hold.
 		s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = eff.Servers, eff.Mirrors, eff.Proxies, eff.Profiles, eff.ActiveProfiles
-	} else if err := s.readMavenFiles(files, home); err != nil {
-		return s, err
+	case files.unreadable != "":
+		// Maven stops on its .mvn/maven.config before it reads any
+		// settings: jvmup reads none either, and sends none of their
+		// credentials (optionFileWarnings names the file) (#179).
+	default:
+		if err := s.readMavenFiles(files, home); err != nil {
+			return s, err
+		}
 	}
 	if opts.Tool == "maven" {
 		// The properties of the requested settings profiles come below
@@ -1014,6 +1063,20 @@ func ivyName(tool string) string {
 	return "Ivy"
 }
 
+// noCoursierCredentials are the build tools that read none of coursier's
+// credentials: Gradle and Maven (observed with Gradle 8.5 and 9.9.4, and
+// Maven 3.8.8 and 3.10.3: with COURSIER_CREDENTIALS naming the
+// repository's host, its 401 went unanswered), and the others that do not
+// resolve with coursier but with maven-resolver, Ivy or a client of their
+// own (read in their sources, not observed). jvmup does not send them
+// either; a 401 names them (authHint). The tools that resolve with
+// coursier read them (coursierTools; sbt sends none of them and has its
+// own rule), and so does jvmup for a model of a tool it does not know.
+var noCoursierCredentials = map[string]bool{
+	"maven": true, "gradle": true, "leiningen": true, "clojure": true, "scripts": true, "ant": true,
+	"jeka": true, "bld": true, "amper": true, "buck2": true, "please": true,
+}
+
 // credentials returns the credentials for repository id at u; a later
 // source overrides an earlier one: sbt credentials files and coursier
 // credentials (by host), settings.xml servers (by ID), Gradle properties (by
@@ -1106,6 +1169,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 				}
 			} else {
 				c = v
+				c.settingsServer = true
 				c.source = "settings.xml server " + id
 				if v.file != "" {
 					c.source += " (" + v.file + ")"
@@ -1158,7 +1222,10 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		pass, hasPass := s.gradle[id+"Password"]
 		// Empty placeholders never replace credentials from another source.
 		if hasUser && hasPass && user.value != "" {
-			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password"}
+			// Without the repository's authentication { }, as Gradle
+			// sends them with none: after a 401 that asks for Basic
+			// authentication (#147).
+			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password", afterBasic: true}
 		}
 	}
 	prefix := envPrefix(id)
@@ -1171,7 +1238,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost = "", false, false, false, false, false
+		if c.digestOnly {
+			c.Username, c.Password, c.unsent, c.digestOnly = c.digestUser, c.digestPassword, false, false
+		}
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
+		c.build, c.settingsServer = false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -1201,14 +1272,15 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 // repository of sbt-scalafmt's scalafmt-dynamic gets only those.
 // An entry keyed to a repository ID goes only to the repository of that
 // ID and scope (model.Repository's Scope), and of that URL when it names
-// one. Entries without a username or a header are ignored.
+// one. Entries without a username or a header are ignored, unless Unsent
+// or Fails.
 func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, ivyOnly bool) (server, bool) {
 	id, scope, ivy, client := repo.ID, repo.Scope, repo.ReadByIvy(), repo.Client
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
-		if bc.Empty() || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
+		if bc.Empty() && !bc.Unsent && bc.Fails == "" || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
 			continue
 		}
 		// sbt's own are picked at each request, by URL and realm, by its
@@ -1230,8 +1302,18 @@ func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, 
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			sameURL := bc.RepositoryURL == "" || strings.TrimRight(bc.RepositoryURL, "/") == strings.TrimRight(strings.TrimSpace(repo.URL), "/")
+			// One declaration of the repository with credentials in its URL
+			// and one without are two (model.Credential's
+			// RepositoryURLCredentials): Gradle's credentials go to the one
+			// they were resolved for.
+			urlCreds := repo.URLUserinfo || repo.QueryCredentials != ""
+			if bc.RepositoryURL != "" && (bc.RepositoryURLCredentials && !urlCreds || s.tool == "gradle" && bc.RepositoryURLCredentials != urlCreds) {
+				sameURL = false
+			}
 			if declared && id != "" && bc.RepositoryID == id && bc.RepositoryScope == scope && sameURL && (bc.Host == "" || sameHost) {
-				return fromBuild(bc), true
+				c := fromBuild(bc)
+				c.gradleHeader = s.tool == "gradle" && len(c.headers) > 0
+				return c, true
 			}
 			continue
 		}
@@ -1305,9 +1387,16 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 }
 
 func fromBuild(bc model.Credential) server {
-	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
+	c := server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
 		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
-		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly}
+		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent,
+		digestOnly: bc.Unsent && bc.DigestOnly, afterBasic: bc.AfterBasic, fails: bc.Fails, build: true}
+	if c.digestOnly {
+		// Not sent, but kept for JVMUP_REPO_<ID>_USERNAME or …PASSWORD
+		// alone to complete.
+		c.digestUser, c.digestPassword, c.Username, c.Password = c.Username, c.Password, "", ""
+	}
+	return c
 }
 
 // ivyFor returns the Ivy entry for host (on any port) whose realm is
@@ -1625,7 +1714,7 @@ func (s *settings) authHintFor(status int, repo model.Repository, u *url.URL, se
 	parts = append(parts, hint)
 	// An entry that coursier 2.1.27 would send there: one with a scheme or
 	// a port, or for the host in another case.
-	kept, _, _ := oldInline(s.sbtCoursier)
+	kept, _, _ := oldInline(s.unusedCoursier)
 	for _, cc := range kept {
 		if !cc.httpsOnlySet {
 			cc.httpsOnly = false
@@ -1654,18 +1743,29 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
+	if sent.unsent {
+		// Gradle holds the repository's HTTP header credentials but sends
+		// nothing (model.Credential's Unsent), or its username and password
+		// only as Digest authentication (DigestOnly).
+		hint := sent.source + " are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }"
+		if sent.digestOnly {
+			hint = sent.source + " go only as Digest authentication, which jvmup cannot send: the repository's authentication { } has a DigestAuthentication and no BasicAuthentication"
+			if id != "" {
+				hint += "; add basic(BasicAuthentication), or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+			}
+			return " (" + strings.Join(append(parts, hint), "; ") + ")"
+		}
+		if id != "" {
+			hint += "; add it, or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
+		}
+		return " (" + strings.Join(append(parts, hint), "; ") + ")"
+	}
 	if s.tool == "sbt" {
 		hint := "no credentials found; add them to sbt's `credentials` (credentials += Credentials(realm, host, user, password))"
 		if id != "" {
 			hint += ", or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		}
 		parts = append(parts, hint)
-		for _, cc := range s.sbtCoursier {
-			if u != nil && cc.matches(u) {
-				parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: sbt does not send coursier's credentials")
-				break
-			}
-		}
 	} else if id != "" {
 		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		if s.gradle != nil && gradleIdentity(id) {
@@ -1680,6 +1780,16 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 			}
 		}
 		parts = append(parts, hint)
+	}
+	for _, cc := range s.unusedCoursier {
+		if u != nil && cc.matches(u) {
+			why := "sbt does not send coursier's credentials"
+			if s.tool != "sbt" {
+				why = toolName(s.tool) + " does not read coursier's credentials"
+			}
+			parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: "+why)
+			break
+		}
 	}
 	if len(parts) == 0 {
 		return ""

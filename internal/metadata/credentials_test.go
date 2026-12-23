@@ -21,6 +21,11 @@ import (
 // TestMain keeps the developer's own coursier and Gradle credentials out of
 // every test in this package.
 func TestMain(m *testing.M) {
+	// No .mvn folder above a test's folder, and no MAVEN_BASEDIR (#179).
+	mavenBase, err := testcache.MavenBase()
+	if err != nil {
+		panic(err)
+	}
 	// A .bazelversion or .bazeliskrc above the temporary folder stays out
 	// of the tests' workspaces (#69).
 	removeRoot, err := testcache.TempRoot(".bazelversion", ".bazeliskrc")
@@ -79,6 +84,7 @@ func TestMain(m *testing.M) {
 	code := testcache.Run(m)
 	os.RemoveAll(empty)
 	removeRoot()
+	mavenBase()
 	os.Exit(code)
 }
 
@@ -295,6 +301,38 @@ func TestReadCoursier(t *testing.T) {
 	}
 }
 
+// coursier takes a credentials folder it cannot list as one without files,
+// and so does jvmup, but with a note, which the hint of a rejected lookup
+// shows (#149); a file named credentials is no folder and gets none.
+// Before, the folder was skipped without a word.
+func TestReadCoursierUnreadableFolder(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "credentials.properties"), "a.host=main.example\na.username=main\na.password=p\n")
+	writeFile(t, filepath.Join(dir, "credentials", "extra.properties"), "a.host=extra.example\na.username=extra\na.password=p\n")
+	folder := filepath.Join(dir, "credentials")
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o700) })
+	creds, notes := readCoursier(runtime.GOOS, t.TempDir(), lookupEnv(map[string]string{"COURSIER_CONFIG_DIR": dir}))
+	if len(creds) != 1 || creds[0].username != "main" || !reflect.DeepEqual(notes, []string{"coursier credentials folder cannot be read"}) {
+		t.Errorf("got %v %q", creds, notes)
+	}
+	s := &settings{notes: notes}
+	if hint := s.authHint(http.StatusUnauthorized, "", nil, server{}, ""); !strings.Contains(hint, "coursier credentials folder cannot be read") {
+		t.Errorf("hint %q", hint)
+	}
+
+	other := t.TempDir()
+	writeFile(t, filepath.Join(other, "credentials"), "not a folder\n")
+	if _, notes := readCoursier(runtime.GOOS, t.TempDir(), lookupEnv(map[string]string{"COURSIER_CONFIG_DIR": other})); len(notes) != 0 {
+		t.Errorf("a file named credentials: notes %q", notes)
+	}
+}
+
 func TestReadGradleProperties(t *testing.T) {
 	project, userHome, home := t.TempDir(), t.TempDir(), t.TempDir()
 	writeFile(t, filepath.Join(project, "gradle.properties"), "aUsername=project\nbUsername=project\ncUsername=project\n")
@@ -342,6 +380,7 @@ func TestCredentialPrecedence(t *testing.T) {
 	servers := []server{{ID: "corp", Username: "maven", Password: "p"}}
 	gradle := map[string]gradleProperty{"corpUsername": {"gradle", "g"}, "corpPassword": {"p", "g"}, "halfUsername": {"x", "g"},
 		"emptyUsername": {"", "g"}, "emptyPassword": {"", "g"}}
+	unsent := []model.Credential{{RepositoryID: "corp", Unsent: true, Source: "Gradle's credentials for repository corp"}}
 	for _, tc := range []struct {
 		name     string
 		s        settings
@@ -363,6 +402,13 @@ func TestCredentialPrecedence(t *testing.T) {
 		{"Gradle only for Gradle builds", settings{coursier: coursier}, "corp", true, nil, "coursier from COURSIER_CREDENTIALS"},
 		{"environment over everything", settings{coursier: coursier, Servers: servers, gradle: gradle}, "corp", true,
 			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
+		// Gradle sends neither its HTTP header credentials without an
+		// HttpHeaderAuthentication nor the repository's Gradle properties
+		// (#119).
+		{"Gradle's unsent credentials over everything", settings{coursier: coursier, Servers: servers, gradle: gradle, build: unsent}, "corp", true, nil,
+			" from Gradle's credentials for repository corp"},
+		{"environment over Gradle's unsent credentials", settings{gradle: gradle, build: unsent}, "corp", true,
+			map[string]string{"JVMUP_REPO_CORP_USERNAME": "env"}, "env from JVMUP_REPO_CORP_USERNAME"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for k, v := range tc.env {
@@ -371,6 +417,11 @@ func TestCredentialPrecedence(t *testing.T) {
 			c, _ := tc.s.credentials(tc.id, u, tc.declared)
 			if got := c.Username + " from " + c.source; got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
+			}
+			// Gradle sends its properties' username and password, without
+			// the repository's authentication { }, after a Basic 401 (#147).
+			if fromGradle := strings.HasPrefix(c.source, "Gradle properties"); c.afterBasic != fromGradle {
+				t.Errorf("afterBasic %v", c.afterBasic)
 			}
 		})
 	}
@@ -398,6 +449,10 @@ func TestAuthHint(t *testing.T) {
 			" (no credentials found; set JVMUP_REPO_MAVEN2_USERNAME and JVMUP_REPO_MAVEN2_PASSWORD)"},
 		{"skipped source", notes, 401, "corp", server{}, "",
 			" (COURSIER_CREDENTIALS ignored: entry 1 is not \"host user:password\"; no credentials found; set JVMUP_REPO_CORP_USERNAME and JVMUP_REPO_CORP_PASSWORD)"},
+		// Gradle sends nothing for HTTP header credentials without an
+		// HttpHeaderAuthentication, nor the Gradle properties (#119).
+		{"unsent, Gradle", gradle, 401, "mySecure", server{unsent: true, source: "Gradle's credentials for repository mySecure"}, "",
+			" (Gradle's credentials for repository mySecure are an HTTP header that Gradle does not send without authentication { header(HttpHeaderAuthentication) }; add it, or set JVMUP_REPO_MYSECURE_USERNAME and JVMUP_REPO_MYSECURE_PASSWORD)"},
 		{"no ID", settings{}, 401, "", server{}, "", ""},
 		{"rejected", settings{}, 401, "corp", sent, "", " (credentials from settings.xml server corp were rejected)"},
 		{"forbidden", settings{}, 403, "corp", sent, "", " (credentials from settings.xml server corp have no access)"},

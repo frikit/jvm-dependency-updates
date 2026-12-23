@@ -92,6 +92,28 @@ type wire struct {
 	// credentials with the first request and puts the host in its
 	// AuthCache (forRepo) (#176).
 	preemptiveAuth bool
+	// prefersDigest says that credentials held for a Basic 401 go as
+	// Digest authentication, which jvmup cannot send, when the 401 also
+	// has a Digest challenge Apache HttpClient 4.5 answers (Client.getOnce):
+	// Gradle, Leiningen, the Clojure CLI and JBang.
+	prefersDigest bool
+	// configuredAfterBasic holds the username and password configured for
+	// the repository (Leiningen's :username and :password, a settings.xml
+	// server; Maven 3.9 and 3.10: forRepo) back until a 401 that asks for
+	// Basic authentication, with
+	// the server's headers on the request that waits for it
+	// (server.headersFirst); JVMUP_REPO_<ID>_* still go with the first
+	// request (Client.getOnce).
+	configuredAfterBasic bool
+	// keepsAnswer says that once a 401 of the repository was answered with
+	// Basic authentication, the tool sends it at once with each later
+	// request to that repository, until one is refused (Client.getOnce):
+	// the Clojure CLI, JBang and Maven 3.9 and 3.10 (forRepo); Gradle for
+	// a repository with credentials of its own.
+	keepsAnswer bool
+	// answerByHost keeps that answer for every repository on the same
+	// scheme, host and port (Maven 3.9).
+	answerByHost bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -218,6 +240,15 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// in one header is not).
 		w.proxyHeld, w.reader = true, readHTTPClient
 		w.userinfoFirst = true
+		// Apache HttpClient answers a 401 with the userinfo; Gradle's
+		// preemptive authentication sends it at once only with a
+		// BasicAuthentication (Client.getOnce; observed with Gradle 8.5 and
+		// 9.9.4).
+		w.userinfoAfterBasic = true
+		// A 401 with a Basic and a Digest challenge, in either order, is
+		// answered with Digest, unless HttpClient cannot answer that one
+		// (no nonce: Basic then; observed with Gradle 9.9.4).
+		w.prefersDigest = true
 		// Gradle leaves the query out (observed with 9.9.4).
 		w.query = queryDropped
 		// A Location's userinfo: after a Basic 401 (observed with 9.9.4),
@@ -335,6 +366,33 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// Location and its userinfo as Maven reads and sends them, within
 		// the lookup (not measured).
 		w.locationAfterBasic, w.location = true, locationHTTPClient
+		// As Gradle's, their HttpClient answers a 401 with a Basic and a
+		// Digest challenge, in either order or with Digest first in one
+		// field, with Digest, and with Basic when the Digest challenge has
+		// no nonce (observed with Leiningen 2.13.1, Clojure CLI 1.12.8.1686
+		// and JBang 0.145.0 through a logging server, for the URL's user
+		// and password and for :username and :password or a settings.xml
+		// server; Kotlin scripts, which use the same maven-resolver
+		// transport, from its source).
+		w.prefersDigest = true
+		// Leiningen's :username and :password and a settings.xml server's
+		// username and password wait for that 401 too, the server's
+		// <httpHeaders> going with the first request; a 403, a 404 or a
+		// 401 without a Basic challenge gets none of them (observed with
+		// Leiningen 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0
+		// through a logging server) (#175).
+		w.configuredAfterBasic = true
+		// The Clojure CLI and JBang (maven-resolver's HTTP transport) keep
+		// a Basic answer for the later requests to the repository, other
+		// files and maven-metadata.xml alike, not for another repository
+		// on the same host and port; Leiningen's Wagon asks each file
+		// anew, sending it at once only for the file's checksum, which
+		// jvmup does not ask for (observed with the same versions, for
+		// the URL's user and password and for configured credentials).
+		// Kotlin scripts 2.5.0 keep it within one resolution: each
+		// @file:DependsOn waits for a 401 again (observed); jvmup cannot
+		// tell their repositories from JBang's and keeps it (#175).
+		w.keepsAnswer = tool != "leiningen"
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location and its
 		// userinfo as Maven's Apache HttpClient reads and sends them, within
@@ -403,9 +461,31 @@ func (w wire) forRepo(id string) wire {
 			w.basic, w.proxy = cs, cs
 		}
 	}
-	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") &&
-		(resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0) {
-		w.basic = asciiBytes
+	preemptive := false
+	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+		preemptive = true
+		if resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0 {
+			w.basic = asciiBytes
+		}
+	}
+	// Without preemptiveAuth, the Apache HttpClient of Maven 3.9's and
+	// 3.10's transport holds a server's username and password back until a
+	// 401 that asks for Basic authentication, its <httpHeaders> going with
+	// the first request, answers a 401 that also offers Digest with Digest,
+	// and sends nothing to a 403 or a 401 without a challenge. Once it
+	// answered with Basic, it sends them at once: Maven 3.10 to that
+	// repository, Maven 3.9 to every repository on the same scheme, host
+	// and port, a Basic and Digest one too, each with its own credentials.
+	// The user and password of the URL wait the same way. With
+	// preemptiveAuth they go with the first request (observed with Maven
+	// 3.9.11 and 3.10.3 through a logging server) (#175). Its other
+	// transports, and Maven 4, are not measured.
+	switch strings.ToLower(strings.TrimSpace(m.props["maven.resolver.transport"])) {
+	case "", "default", "native", "apache":
+		if !preemptive && m.version != "" && version.Compare(m.version, "4.0.0-alpha-1") < 0 {
+			w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
+			w.userinfoAfterBasic, w.answerByHost = true, resolver19
+		}
 	}
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		w.preemptiveAuth = true
@@ -428,15 +508,20 @@ func (w wire) forRepo(id string) wire {
 func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
+	// Ivy's own choice between Basic and Digest is getOnce's.
 	case model.ClientIvy:
-		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readURLConnection
+		w.basic, w.challenge, w.userinfo, w.reader, w.prefersDigest = latin1Bytes, true, userinfoNone, readURLConnection, false
 		// The JDK answers the proxy the same way (#111).
 		w.proxy, w.proxyChallenge = latin1Bytes, true
 		w.locationAfterBasic, w.location, w.locationKept = false, locationURLConnection, keptForLookup
 	case model.ClientIvyHTTPClient:
-		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readHTTPClient
+		w.basic, w.challenge, w.userinfo, w.reader, w.prefersDigest = asciiBytes, false, userinfoNone, readHTTPClient, false
 		w.proxy, w.proxyChallenge = asciiBytes, false
 		w.locationAfterBasic, w.location, w.locationKept = false, locationHTTPClient, keptForLookup
+	}
+	if repo.ReadByIvy() {
+		// Ivy's credentials wait for their realm (held && cred.ivy).
+		w.configuredAfterBasic, w.keepsAnswer = false, false
 	}
 	return w
 }

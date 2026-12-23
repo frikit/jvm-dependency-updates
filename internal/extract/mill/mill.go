@@ -97,8 +97,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	var version string
 	defer func() {
 		if failed && !reported {
-			maskBuildReads(dir, version)
 			note := extract.UnreportedNote("Mill", ctx.Err() != nil)
+			if unread := maskBuildReads(dir, version); len(unread) > 0 {
+				note = unreadNote(unread) + "\n" + note
+			}
 			log.note(strings.TrimSuffix(note, "\n"))
 			if err != nil {
 				// The tail it quotes was redacted before these were known,
@@ -670,9 +672,29 @@ func millOpts(dir string) []string { return launcherOptions(dir, "mill-opts") }
 // .config/<name>, one per line, and the entry name of build.mill.yaml or a
 // root build file's "//|" header.
 func launcherOptions(dir, name string) []string {
-	var opts []string
-	for _, f := range []string{"." + name, filepath.Join(".config", name)} {
-		if data, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+	opts, _ := readLauncherOptions(dir, name)
+	return opts
+}
+
+// readLauncherOptions is launcherOptions, with the files of those places
+// that exist but could not be read, relative to dir with / (#159).
+func readLauncherOptions(dir, name string) (opts, unread []string) {
+	read := func(f string) ([]byte, bool) {
+		path := filepath.Join(dir, filepath.FromSlash(f))
+		data, err := os.ReadFile(path)
+		// Only a file that is there counts, as Mill's launcher asks
+		// Files.exists first: a .config that is a file (ENOTDIR), or a
+		// folder that cannot be searched (EACCES), hides it from Mill too
+		// (#169).
+		if err != nil {
+			if _, serr := os.Stat(path); serr == nil {
+				unread = append(unread, f)
+			}
+		}
+		return data, err == nil
+	}
+	for _, f := range []string{"." + name, ".config/" + name} {
+		if data, ok := read(f); ok {
 			for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r", "\n"), "\n") {
 				if t := strings.TrimSpace(line); !strings.HasPrefix(t, "#") {
 					opts = append(opts, t)
@@ -681,8 +703,8 @@ func launcherOptions(dir, name string) []string {
 		}
 	}
 	for _, f := range append([]string{"build.mill.yaml"}, buildFiles...) {
-		data, err := os.ReadFile(filepath.Join(dir, f))
-		if err != nil {
+		data, ok := read(f)
+		if !ok {
 			continue
 		}
 		header := string(data)
@@ -712,7 +734,7 @@ func launcherOptions(dir, name string) []string {
 			}
 		}
 	}
-	return opts
+	return opts, unread
 }
 
 // resolveTasks lists every task path of the build (`mill resolve __`).

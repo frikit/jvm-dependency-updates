@@ -53,6 +53,9 @@ type session struct {
 	mavenVersion string
 	// started is false when Maven could not be started at all.
 	started bool
+	// base is the folder whose .mvn the Maven that runs reads
+	// (metadata.MavenBaseDir).
+	base string
 }
 
 // settingsProfile is a profile of settings.xml: it can set properties and
@@ -74,6 +77,9 @@ type sessionEnv struct {
 	goos, goarch  string
 	javaHome      string // JAVA_HOME, for its release file
 	settingsFiles []string
+	// base is the folder whose .mvn the Maven that runs reads
+	// (metadata.MavenBaseDir), "" for the nearest at or above the root.
+	base string
 	// runtime is what mvn -v said; nil when it did not run.
 	runtime *mavenRuntime
 	// launcher is the Maven that runs (metadata.MavenLauncher): its rc
@@ -182,6 +188,12 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command stri
 		}
 	}
 	env.settingsFiles = []string{files.Global, files.User}
+	env.base = metadata.MavenBaseDir(root, launcher)
+	if files.Unreadable != "" {
+		// Maven stops on its .mvn/maven.config before it reads any
+		// settings (#179).
+		env.settingsFiles = nil
+	}
 	return env
 }
 
@@ -190,7 +202,7 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command stri
 // mvn -v (the wrapper's, when mvnw runs), "" if not known.
 func newSession(root, known string, env sessionEnv) *session {
 	s := &session{user: properties{}, system: properties{}, env: properties{}, os: properties{}, active: map[string]bool{}, inactive: map[string]bool{},
-		unknown: map[string]bool{}, pathSep: ":", started: env.runtime != nil}
+		unknown: map[string]bool{}, pathSep: ":", started: env.runtime != nil, base: env.base}
 	if env.goos == "windows" {
 		s.pathSep = ";"
 	}
