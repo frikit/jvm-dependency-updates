@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"fmt"
 	"maps"
 	"net/url"
 	"os"
@@ -45,24 +46,18 @@ func RegisterSecrets(opts Options) {
 		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_CONFIG"} {
 			redact.JVMOptions(env.getenv(name))
 		}
-		// The eval of Maven 4.0.0-rc-4 and rc-5 gives MAVEN_ARGS the values
-		// of the variables it names, also those the rc files set without
-		// exporting them: the -D options as Maven gets them (#132).
+		// The eval of Maven 4.0.0-rc-4 and rc-5 gives MAVEN_OPTS,
+		// MAVEN_DEBUG_OPTS and MAVEN_ARGS the values of the variables they
+		// name, also those the rc files set without exporting them: the -D
+		// options as Maven and its JVM get them (#132, #164). Of a value
+		// jvmup does not know, which MavenUnmaskedSecrets names, the text
+		// as written: jvmup may print it as the value (#164).
 		env.version = opts.ToolVersion
 		if env.evals() {
-			args := env.envArgValues(opts.ProjectDir)
-			for i := 0; i < len(args); i++ {
-				def, inline, ok := mavenOption(args[i], "D", "define")
-				if !ok {
-					continue
-				}
-				if !inline && i+1 < len(args) {
-					i++
-					def = args[i]
-				}
-				if k, v, found := strings.Cut(def, "="); found {
-					redact.Property(k, v)
-				}
+			m := env.evalScript(env.getenv("MAVEN_ARGS"), opts.ProjectDir)
+			for _, d := range append(m.defines(), jvmConfigDefines(m.config)...) {
+				redact.Property(d.name, d.value)
+				redact.Property(d.name, d.raw)
 			}
 		}
 		// Maven reads .mvn from the base folder, which may be above the
@@ -71,6 +66,55 @@ func RegisterSecrets(opts Options) {
 			projectSecrets(base)
 		}
 	}
+}
+
+// MavenUnmaskedSecrets returns a warning for each password-like -D option
+// whose value jvmup cannot know, so that it cannot mask it in the output
+// of the Maven of version mavenVersion, run as l says (forBuild), for the
+// build in dir. The eval of the mvn script of 4.0.0-rc-4 and rc-5 runs a
+// command substitution, $(...) or `...`, in MAVEN_OPTS, MAVEN_DEBUG_OPTS,
+// MAVEN_ARGS and .mvn/jvm.config, and expands variables jvmup does not know
+// (positional parameters, those an assignment it could not evaluate sets):
+// the option reaches Maven with a value only that eval knows (observed
+// with the scripts of rc-4 and rc-5 under macOS's sh and dash, running a
+// java that printed its arguments: -Dx.password=$(printf v) gives
+// -Dx.password=v). jvmup registers the text as written, not the value Maven
+// gets, so it cannot mask that value wherever Maven or the build prints it
+// (#164). A -D option whose name jvmup cannot evaluate gets a warning too.
+// Nil for other launchers.
+func MavenUnmaskedSecrets(dir, mavenVersion string, l MavenLauncher) []string {
+	env := defaultMavenEnv.forBuild(dir, l)
+	env.version = mavenVersion
+	return env.unmaskedSecrets(dir)
+}
+
+func (e mavenEnv) unmaskedSecrets(dir string) []string {
+	if !e.evals() {
+		return nil
+	}
+	m := e.evalScript(e.getenv("MAVEN_ARGS"), dir)
+	defs := append(m.defines(), jvmConfigDefines(m.config)...)
+	var out []string
+	for _, d := range defs {
+		if d.known {
+			continue
+		}
+		var w string
+		switch {
+		case strings.ContainsAny(d.name, "$`(){}"):
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives a -D option there a name jvmup cannot evaluate; if that option holds a password or a token, jvmup cannot mask its value in Maven's output", e.version, d.from)
+		case redact.SecretName(d.name) && d.from == ".mvn/jvm.config":
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which may give -D%s a value jvmup does not read there (jvmup does not evaluate that file under this script; a value of letters, digits and -_.,:/@%%+=^ only, it reads): jvmup cannot mask that value in Maven's output; to have it masked, set the option in MAVEN_OPTS or MAVEN_ARGS with the value in an exported variable", e.version, d.from, d.name)
+		case redact.SecretName(d.name):
+			w = fmt.Sprintf("the mvn script of Maven %s runs %s through eval, which gives -D%s a value jvmup cannot evaluate (a command substitution, or a variable jvmup does not know, such as one an rc file sets in a way jvmup does not read): jvmup cannot mask that value in Maven's output; export the value in a variable before running jvmup and name that variable in its place", e.version, d.from, d.name)
+		default:
+			continue
+		}
+		if !slices.Contains(out, w) {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // registerSecrets takes the secrets s holds, and those of the environment

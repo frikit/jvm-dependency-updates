@@ -31,6 +31,14 @@ type evalState struct {
 	unknown map[string]bool
 	// assignments counts the assignments made.
 	assignments int
+	// doubtful tells the variables whose value jvmup may not know although
+	// it reads one: an rc file may have set them in a way jvmup does not
+	// read (mavenEnv.rcDoubtful); nil when there are none. doubts counts the
+	// reads of such a variable, also of one an assignment set from it
+	// (doubtfulSet).
+	doubtful    func(name string) bool
+	doubtfulSet map[string]bool
+	doubts      int
 }
 
 func (st *evalState) lookup(name string) (string, bool, bool) {
@@ -38,7 +46,13 @@ func (st *evalState) lookup(name string) (string, bool, bool) {
 		return "", false, false
 	}
 	if v, ok := st.assigned[name]; ok {
+		if st.doubtfulSet[name] {
+			st.doubts++
+		}
 		return v, true, true
+	}
+	if st.doubtful != nil && st.doubtful(name) {
+		st.doubts++
 	}
 	return st.vars(name)
 }
@@ -65,20 +79,44 @@ type evalStop struct{ text, reason string }
 // word, a $(...) in it, may read the variable, so MAVEN_ARGS must stay as
 // written (#154).
 func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalStop, whole bool) {
-	st := &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
+	r := newEvalState(vars).eval(s, dir)
+	return r.args, r.stop, r.whole
+}
+
+// newEvalState is the state of an eval that has assigned nothing yet.
+func newEvalState(vars shellVars) *evalState {
+	return &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}, doubtfulSet: map[string]bool{}}
+}
+
+// evalResult is what evalArgs makes of the words of one variable: kept
+// tells, for each of args, whether jvmup kept it as written, so that the
+// shell gives it a value jvmup does not know; doubtful whether jvmup
+// evaluated it with a variable whose value it may not know
+// (evalState.doubtful).
+type evalResult struct {
+	args     []argToken
+	kept     []bool
+	doubtful []bool
+	stop     evalStop
+	whole    bool
+}
+
+// eval is evalArgs for words that follow those st has read in the same
+// eval: the variables those assigned hold for them (#164).
+func (st *evalState) eval(s, dir string) (r evalResult) {
 	assigned := false
 	for {
 		s = strings.TrimLeft(s, " \t\n;")
 		if s == "" {
-			return args, stop, whole
+			return r
 		}
-		before := st.assignments
+		before, doubts := st.assignments, st.doubts
 		fields, n, status, refused := evalWord(s, st)
 		if status != evalOK {
-			whole = whole || assigned
+			r.whole = r.whole || assigned
 			n = wordEnd(s)
-			if status == evalBad && stop.text == "" {
-				stop = refused
+			if status == evalBad && r.stop.text == "" {
+				r.stop = refused
 			}
 			// What the word assigns is not known either; a later word kept
 			// as written may read it too, also when jvmup takes this one out
@@ -87,7 +125,9 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 				st.unknown[m[1]] = true
 				assigned = true
 			}
-			args = append(args, argToken{s[:n], s[:n]})
+			r.args = append(r.args, argToken{s[:n], s[:n]})
+			r.kept = append(r.kept, true)
+			r.doubtful = append(r.doubtful, false)
 			s = s[n:]
 			continue
 		}
@@ -95,7 +135,9 @@ func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalS
 		assigned = assigned || st.assignments > before
 		for _, f := range fields {
 			for _, name := range f.names(dir) {
-				args = append(args, argToken{name, shellQuote(name)})
+				r.args = append(r.args, argToken{name, shellQuote(name)})
+				r.kept = append(r.kept, false)
+				r.doubtful = append(r.doubtful, st.doubts > doubts)
 			}
 		}
 	}
@@ -362,6 +404,7 @@ func evalExpand(s string, st *evalState, quoted bool) ([]piece, int, int, evalSt
 // 4.0.0-rc-4 and rc-5 under macOS's sh and dash, running a java that
 // printed its arguments (#144).
 func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int, evalStop) {
+	doubts := st.doubts
 	value := func(v string) ([]piece, int, evalStop) { return []piece{{v, quoted}}, evalOK, evalStop{} }
 	unknown := func() ([]piece, int, evalStop) { return nil, evalUnknown, evalStop{} }
 	if len(inner) > 1 && inner[0] == '#' && shellName(inner[1:]) {
@@ -428,6 +471,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 				b.WriteString(p.text)
 			}
 			st.assigned[name] = b.String()
+			st.doubtfulSet[name] = st.doubts > doubts
 			st.assignments++
 			return value(b.String())
 		}
