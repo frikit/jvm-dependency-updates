@@ -39,6 +39,9 @@ func TestParseEdgeCases(t *testing.T) {
 		// YAML (#108).
 		{"quoted empty flow keys", "a: {'': x}\nb: {\"\": y}\n", "{a@1={@1=x@1}@1 b@2={@2=y@2}@2}"},
 		{"colon scalars in block", "a: :x\nb:\n  - :y\n", "{a@1=:x@1 b@2=[:y@3]@3}"},
+		// snakeyaml-engine reads an explicit key in a flow collection (#180).
+		{"explicit key in flow list", "a: [? x : 1]\n", "{a@1=[{x@1=1@1}@1]@1}"},
+		{"explicit key in flow map", "a: {? x : 1}\n", "{a@1={x@1=1@1}@1}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, err := Parse([]byte(tc.in))
@@ -103,8 +106,8 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"empty key as a value", "a: : x\n", "line 1: expected a key before ':'"},
 		{"empty key as a list value", "- : x\n", "line 1: expected a key before ':'"},
 		{"empty key after a scalar", "a: b\n  : x\n", "line 2: expected a key before ':'"},
-		{"explicit key in flow list", "a: [? x : 1]\n", "line 1: complex keys"},
-		{"explicit key in flow map", "a: {? x : 1}\n", "line 1: complex keys"},
+		{"list as explicit key in flow list", "a: [? [x] : 1]\n", "line 1: complex keys"},
+		{"map as explicit key in flow map", "a: {? {x: y} : 1}\n", "line 1: complex keys"},
 		{"two colons in flow list", "a: [x: y: z]\n", "line 1: expected ',' or ']'"},
 		{"list as flow key", "a: {[x]: 1}\n", "line 1: flow map keys must be scalars"},
 		{"duplicate flow key", "a: {x: 1, x: 2}\n", "line 1: duplicate key \"x\""},
@@ -185,11 +188,14 @@ func TestNestingLimit(t *testing.T) {
 // and took 15 s or more before.
 func TestLinearTime(t *testing.T) {
 	const n = 200_000
-	var keys, explicitKeys, tabKeys strings.Builder
+	var keys, explicitKeys, tabKeys, explicitValues, sameLine, blockKeys strings.Builder
 	for i := range n {
 		fmt.Fprintf(&keys, "k%d: v, ", i)
 		fmt.Fprintf(&explicitKeys, "? k%d\n: v\n", i)
 		fmt.Fprintf(&tabKeys, "k%d: v\n \t\n", i)
+		fmt.Fprintf(&explicitValues, "? k%d # c\n  v\n", i)
+		fmt.Fprintf(&sameLine, "? 'k%d' v\n", i)
+		fmt.Fprintf(&blockKeys, "k%d:\n|\n x\n", i)
 	}
 	for _, tc := range []struct{ name, in string }{
 		{"flow list over lines", "a: [\n" + strings.Repeat("  x12345,\n", n) + "  ]\n"},
@@ -207,8 +213,18 @@ func TestLinearTime(t *testing.T) {
 		{"flow list with a line of blanks and a tab after each line", "a: [\n" + strings.Repeat("  x12345\n  \t\n  , y\n", n) + "  ]\n"},
 		{"block scalar with a line of blanks and a tab after each line", "a: |\n" + strings.Repeat("  y12345\n   \t\n", n)},
 		{"plain scalar with a line of blanks and a tab after it", "a: x\n" + strings.Repeat("  y12345\n", n) + strings.Repeat(" \t\n", n)},
+		// #180
+		{"explicit keys with a value on the next line", explicitValues.String()},
+		{"explicit keys with a value on their line", sameLine.String()},
+		{"block scalars at their key's column", blockKeys.String()},
+		{"quoted explicit key over lines", "? \"k\n" + strings.Repeat("  y12345\n", n) + "  \" v\n"},
+		{"flow list with a dash on each line", "a: [\n" + strings.Repeat("  -x,\n", n) + "  ]\n"},
 	} {
-		for _, o := range []Options{{}, {LibYAML: true}} {
+		opts := []Options{{}, {LibYAML: true}}
+		if strings.Contains(tc.in, "? 'k0' v") || strings.Contains(tc.in, "# c\n  v") || strings.HasPrefix(tc.in, "? \"") {
+			opts = opts[:1] // libyaml fails on a value there
+		}
+		for _, o := range opts {
 			t.Run(fmt.Sprintf("%s/%+v", tc.name, o), func(t *testing.T) {
 				done := make(chan error, 1)
 				go func() {
