@@ -547,7 +547,9 @@ outside any block. The command `:` with `${NAME:=word}` or `${NAME=word}`
 in its arguments, in double quotes or not (`: ${MAVEN_OPTS:=-Xmx1g}`),
 counts as such a line, and assigns when the shell would: when `NAME` is not
 set, or for `:=` empty (one exported empty counts as not set for `=` too;
-observed with macOS's `sh` and `dash`). In the batch files jvmup reads only what it is
+observed with macOS's `sh` and `dash`). A word the two shells read
+differently (`\}` in it, or a quote in one that is itself in double quotes)
+is not read. In the batch files jvmup reads only what it is
 certain of: blank lines, `rem`, `::`, `@echo off`, a plain
 `set NAME=value` or `set "NAME=value"` whose value expands `%NAME%` only
 (no `%NAME:~0,4%`, `%1`, `!NAME!` or `^`), outside any parenthesised

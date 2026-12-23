@@ -1217,6 +1217,7 @@ func shellAssignments(line string, vars shellVars) (out [][2]string, exports []s
 		if r, found := strings.CutPrefix(rest, ":"); found && !exported && (r == "" || strings.IndexByte(" \t;", r[0]) >= 0) {
 			// The command : does nothing but expand its arguments (#216).
 			st := newEvalState(all)
+			st.strict = true
 			for r = strings.TrimLeft(r, " \t"); r != "" && r[0] != ';' && r[0] != '#'; r = strings.TrimLeft(r, " \t") {
 				_, n, status, _ := evalWord(r, st)
 				if status != evalOK {

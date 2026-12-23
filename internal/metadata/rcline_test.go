@@ -389,6 +389,7 @@ func TestMavenrcDefaultAssignments(t *testing.T) {
 		{name: "empty before, with the colon", rc: "MAVEN_OPTS=\n: ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
 		// Not read as the variable's value, as the line may not run: masked.
 		{name: "in a condition", rc: "if [ -n \"$CI\" ]; then : ${MAVEN_OPTS:=-Drepo.password=s3cret}; fi\n", secret: "s3cret"},
+		{name: "a quoted word in a condition", rc: "if true; then : ${MAVEN_OPTS:=\"-Drepo.password=s3cret\"}; fi\n", secret: "s3cret"},
 		{name: "in another command", rc: "[ -n \"${MAVEN_OPTS:=-Drepo.password=s3cret}\" ]\n", secret: "s3cret"},
 		{name: "in an assignment", rc: "export FOO=\"${MAVEN_OPTS:=-Drepo.password=s3cret}\"\n", secret: "s3cret"},
 		{name: "after a line that may set it", rc: "if true; then MAVEN_OPTS=$X; fi\n: ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", secret: "s3cret"},
@@ -432,6 +433,8 @@ func TestMavenUnmaskedSecretsIndirectSets(t *testing.T) {
 		"read PW <pw\n: ${MAVEN_OPTS:=-Drepo.password=$PW}\n":           "2" + one + "a line jvmup does not read)",
 		": ${MAVEN_OPTS:=\\\n-Drepo.password=s3cret}\n":                 "1" + one + "a line jvmup does not read)",
 		"f() { : ${MAVEN_OPTS:=-Drepo.password=$PW}; }\nPW=s3cret\n":    "1" + one + "a line jvmup does not read)",
+		": \"${MAVEN_OPTS:='-Drepo.password=s3}cret'}\"\n":              "1" + one + "a line jvmup does not read)",
+		"X=1; : \"${MAVEN_OPTS:=-Drepo.password=s3\\}cret}\"\n":         "1" + one + "a line jvmup does not read)",
 		"printf -v MAVEN_OPTS '%s' \"-Drepo.password=s3cret\"\n":        "1" + one + "printf -v)",
 		"printf -vMAVEN_OPTS %s -Drepo.password=s3cret\n":               "1" + one + "printf -v)",
 		"if true; then printf -v \"MAVEN_OPTS\" %s \"$X\"; fi\n":        "1" + one + "printf -v)",

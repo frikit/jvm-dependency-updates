@@ -229,10 +229,11 @@ var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAV
 
 // rcAssignment is a place where a line of an rc file assigns the launcher
 // variable name: text is what follows NAME=, or the word of ${NAME:=word}
-// or ${NAME=word} when operand is set, open when no } ends it.
+// or ${NAME=word} when operand is set, quoted when that is in double
+// quotes, open when no } ends it.
 type rcAssignment struct {
-	name, text    string
-	operand, open bool
+	name, text            string
+	operand, quoted, open bool
 }
 
 // rcAssignments returns the places where line assigns a launcher variable.
@@ -243,21 +244,42 @@ func rcAssignments(line string) []rcAssignment {
 	}
 	for _, m := range assignment.FindAllStringSubmatchIndex(line, -1) {
 		if name := line[m[2]:m[3]]; slices.Contains(launcherVariables, name) {
-			end := braceEnd(line, m[1])
-			if end < 0 {
-				out = append(out, rcAssignment{name, line[m[1]:], true, true})
-				continue
+			a := rcAssignment{name: name, text: line[m[1]:], operand: true, quoted: inDoubleQuotes(line[:m[0]])}
+			if end := braceEnd(line, m[1]); end < 0 {
+				a.open = true
+			} else {
+				a.text = line[m[1]:end]
 			}
-			out = append(out, rcAssignment{name: name, text: line[m[1]:end], operand: true})
+			out = append(out, a)
 		}
 	}
 	return out
 }
 
+// inDoubleQuotes reports whether what follows before, the start of a line, is
+// in double quotes.
+func inDoubleQuotes(before string) bool {
+	double, single := false, false
+	for i := 0; i < len(before); i++ {
+		switch c := before[i]; {
+		case single:
+			single = c != '\''
+		case c == '\\':
+			i++
+		case c == '"':
+			double = !double
+		case c == '\'':
+			single = !double
+		}
+	}
+	return double
+}
+
 // values returns the values a may give its variable, with the variables
 // lookup gives, and the names of those it reads: one, or for the word of
-// ${NAME:=word} that in double quotes too, where single quotes are text
-// (#216). ok is false when jvmup cannot evaluate it.
+// ${NAME:=word} those in and out of double quotes, where single quotes are
+// text or not: masking both does no harm. ok is false when jvmup cannot
+// evaluate it, or sh and dash read it differently (evalOperand) (#216).
 func (a rcAssignment) values(lookup func(string) string) (values, reads []string, ok bool) {
 	if !a.operand {
 		v, n, ok := shellWord(a.text, lookup)
@@ -269,11 +291,13 @@ func (a rcAssignment) values(lookup func(string) string) (values, reads []string
 	for _, m := range shellReadName.FindAllStringSubmatch(a.text, -1) {
 		reads = append(reads, m[1])
 	}
-	ok = true
+	st := newEvalState(envVars(lookup))
+	st.strict = true
+	_, status, _ := evalOperand(a.text, st, a.quoted)
+	ok = status == evalOK
 	for _, quoted := range []bool{false, true} {
 		pieces, status, _ := evalOperand(a.text, newEvalState(envVars(lookup)), quoted)
 		if status != evalOK {
-			ok = false
 			continue
 		}
 		var b strings.Builder
