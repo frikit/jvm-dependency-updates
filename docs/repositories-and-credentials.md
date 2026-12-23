@@ -2039,7 +2039,7 @@ jvmup does too:
   without them with a 403, or a 401 that does not ask for Basic, never
   gets them, and the build fails ("authorization failed ... 403
   Forbidden", observed with 3.8.8); jvmup's error says so ("credentials
-  from settings.xml server corp were held back ... HTTP 403, asking for
+  from settings.xml server corp not sent: ... HTTP 403, asking for
   none") rather than "no credentials found". A 404 is "not found", as for
   Maven, and the report warns when the repository answered no request
   without the credentials with a file: what it has only for them is not

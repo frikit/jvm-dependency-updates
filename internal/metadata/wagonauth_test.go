@@ -251,7 +251,7 @@ func TestWagonHeldCredentialsNotAsked(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	const held = "credentials from settings.xml server corp were held back: Maven sends them only after a 401 that asks for Basic authentication, and "
+	const held = "credentials from settings.xml server corp not sent: Maven sends them only after a 401 that asks for Basic authentication, and "
 	const warning = "repository corp answered HTTP 404 to requests without the credentials from settings.xml server corp, which Maven sends only after a 401 that asks for Basic authentication, and answered no such request with a file"
 	for _, tc := range []struct {
 		name, path string

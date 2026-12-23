@@ -1875,7 +1875,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 						case http.StatusUnauthorized:
 							note = notAskedNote(cred, challenges, w0.tool)
 						case http.StatusForbidden:
-							note = fmt.Sprintf("credentials from %s were held back: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none", cred.source, w0.tool)
+							note = fmt.Sprintf("credentials from %s not sent: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none", cred.source, w0.tool)
 						}
 					}
 					cred = server{}
