@@ -1233,9 +1233,17 @@ func dropClaimed(f *os.File, rec string) {
 // removeRecord removes the record folder rec with what is in it, and its
 // folder also when another cleanup reads it at that moment (removeEmpty).
 func removeRecord(rec string) {
-	if os.RemoveAll(rec) != nil {
-		removeEmpty(rec)
+	if os.RemoveAll(rec) == nil {
+		return
 	}
+	// os.RemoveAll may have stopped at the folder itself, before what is in
+	// it: which of the two errors Windows gives for a folder that is open
+	// decides that.
+	des, _ := os.ReadDir(rec)
+	for _, de := range des {
+		os.RemoveAll(filepath.Join(rec, de.Name()))
+	}
+	removeEmpty(rec)
 }
 
 // removeEmpty removes the record folder rec when it is empty, trying for up
@@ -1246,7 +1254,7 @@ func removeRecord(rec string) {
 // child runs, or a list that another cleanup has claimed or handed over. A
 // folder left empty goes with a sweep after sweepGrace.
 func removeEmpty(rec string) {
-	for end := time.Now().Add(emptyWait); ; pauseFor(5 * time.Millisecond) {
+	for end := time.Now().Add(emptyWait); ; emptyPause(5 * time.Millisecond) {
 		if err := os.Remove(rec); err == nil || errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
 			return
 		}
@@ -1256,8 +1264,13 @@ func removeEmpty(rec string) {
 	}
 }
 
-// emptyWait is how long removeEmpty tries.
-var emptyWait = 2 * time.Second
+// emptyWait is how long removeEmpty tries, and emptyPause is time.Sleep,
+// between two tries; tests replace it, apart from pauseFor, whose pauses
+// they count.
+var (
+	emptyWait  = 2 * time.Second
+	emptyPause = time.Sleep
+)
 
 // inUse reports whether removing p would remove something that a record in
 // bases lists, of the entries files that count (rec, its folder, and file):

@@ -1113,8 +1113,8 @@ func TestRecordFolderHeld(t *testing.T) {
 	if !canClaim {
 		t.Skip("records are not claimed here")
 	}
-	saved := emptyWait
-	t.Cleanup(func() { emptyWait = saved })
+	savedWait, savedPause := emptyWait, emptyPause
+	t.Cleanup(func() { emptyWait, emptyPause = savedWait, savedPause })
 	for _, tc := range []struct {
 		name string
 		run  func(base, rec string, e atExitEntry)
@@ -1154,7 +1154,11 @@ func TestRecordFolderHeld(t *testing.T) {
 				if how == "kept" {
 					emptyWait = -1
 				}
-				pauses := onPause(t, func(int, time.Duration) { release() })
+				pauses := 0
+				emptyPause = func(time.Duration) {
+					pauses++
+					release()
+				}
 				tc.run(base, rec, e)
 				if !tc.bare && exists(target) {
 					t.Error("kept what the record lists")
@@ -1163,8 +1167,8 @@ func TestRecordFolderHeld(t *testing.T) {
 				if how == "let go" {
 					want = 1
 				}
-				if exists(rec) != (how != "let go") || pauses() != want {
-					t.Errorf("record kept: %v, after %d pauses, want %d", exists(rec), pauses(), want)
+				if exists(rec) != (how != "let go") || pauses != want {
+					t.Errorf("record kept: %v, after %d pauses, want %d", exists(rec), pauses, want)
 				}
 				if files := entriesFiles(rec); len(files) != 0 {
 					t.Errorf("entries files %v left", files)
