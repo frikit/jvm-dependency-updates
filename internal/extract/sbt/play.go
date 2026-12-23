@@ -78,18 +78,6 @@ func playGoverns(constant, group, name string) bool {
 	return false
 }
 
-// playImport matches an import of PlayVersion's members:
-// play.core.PlayVersion._ or .* (Scala 3), .{a, b => c}, .name or .name as
-// n (Scala 3).
-var playImport = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*core\s*\.\s*PlayVersion\s*\.\s*(_|\*|\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*)(?:[ \t]+as[ \t]+([A-Za-z_][A-Za-z0-9_]*))?`)
-
-// playMember matches a member of PlayVersion named through the object.
-var playMember = regexp.MustCompile(`\bPlayVersion\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
-
-// playAlias matches an import that renames the object:
-// play.core.{PlayVersion => PV} or play.core.PlayVersion as PV (Scala 3).
-var playAlias = regexp.MustCompile(`\bimport\s+(?:_root_\s*\.\s*)?play\s*\.\s*core\s*\.\s*(?:\{([^}]*)\}|PlayVersion\s+as\s+([A-Za-z_][A-Za-z0-9_]*))`)
-
 // renamed splits a selector of an import ("a => b", "a as b", "a") into
 // the name it imports and the name it gives.
 func renamed(part string) (from, to string) {
@@ -103,83 +91,18 @@ func renamed(part string) (from, to string) {
 	return part, part
 }
 
-var scalaIdent = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*`)
-
-// playReferences returns the PlayVersion constants among names that the
-// Scala source src names outside comments and literals: PlayVersion.name
-// (also fully qualified), an import of the name, or the name after a
-// wildcard import.
-func playReferences(src string, names []string) map[string]bool {
-	code := scalaCode(src)
-	refs := map[string]bool{}
-	for _, m := range playMember.FindAllStringSubmatch(code, -1) {
-		refs[m[1]] = true
-	}
-	for _, m := range playAlias.FindAllStringSubmatch(code, -1) {
-		var aliases []string
-		if m[2] != "" {
-			aliases = append(aliases, m[2])
-		}
-		for _, part := range strings.Split(m[1], ",") {
-			if from, to := renamed(part); from == "PlayVersion" && to != "PlayVersion" && to != "_" {
-				aliases = append(aliases, to)
-			}
-		}
-		for _, a := range aliases {
-			member := regexp.MustCompile(`\b` + regexp.QuoteMeta(a) + `\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)`)
-			for _, mm := range member.FindAllStringSubmatch(code, -1) {
-				refs[mm[1]] = true
-			}
-		}
-	}
-	words := map[string]bool{}
-	wildcard := false
-	for _, m := range playImport.FindAllStringSubmatch(code, -1) {
-		switch sel := m[1]; {
-		case sel == "_" || sel == "*":
-			wildcard = true
-		case strings.HasPrefix(sel, "{"):
-			// The names imported: {pekkoVersion => pv, current as c}.
-			for _, part := range strings.Split(strings.Trim(sel, "{}"), ",") {
-				if name, _ := renamed(part); name == "_" || name == "*" {
-					wildcard = true
-				} else {
-					refs[name] = true
-				}
-			}
-		default:
-			refs[sel] = true
-		}
-	}
-	if wildcard {
-		for _, w := range scalaIdent.FindAllString(code, -1) {
-			words[w] = true
-		}
-	}
-	out := map[string]bool{}
-	for _, n := range names {
-		if refs[n] || words[n] {
-			out[n] = true
-		}
-	}
-	return out
-}
-
-// scalaCode returns src without its comments (// and /* */, nested as in
-// Scala) and the text of its literals: a string becomes "" and a
-// character ' '. An interpolated string (s"...", f"...") is kept whole, as
-// ${...} in it is code.
-func scalaCode(src string) string { return scalaSource(src, keepCode) }
-
-// The modes of scalaSource.
+// The modes of scalaSource; comments are always left out (// and /* */,
+// nested as in Scala).
 const (
-	// keepCode empties literals, interpolated strings excepted.
-	keepCode = iota
 	// keepLiterals keeps every literal.
-	keepLiterals
+	keepLiterals = iota
 	// blankLiterals blanks the text of every literal, its quotes kept: the
 	// result has the offsets of keepLiterals'.
 	blankLiterals
+	// blankPlain blanks the text of every literal but an interpolated
+	// string (s"...", f"..."), whose ${...} is code; offsets as
+	// keepLiterals'.
+	blankPlain
 )
 
 // blank returns the literal lit with the text between its first and last
@@ -195,15 +118,13 @@ func blank(lit string) string {
 // says.
 func scalaSource(src string, mode int) string {
 	var b strings.Builder
-	// literal writes src[i:end], a string literal, or "" for it.
+	// literal writes src[i:end], a string literal, as mode says.
 	literal := func(i, end int) {
-		switch {
-		case mode == blankLiterals:
-			b.WriteString(blank(src[i:end]))
-		case mode == keepLiterals || i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1]))):
+		interpolated := i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1])))
+		if mode == keepLiterals || mode == blankPlain && interpolated {
 			b.WriteString(src[i:end])
-		default:
-			b.WriteString(`""`)
+		} else {
+			b.WriteString(blank(src[i:end]))
 		}
 	}
 	for i := 0; i < len(src); {
@@ -243,13 +164,10 @@ func scalaSource(src string, mode int) string {
 					j++
 				}
 			}
-			switch mode {
-			case keepLiterals:
+			if mode == keepLiterals {
 				b.WriteString(src[i:min(j+1, len(src))])
-			case blankLiterals:
+			} else {
 				b.WriteString(blank(src[i:min(j+1, len(src))]))
-			default:
-				b.WriteString("' '")
 			}
 			i = min(j+1, len(src))
 		case strings.HasPrefix(src[i:], "//"):
@@ -432,12 +350,15 @@ func markPlay(p *model.Project, dir string, raw *rawExport) {
 type playFile struct {
 	playSource
 	// lits is the file without comments; mask is lits with the text of
-	// its literals blanked, at the same offsets.
-	lits, mask string
-	// pkg is the package of a .scala file.
-	pkg []string
-	// blocks are the bodies in braces (and Scala 3's indented template
-	// bodies), in the order of their starts.
+	// its literals blanked, at the same offsets; code is mask with its
+	// interpolated strings kept.
+	lits, mask, code string
+	// pkg is the package of a .scala file; pkgs the package each of its
+	// package clauses opens (package a.b, then package c: a.b and a.b.c).
+	pkg  []string
+	pkgs [][]string
+	// blocks are the bodies in braces (and Scala 3's indented bodies), in
+	// the order of their starts.
 	blocks  []playBlock
 	imports []playImportClause
 	// stmts are the top-level statements of a .sbt file sbt loads for a
@@ -480,10 +401,12 @@ var packageClause = regexp.MustCompile(`(?m)^[ \t]*package[ \t]+([A-Za-z_][A-Za-
 var importKeyword = regexp.MustCompile(`\bimport\b`)
 
 func newPlayFile(src playSource) playFile {
-	f := playFile{playSource: src, lits: scalaSource(src.text, keepLiterals), mask: scalaSource(src.text, blankLiterals)}
+	f := playFile{playSource: src, lits: scalaSource(src.text, keepLiterals), mask: scalaSource(src.text, blankLiterals),
+		code: scalaSource(src.text, blankPlain)}
 	if src.scala {
 		for _, m := range packageClause.FindAllStringSubmatch(f.mask, -1) {
 			f.pkg = append(f.pkg, splitPath(m[1])...)
+			f.pkgs = append(f.pkgs, slices.Clone(f.pkg))
 		}
 	}
 	f.blocks = playBlocks(f.mask)
@@ -610,6 +533,50 @@ var templateHead = regexp.MustCompile(`\b(object|class|trait|enum)\s+([A-Za-z_][
 // with an indented body: object Versions:
 var indentedTemplate = regexp.MustCompile(`(?m)^([ \t]*)(?:[a-z]+[ \t]+)*(object|class|trait|enum)[ \t]+([A-Za-z_][A-Za-z0-9_]*)\b[^\n={]*:[ \t]*\r?$`)
 
+// indentedBody matches a line that ends in a definition's '=', not in an
+// operator (:=, +=, ==), whose body may be the lines indented deeper
+// (Scala 3): def pinned: String =, or ") =" after parameters on lines.
+var indentedBody = regexp.MustCompile(`(?m)^([ \t]*)(?:[^ \t\r\n][^\n]*?)?[^=!<>:+\-*/%&|^~ \t\r\n][ \t]*=[ \t]*\r?$`)
+
+// indentedEnd returns the end of the indented body that starts at s[start:],
+// the end of a line whose indentation is indent: the lines after, while
+// blank or indented deeper. The body ends early at a bracket it does not
+// open, and goes on to close one it opens.
+func indentedEnd(s string, start, indent int) int {
+	end := start
+	for end < len(s) {
+		next := strings.IndexByte(s[end+1:], '\n')
+		if next < 0 {
+			next = len(s)
+		} else {
+			next += end + 1
+		}
+		line := s[end+1 : next]
+		if strings.TrimSpace(line) != "" && len(line)-len(strings.TrimLeft(line, " \t")) <= indent {
+			break
+		}
+		end = next
+	}
+	depth := 0
+	for i := start; i < len(s) && (i < end || depth > 0); i++ {
+		switch s[i] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth == 0 {
+				return i
+			}
+			if depth--; depth == 0 && i >= end {
+				return i + 1
+			}
+		}
+	}
+	if depth > 0 {
+		return len(s)
+	}
+	return end
+}
+
 // playBlocks returns the bodies of s, a source without the text of its
 // literals, with their parents.
 func playBlocks(s string) []playBlock {
@@ -646,26 +613,18 @@ func playBlocks(s string) []playBlock {
 		}
 	}
 	for _, m := range indentedTemplate.FindAllStringSubmatchIndex(s, -1) {
-		indent, end := m[3]-m[2], m[1]
-		// The body: the lines after, while indented deeper.
-		for end < len(s) {
-			next := strings.IndexByte(s[end+1:], '\n')
-			if next < 0 {
-				next = len(s)
-			} else {
-				next += end + 1
-			}
-			line := s[end+1 : next]
-			if strings.TrimSpace(line) != "" && len(line)-len(strings.TrimLeft(line, " \t")) <= indent {
-				break
-			}
-			end = next
-		}
-		b := playBlock{start: m[1], end: end, name: s[m[6]:m[7]], kind: 't', head: s[m[0]:m[1]]}
+		b := playBlock{start: m[1], end: indentedEnd(s, m[1], m[3]-m[2]), name: s[m[6]:m[7]], kind: 't', head: s[m[0]:m[1]]}
 		if s[m[4]:m[5]] == "object" {
 			b.kind = 'o'
 		}
 		blocks = append(blocks, b)
+	}
+	// The indented body of a def or val (Scala 3) is a block: its vals are
+	// not the object's.
+	for _, m := range indentedBody.FindAllStringSubmatchIndex(s, -1) {
+		if end := indentedEnd(s, m[1], m[3]-m[2]); end > m[1] {
+			blocks = append(blocks, playBlock{start: m[1], end: end, kind: 'b'})
+		}
 	}
 	slices.SortStableFunc(blocks, func(a, b playBlock) int { return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end)) })
 	var stack []int
@@ -722,15 +681,15 @@ func (f *playFile) owner(b int) ([]string, bool) {
 	return append(slices.Clone(f.pkg), names...), true
 }
 
-// visible returns the import clauses in effect at offset o: those of the
-// blocks around it, before it. sbt hoists the top-level imports of a .sbt
-// file, so they hold in all of it.
-func (f *playFile) visible(o int) []playImportClause {
-	var out []playImportClause
+// visible returns the indexes of the import clauses in effect at offset o,
+// among the first n: those of the blocks around it, before it. sbt hoists
+// the top-level imports of a .sbt file, so they hold in all of it.
+func (f *playFile) visible(o, n int) []int {
+	var out []int
 	at := f.blockAt(o)
-	for _, c := range f.imports {
+	for k, c := range f.imports[:n] {
 		if f.within(at, c.block) && (c.at < o || c.block < 0 && !f.scala) {
-			out = append(out, c)
+			out = append(out, k)
 		}
 	}
 	return out
@@ -747,14 +706,24 @@ func (f *playFile) gives(o, mod int) bool {
 	return true
 }
 
+// lineIndent returns the indentation of the line of s that has offset i.
+func lineIndent(s string, i int) int {
+	k := strings.LastIndexByte(s[:i], '\n') + 1
+	return skipBlank(s, k, false) - k
+}
+
 // sbtStatements returns the top-level statements of s, a .sbt file without
 // the text of its literals: a line at depth 0 starts one unless it or the
-// line before continues an expression.
+// line before continues an expression, or it is in the indented body of a
+// definition (Scala 3: def deps =, then the lines indented deeper).
 func sbtStatements(s string) [][2]int {
 	var out [][2]int
 	depth, start := 0, skipBlank(s, 0, true)
 	// last and prev are the last two bytes that are not blank.
 	var last, prev byte
+	// body is set once a line of the statement ends in a definition's '='
+	// or a template's ':'.
+	body := false
 	for i := 0; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '(', '[', '{':
@@ -768,13 +737,15 @@ func sbtStatements(s string) [][2]int {
 			j := skipBlank(s, i, true)
 			// A line that ends in .* is a Scala 3 wildcard import.
 			wildcard := last == '*' && prev == '.'
-			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || !wildcard && last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 {
+			body = body || last == ':' || last == '=' && strings.IndexByte("=!<>:+-*/%&|^~", prev) < 0
+			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || !wildcard && last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 ||
+				body && lineIndent(s, j) > lineIndent(s, start) {
 				continue
 			}
 			if strings.TrimSpace(s[start:i]) != "" {
 				out = append(out, [2]int{start, i})
 			}
-			start, i = j, j-1
+			start, i, body = j, j-1, false
 			continue
 		}
 		if c := s[i]; c != ' ' && c != '\t' && c != '\r' && c != '\n' {
@@ -806,14 +777,27 @@ var buildScope = regexp.MustCompile(`\b(?:ThisBuild|Global|Zero|inThisBuild|inSc
 // core (sbt 1).
 var scopeAxis = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_]*)|` + "(`[^`\n]+`)" + `)\s*/|\bin\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)`)
 
+// definedName matches the name a lazy val defines: lazy val core = ...
+var definedName = regexp.MustCompile(`^lazy\s+val\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)\s*[:=]`)
+
 // attribute splits each .sbt file that sbt loads for a folder into its
 // statements and sets the projects (modules, indexes of raw's) each gives
-// settings to, as sbt does: a project definition (lazy val core = project)
-// its own project's, any other statement the projects based in the
-// folder (on sbt 2, any project for the root folder's). A statement that names the build or another project's scope, a
-// val or def (which other statements of the file may use) and anything
-// jvmup cannot place give settings to any project.
-func attribute(files []playFile, raw *rawExport, modules []int) {
+// settings to, as sbt does (observed with sbt 1.11.7 and 2.1.1):
+//   - a project definition (lazy val core = project) its own project's;
+//   - any other statement the projects based in the folder; with sbt 2, a
+//     statement of the build's own folder any project's (sbt 2 gives them
+//     to every project);
+//   - a val, def or import, which holds in its file only, the projects
+//     the file's statements give settings to: the folder's and those the
+//     file defines (also a lazy val named as a project, made by code jvmup
+//     does not read). It is any project's when the file has a statement
+//     jvmup cannot place or one (a val too) that names the build or
+//     another project's scope, or a project of the build has no
+//     definition jvmup can find (one made by code of project/, say).
+//
+// A statement that names the build or another project's scope and
+// anything jvmup cannot place give settings to any project.
+func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 	byName := map[string]int{}
 	for _, i := range modules {
 		byName[raw.Modules[i].Name] = i
@@ -834,46 +818,102 @@ func attribute(files []playFile, raw *rawExport, modules []int) {
 			}
 		}
 	}
-	// sbt 2 gives the bare settings of the root folder's .sbt files to every
-	// subproject; sbt 1 gives them to the root project only.
 	sbt2 := strings.HasPrefix(raw.SbtVersion, "2.")
+	// defined are the projects whose definition jvmup found; plain the
+	// vals and defs of each file and users the projects its other
+	// statements give settings to, nil when one gives them to any.
+	defined := map[int]bool{}
+	plain := make([][]int, len(files))
+	users := make([][]int, len(files))
 	for k := range files {
 		f := &files[k]
 		var based []int
-		rootFolder := false
 		for _, i := range modules {
 			if sameFolder(raw.Modules[i].Base, f.folder) {
 				based = append(based, i)
-				rootFolder = rootFolder || raw.Modules[i].Root
+			}
+		}
+		bare := based
+		if sbt2 && sameFolder(f.folder, base) {
+			bare = nil
+		}
+		users[k] = append([]int{}, based...)
+		use := func(p []int) {
+			if p == nil {
+				users[k] = nil
+			} else if users[k] != nil {
+				users[k] = append(users[k], p...)
 			}
 		}
 		for j := range f.stmts {
 			s := &f.stmts[j]
 			text := f.mask[s.start:s.end]
+			def := definitionStmt.MatchString(text)
 			if buildScope.MatchString(text) || slices.ContainsFunc(scopeAxis.FindAllStringSubmatch(text, -1), func(m []string) bool {
 				// A quoted name is a project's, or one jvmup cannot tell.
 				return projects[m[1]] || m[2] != "" || projects[strings.Trim(m[3], "`")] || strings.HasPrefix(m[3], "`")
 			}) {
+				// A val may carry such a setting to the file's statements.
+				use(nil)
 				continue
 			}
 			if m := projectDef.FindStringSubmatchIndex(text); m != nil {
 				id := strings.Trim(text[m[2]:m[3]], "`")
 				if m[4] < 0 {
 					// Project("id", ...): the id is a literal.
-					lit := projectID.FindStringSubmatch(f.lits[s.start+m[1]:])
-					if lit == nil {
-						continue
+					if lit := projectID.FindStringSubmatch(f.lits[s.start+m[1]:]); lit != nil {
+						id = lit[1]
+					} else {
+						id = ""
 					}
-					id = lit[1]
 				}
 				if i, ok := byName[id]; ok {
 					s.projects = []int{i}
+					defined[i] = true
 				}
+				use(s.projects)
 				continue
 			}
-			if !definitionStmt.MatchString(text) && len(based) > 0 && !(sbt2 && rootFolder) {
-				s.projects = based
+			switch {
+			case !def:
+				s.projects = bare
+				if len(bare) == 0 {
+					s.projects = nil
+				}
+				use(s.projects)
+			case strings.HasPrefix(text, "import"):
+				// An import holds in its file only.
+				plain[k] = append(plain[k], j)
+			default:
+				// A lazy val named as a project is its definition, by code
+				// jvmup does not read (lazy val core = module("core")): the
+				// file gives that project settings, and the statement may
+				// give them to any.
+				if m := definedName.FindStringSubmatch(text); m != nil {
+					if i, ok := byName[strings.Trim(m[1], "`")]; ok {
+						defined[i] = true
+						use([]int{i})
+						continue
+					}
+				}
+				plain[k] = append(plain[k], j)
 			}
+		}
+	}
+	for _, i := range modules {
+		// sbt makes the root project itself when the build defines none.
+		if !defined[i] && !raw.Modules[i].Root {
+			return
+		}
+	}
+	for k := range files {
+		if len(users[k]) == 0 {
+			continue
+		}
+		slices.Sort(users[k])
+		p := slices.Compact(users[k])
+		for _, j := range plain[k] {
+			files[k].stmts[j].projects = p
 		}
 	}
 }
@@ -913,6 +953,12 @@ type playSrc struct {
 	// memo holds the constant each def resolves to ("" for none); one
 	// being resolved is in it as "\x00".
 	memo map[int]string
+	// known are the paths of the objects and packages of the sources;
+	// clauses the paths each import clause names (clausePaths).
+	known   map[string]bool
+	clauses map[[2]int][][]string
+	// refs are where the sources name a constant (references).
+	refs []playRef
 }
 
 // playDef is a val or def of the sources: its file, block and the offset
@@ -931,8 +977,19 @@ var definition = regexp.MustCompile(`\b(?:val|var|def)\s+([A-Za-z_][A-Za-z0-9_]*
 // index records the vals and defs of the sources.
 func (s *playSrc) index() {
 	s.defs, s.byName, s.memo = nil, map[string][]int{}, map[int]string{}
+	s.known, s.clauses, s.refs = map[string]bool{}, map[[2]int][][]string{}, nil
 	for i := range s.files {
 		f := &s.files[i]
+		for b, k := range f.blocks {
+			if path, ok := f.owner(b); ok && k.kind == 'o' {
+				for n := range path {
+					s.known[strings.Join(path[:n+1], ".")] = true
+				}
+			}
+		}
+		for n := range f.pkg {
+			s.known[strings.Join(f.pkg[:n+1], ".")] = true
+		}
 		for _, m := range definition.FindAllStringSubmatchIndex(f.mask, -1) {
 			d := playDef{file: i, block: f.blockAt(m[0]), at: m[4], expr: expression(f.lits[m[4]:])}
 			d.path, d.member = f.owner(d.block)
@@ -1029,7 +1086,8 @@ func (s *playSrc) resolveDef(i int) (string, bool) {
 
 // isPlay reports whether the path qual names Play's play.core.PlayVersion:
 // in full, or as PlayVersion where no object of the sources outside
-// play.core has that name.
+// play.core has that name. qual has its imported first name replaced
+// (unalias).
 func (s *playSrc) isPlay(qual []string) bool {
 	if len(qual) > 0 && qual[0] == "_root_" {
 		qual = qual[1:]
@@ -1042,7 +1100,8 @@ func (s *playSrc) isPlay(qual []string) bool {
 	}
 	for _, f := range s.files {
 		for b, k := range f.blocks {
-			if path, ok := f.owner(b); ok && k.kind == 'o' && k.name == "PlayVersion" && !slices.Equal(path, []string{"play", "core", "PlayVersion"}) {
+			// A local object (in a block or a def body) counts too.
+			if path, ok := f.owner(b); k.kind == 'o' && k.name == "PlayVersion" && (!ok || !slices.Equal(path, []string{"play", "core", "PlayVersion"})) {
 				return false
 			}
 		}
@@ -1050,36 +1109,99 @@ func (s *playSrc) isPlay(qual []string) bool {
 	return true
 }
 
-// qualified returns the defs that the path qual and name, at offset at of
-// file f, names: first those of an object that a visible wildcard import,
-// an enclosing object or the top level brings by that path, else any
-// object whose path ends with qual.
-func (s *playSrc) qualified(f, at int, qual []string, name string) []playCand {
-	file := &s.files[f]
-	var prefixes [][]string
-	for _, c := range file.visible(at) {
-		if c.wildcard && !c.selected[qual[0]] {
-			prefixes = append(prefixes, c.qual)
+// unalias returns qual with its first name replaced by the path that a
+// visible import of that name (among the first n clauses of the file)
+// gives it, itself unaliased: PV.x after import play.core.{PlayVersion =>
+// PV} is play.core.PlayVersion.x.
+func (f *playFile) unalias(at int, qual []string, n int) []string {
+	for _, k := range f.visible(at, n) {
+		c := f.imports[k]
+		if from, ok := c.names[qual[0]]; ok {
+			return slices.Concat(f.unalias(c.at, c.qual, k), []string{from}, qual[1:])
 		}
+	}
+	return qual
+}
+
+// objectPaths returns the paths of the objects and packages of the sources
+// that the path qual, at offset at of file f, may name, as Scala binds its
+// first name: an import of that name; else a member of an enclosing
+// object, of the file's package (each package clause's), a top-level
+// name, one a wildcard import brings or, in a .sbt file, an AutoPlugin
+// object, which sbt imports by name, and a member of its autoImport. Only
+// the first n import clauses of f count. A path that names nothing of the
+// sources is left out.
+func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
+	file := &s.files[f]
+	var out [][]string
+	add := func(prefix []string, qual ...string) {
+		p := slices.Concat(prefix, qual)
+		if s.known[strings.Join(p, ".")] && !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, p) }) {
+			out = append(out, p)
+		}
+	}
+	if qual[0] == "_root_" {
+		add(nil, qual[1:]...)
+		return out
+	}
+	visible := file.visible(at, n)
+	named := false
+	for _, k := range visible {
+		if from, ok := file.imports[k].names[qual[0]]; ok {
+			named = true
+			for _, p := range s.clausePaths(f, k) {
+				add(p, slices.Concat([]string{from}, qual[1:])...)
+			}
+		}
+	}
+	if named {
+		// An import of the name hides the others.
+		return out
 	}
 	for b := file.blockAt(at); b >= 0; b = file.blocks[b].parent {
 		if path, ok := file.owner(b); ok && file.blocks[b].kind == 'o' {
-			prefixes = append(prefixes, path)
+			add(path, qual...)
 		}
 	}
-	prefixes = append(prefixes, file.pkg, nil)
-	cands := s.members(f, qual, name)
-	var exact []playCand
-	for _, c := range cands {
-		path := s.defs[c.def].path
-		if slices.ContainsFunc(prefixes, func(p []string) bool { return slices.Equal(path, slices.Concat(p, qual)) }) {
-			exact = append(exact, c)
+	for _, p := range file.pkgs {
+		add(p, qual...)
+	}
+	add(nil, qual...)
+	for _, k := range visible {
+		if c := file.imports[k]; c.wildcard && !c.selected[qual[0]] {
+			for _, p := range s.clausePaths(f, k) {
+				add(p, qual...)
+			}
 		}
 	}
-	if len(exact) > 0 {
-		return exact
+	if !file.scala {
+		for _, g := range s.files {
+			for b, k := range g.blocks {
+				path, ok := g.owner(b)
+				switch {
+				case !ok || !g.scala:
+				case k.parent < 0 && k.kind == 'o' && k.name == qual[0] && strings.Contains(k.head, "AutoPlugin"):
+					add(path[:len(path)-1], qual...)
+				case g.autoImport(b):
+					add(path, qual...)
+				}
+			}
+		}
 	}
-	return cands
+	return out
+}
+
+// clausePaths returns the paths of the sources that the path of import
+// clause k of file f may name, as the clauses before it bind it.
+func (s *playSrc) clausePaths(f, k int) [][]string {
+	key := [2]int{f, k}
+	if p, ok := s.clauses[key]; ok {
+		return p
+	}
+	c := s.files[f].imports[k]
+	p := s.objectPaths(f, c.at, c.qual, k)
+	s.clauses[key] = p
+	return p
 }
 
 // autoImport reports whether block b is the autoImport object of an
@@ -1089,13 +1211,13 @@ func (f *playFile) autoImport(b int) bool {
 	return k.name == "autoImport" && k.kind == 'o' && k.parent >= 0 && f.blocks[k.parent].kind == 'o' && strings.Contains(f.blocks[k.parent].head, "AutoPlugin")
 }
 
-// members returns the defs named name in the object that the path qual
-// names, as seen from file f: a .sbt file's own are only its own.
-func (s *playSrc) members(f int, qual []string, name string) []playCand {
+// members returns the defs named name in the objects or packages that
+// paths name, as seen from file f: a .sbt file's own are only its own.
+func (s *playSrc) members(f int, paths [][]string, name string) []playCand {
 	var out []playCand
 	for _, i := range s.byName[name] {
 		d := s.defs[i]
-		if d.member && d.block >= 0 && (d.file == f || s.files[d.file].scala) && len(d.path) >= len(qual) && slices.Equal(d.path[len(d.path)-len(qual):], qual) {
+		if d.member && len(d.path) > 0 && (d.file == f || s.files[d.file].scala) && slices.ContainsFunc(paths, func(p []string) bool { return slices.Equal(d.path, p) }) {
 			out = append(out, playCand{def: i})
 		}
 	}
@@ -1121,21 +1243,16 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	file := &s.files[f]
 	segs := strings.Split(expr, ".")
 	name := segs[len(segs)-1]
+	all := len(file.imports)
+	visible := file.visible(at, all)
 	if len(segs) > 1 {
 		qual := segs[:len(segs)-1]
-		// An imported or renamed object: PV.x after import
-		// play.core.{PlayVersion => PV}.
-		for _, c := range file.visible(at) {
-			if from, ok := c.names[qual[0]]; ok {
-				qual = slices.Concat(c.qual, []string{from}, qual[1:])
-				break
-			}
-		}
-		if s.isPlay(qual) {
+		// Play's object, also imported or renamed.
+		if s.isPlay(file.unalias(at, qual, all)) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
-		return s.agree(s.qualified(f, at, qual, name))
+		return s.agree(s.members(f, s.objectPaths(f, at, qual, all), name))
 	}
 	for b := file.blockAt(at); ; b = file.blocks[b].parent {
 		var cands []playCand
@@ -1151,16 +1268,16 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 			break
 		}
 	}
-	visible := file.visible(at)
 	named := false
 	var cands []playCand
-	for _, c := range visible {
+	for _, k := range visible {
+		c := file.imports[k]
 		if from, ok := c.names[name]; ok {
 			named = true
-			if s.isPlay(c.qual) {
+			if s.isPlay(file.unalias(c.at, c.qual, k)) {
 				cands = append(cands, playCand{constant: from, def: -1})
 			} else {
-				cands = append(cands, s.members(f, c.qual, from)...)
+				cands = append(cands, s.members(f, s.clausePaths(f, k), from)...)
 			}
 		}
 	}
@@ -1168,16 +1285,17 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		// An import of the name from elsewhere hides the wildcards.
 		return s.agree(cands)
 	}
-	for _, c := range visible {
+	for _, k := range visible {
+		c := file.imports[k]
 		if !c.wildcard || c.selected[name] {
 			continue
 		}
-		if s.isPlay(c.qual) {
+		if s.isPlay(file.unalias(c.at, c.qual, k)) {
 			if _, ok := s.constants[name]; ok {
 				cands = append(cands, playCand{constant: name, def: -1})
 			}
 		} else {
-			cands = append(cands, s.members(f, c.qual, name)...)
+			cands = append(cands, s.members(f, s.clausePaths(f, k), name)...)
 		}
 	}
 	if len(cands) > 0 {
@@ -1189,11 +1307,90 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		if !other.scala || d.file == f || !d.member {
 			continue
 		}
-		if d.block < 0 || !file.scala && other.autoImport(d.block) {
+		// A top-level definition of the empty package or of the file's.
+		top := d.block < 0 && (len(d.path) == 0 || slices.ContainsFunc(file.pkgs, func(p []string) bool { return slices.Equal(p, d.path) }))
+		if top || d.block >= 0 && !file.scala && other.autoImport(d.block) {
 			cands = append(cands, playCand{def: i})
 		}
 	}
 	return s.agree(cands)
+}
+
+// newPlaySrc reads sources, the definition of the build based in base whose
+// projects are modules (indexes of raw's), for Play's constants.
+func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, modules []int, base string) *playSrc {
+	src := &playSrc{constants: constants}
+	for _, s := range sources {
+		src.files = append(src.files, newPlayFile(s))
+	}
+	attribute(src.files, raw, modules, base)
+	src.index()
+	return src
+}
+
+// playRef is where the sources name a PlayVersion constant: the file, the
+// offset and the constant.
+type playRef struct {
+	file, at int
+	constant string
+}
+
+// pathExpr matches a name or a path: Versions.pekko, PlayVersion . current.
+var pathExpr = regexp.MustCompile(`[A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*`)
+
+// references returns where the sources name a PlayVersion constant: a
+// name or path, outside comments and literals (in an interpolated string
+// too), that resolve binds to one (PlayVersion.x, a name imported from it,
+// a val or def that holds one).
+func (s *playSrc) references() []playRef {
+	if s.refs != nil {
+		return s.refs
+	}
+	s.refs = []playRef{}
+	// The names that may stand for a constant: the constants', the vals'
+	// and defs', and those imports give.
+	names := map[string]bool{}
+	for n := range s.constants {
+		names[n] = true
+	}
+	for n := range s.byName {
+		names[n] = true
+	}
+	for _, f := range s.files {
+		for _, c := range f.imports {
+			for n := range c.names {
+				names[n] = true
+			}
+		}
+	}
+	for i := range s.files {
+		code := s.files[i].code
+		for _, m := range pathExpr.FindAllStringIndex(code, -1) {
+			if m[0] > 0 && (identByte(code[m[0]-1]) || code[m[0]-1] == '.') {
+				continue
+			}
+			// The path, else its start: PlayVersion.current.trim.
+			segs := splitPath(code[m[0]:m[1]])
+			for n := len(segs); n > 0; n-- {
+				if !names[segs[n-1]] {
+					continue
+				}
+				if c, ok := s.resolve(i, m[0], strings.Join(segs[:n], ".")); ok {
+					s.refs = append(s.refs, playRef{i, m[0], c})
+					break
+				}
+			}
+		}
+	}
+	return s.refs
+}
+
+// referenced reports whether the sources name the constant where it may be
+// in the settings of the project with index mod.
+func (s *playSrc) referenced(constant string, mod int) bool {
+	return slices.ContainsFunc(s.references(), func(r playRef) bool {
+		return r.constant == constant && s.files[r.file].gives(r.at, mod)
+	})
 }
 
 // twirlKey matches sbt-twirl's setting as a version: twirlVersion.value.
@@ -1213,10 +1410,11 @@ var twirlKey = regexp.MustCompile(`^(?:TwirlKeys\.)?twirlVersion\.value$`)
 // twirlVersion are the plugin's, when that is the version sbt-twirl
 // sets itself (not one the build set). A module is managed only when every
 // declaration that may give it its version holds a constant of that value:
-// a literal of it or an expression jvmup cannot follow, in any project,
-// keeps it checked. Otherwise, for one the sources name
-// without a declaration jvmup can follow (a helper), a constant the
-// sources name marks the modules of its family (playGoverns) at its value.
+// a literal of it or an expression jvmup cannot follow, where it may be
+// the project's, keeps it checked. Otherwise, for one the sources name
+// without a declaration jvmup can follow (a helper), a constant that
+// sources name where it may be the project's (references) marks the
+// modules of its family (playGoverns) at its value.
 func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []int, sources []playSource) {
 	constants := map[string]string{}
 	var names []string
@@ -1228,16 +1426,7 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 		}
 	}
 	slices.Sort(names)
-	src := &playSrc{constants: constants}
-	referenced := map[string]bool{}
-	for _, s := range sources {
-		src.files = append(src.files, newPlayFile(s))
-		for n := range playReferences(s.text, names) {
-			referenced[n] = true
-		}
-	}
-	attribute(src.files, raw, modules)
-	src.index()
+	src := newPlaySrc(constants, sources, raw, modules, b.base)
 	plugin := playPlugin(b.meta)
 	owner := func(n string) string {
 		if plugin != "" {
@@ -1290,7 +1479,7 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 			}
 		}
 		for _, n := range names {
-			if referenced[n] && d.Version == constants[n] && playGoverns(n, d.Group, name) {
+			if d.Version == constants[n] && playGoverns(n, d.Group, name) && src.referenced(n, mod) {
 				return owner(n)
 			}
 		}
