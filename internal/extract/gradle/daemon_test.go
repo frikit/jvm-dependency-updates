@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
@@ -32,22 +33,8 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	// Read before GRADLE_USER_HOME points at the temporary one.
-	developerHome := os.Getenv("GRADLE_USER_HOME")
-	if developerHome == "" {
-		if home, err := os.UserHomeDir(); err == nil {
-			developerHome = filepath.Join(home, ".gradle")
-		}
-	}
-	root, err := os.MkdirTemp("", "jvmup-gradle-daemon-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Best effort: on Windows a daemon that did not stop holds its files.
-	t.Cleanup(func() { os.RemoveAll(root) })
-	if err := testcache.RemoveAtExit(root, "."); err != nil {
-		t.Logf("%s is left if the test process ends early: %v", root, err)
-	}
+	root := extracttest.TempDir(t, "jvmup-gradle-daemon-")
 	userHome, dir := filepath.Join(root, "home"), filepath.Join(root, "project")
 	t.Setenv("GRADLE_USER_HOME", userHome)
 	// JVM options of the developer's that would point Gradle at another
@@ -70,31 +57,7 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	if out, err := gen.CombinedOutput(); err != nil {
 		t.Fatalf("gradle wrapper: %v\n%s", err, out)
 	}
-	props := filepath.Join(dir, "gradle", "wrapper", "gradle-wrapper.properties")
-	data, err := os.ReadFile(props)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m := regexp.MustCompile(`(?m)^distributionUrl=.*/gradle-([^/]+)-(?:bin|all)\.zip\s*$`).FindSubmatch(data)
-	if m == nil {
-		t.Fatalf("no distributionUrl in %s:\n%s", props, data)
-	}
-	version := string(m[1])
-	src := gradleDistribution(developerHome, version)
-	if src == "" {
-		t.Skipf("no Gradle %s distribution to copy (in %s or behind the gradle on PATH); this test downloads none", version, filepath.Join(developerHome, "wrapper", "dists"))
-	}
-	// A host that does not resolve: should the copy not be found, the
-	// wrapper fails at once rather than downloading.
-	url := "https://gradle.invalid/distributions/gradle-" + version + "-bin.zip"
-	props2 := regexp.MustCompile(`(?m)^distributionUrl=.*$`).ReplaceAllLiteral(data, []byte("distributionUrl="+strings.ReplaceAll(url, ":", `\:`)))
-	props2 = regexp.MustCompile(`(?m)^distributionSha256Sum=.*\n?`).ReplaceAllLiteral(props2, nil)
-	if err := os.WriteFile(props, props2, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	dist := filepath.Join(userHome, "wrapper", "dists", "gradle-"+version+"-bin", distributionHash(url))
-	copyDistribution(t, src, filepath.Join(dist, "gradle-"+version))
-	writeFiles(t, dist, map[string]string{"gradle-" + version + "-bin.zip.ok": ""})
+	seedWrapper(t, dir, userHome)
 
 	wrapper, _ := gradleCommand(dir, "", runtime.GOOS)
 	gradlew := func(arg string) string {

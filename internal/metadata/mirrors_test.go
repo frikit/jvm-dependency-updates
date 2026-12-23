@@ -502,7 +502,9 @@ func TestWrapperCheckMirror(t *testing.T) {
 
 // Pants runs coursier with an empty environment: COURSIER_MIRRORS,
 // COURSIER_CREDENTIALS and SCALA_CLI_CONFIG do not reach it, while the
-// properties of [coursier].jvm_options do (Pants 2.34 sources).
+// properties of [coursier].jvm_options do (Pants 2.34 sources): the
+// scala-cli configuration's proxy and repositories.credentials come from
+// -Dscala-cli.config there, never from SCALA_CLI_CONFIG (#135).
 func TestPantsCoursierEnvironment(t *testing.T) {
 	clearProxyEnv(t)
 	home, dir := t.TempDir(), t.TempDir()
@@ -511,7 +513,8 @@ func TestPantsCoursierEnvironment(t *testing.T) {
 	writeFiles(t, dir, map[string]string{
 		"env-mirror.properties":  "a.from=https://repo1.maven.org/maven2\na.to=https://env-mirror.example.com/m2\n",
 		"prop-mirror.properties": "a.from=https://repo1.maven.org/maven2\na.to=https://prop-mirror.example.com/m2\n",
-		"cli.json":               `{"httpProxy": {"address": "http://cli-proxy.example.com:3128"}}`,
+		"cli.json": `{"httpProxy": {"address": "http://cli-proxy.example.com:3128"},
+  "repositories": {"credentials": [{"host": "cli.example.com", "user": "value:u", "password": "value:cli-secret"}]}}`,
 	})
 	t.Setenv("COURSIER_MIRRORS", envMirrors)
 	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(dir, "cli.json"))
@@ -560,6 +563,9 @@ func TestPantsCoursierEnvironment(t *testing.T) {
 	}
 	if r, _ := s.route(central, ""); r.http == nil || r.http.proxy.Host != "cli-proxy.example.com:3128" {
 		t.Errorf("pants: -Dscala-cli.config proxy not used: %+v", r)
+	}
+	if len(s.coursier) != 1 || s.coursier[0].source != scalaCliSource {
+		t.Errorf("pants: -Dscala-cli.config repositories.credentials not read: %+v", s.coursier)
 	}
 	// rules_jvm_external: -Dscala-cli.config in COURSIER_OPTS.
 	t.Setenv("SCALA_CLI_CONFIG", "")

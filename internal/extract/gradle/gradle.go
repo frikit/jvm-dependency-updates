@@ -219,10 +219,9 @@ func registerSecrets(dir string) {
 		case m.Header != "":
 			// With the credentials of a scheme (Bearer t0ken) on their own.
 			redact.Credential(model.Credential{Headers: map[string]string{"header": m.Header}})
-		case m.Password != "":
+		case m.Password != "" || m.Username != "":
+			// A user alone is a token: masked, as Basic too (#135).
 			redact.Credentials(m.Username, m.Password)
-		case m.Username != "":
-			redact.Secret(m.Username)
 		default:
 			redact.Secret(m.Secret)
 		}

@@ -496,11 +496,12 @@ func TestIntegrationPlayVersion(t *testing.T) {
 // come from its jar, the owner from the plugin row, and the modules it
 // and sbt-twirl add are its own. Another project that writes play-server's
 // version keeps its own row, and the Play project's stays the plugin's; so
-// does lib's component on sbt 1, where the root folder's build.sbt writes
-// it for the root project only (whose folder sbt names its own way); sbt 2
-// injects that bare line into lib too, so lib's has its own there. A path names the
-// object of the val. Versions pinned: 3.0.12 has no sbt 2
-// build.
+// does lib's component, which the root folder's build.sbt writes for the
+// root project (whose folder sbt names its own way); sbt 2 gives that
+// statement to every project, so lib's is its own there. A path names the
+// object of the val; a local val of a def body is not the object's. A val
+// of lib's own build.sbt is lib's only. Versions pinned: 3.0.12 has no
+// sbt 2 build.
 func TestIntegrationPlayPlugin(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
@@ -513,6 +514,9 @@ lazy val web = (project in file(".")).enablePlugins(PlayScala).settings(
   libraryDependencies ++= Seq(guice, "org.playframework" %% "play-json" % "3.0.4"),
   libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion,
   libraryDependencies += "org.apache.pekko" %% "pekko-slf4j" % Versions.pekko,
+  libraryDependencies += "org.apache.pekko" %% "pekko-actor-typed" % Pinned.pekko,
+  libraryDependencies += "org.apache.pekko" %% "pekko-serialization-jackson" % Inherited.pekko,
+  libraryDependencies += "org.apache.pekko" %% "pekko-persistence" % Inherited.Nested.pekko,
   libraryDependencies += "org.apache.pekko" %% "pekko-testkit" % sys.props.getOrElse("jvmup.pekko", PlayVersion.pekkoVersion) % Test
 )
 
@@ -524,14 +528,27 @@ lazy val api = project.settings(libraryDependencies += "org.playframework" %% "p
 libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 `
 	versions := "object Versions { val pekko = play.core.PlayVersion.pekkoVersion }\nobject Other { val pekko = \"1.0.0\" }\n"
+	// A member inherited from a trait, and an object nested in it; sbt
+	// compiles no subfolder of project/, so its Versions is no second
+	// definition.
+	inherited := "trait PekkoVersions {\n  val pekko = play.core.PlayVersion.pekkoVersion\n  object Nested { val pekko = play.core.PlayVersion.pekkoVersion }\n}\nobject Inherited extends PekkoVersions\n"
+	// The def's local val would hide the import if it were the object's.
+	pinned := map[string]string{
+		"sbt 1": "object Pinned {\n  import play.core.PlayVersion._\n  def local: String = {\n    val pekkoVersion = \"1.0.0\"\n    pekkoVersion\n  }\n  val pekko = pekkoVersion\n}\n",
+		"sbt 2": "object Pinned:\n  import play.core.PlayVersion.*\n  def local: String =\n    val pekkoVersion = \"1.0.0\"\n    pekkoVersion\n  val pekko = pekkoVersion\n",
+	}
 	for _, tc := range []struct{ name, sbt, play string }{{"sbt 1", "1.11.7", "3.0.12"}, {"sbt 2", "2.1.1", "3.1.0-M9"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{
-				"project/build.properties": "sbt.version=" + tc.sbt + "\n",
-				"project/plugins.sbt":      `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
-				"project/Versions.scala":   versions,
-				"build.sbt":                strings.ReplaceAll(build, "@PLAY@", tc.play),
+				"project/build.properties":   "sbt.version=" + tc.sbt + "\n",
+				"project/plugins.sbt":        `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
+				"project/Versions.scala":     versions,
+				"project/Pinned.scala":       pinned[tc.name],
+				"project/Inherited.scala":    inherited,
+				"project/foo/Versions.scala": "object Versions { val pekko = \"1.0.0\" }\n",
+				"build.sbt":                  strings.ReplaceAll(build, "@PLAY@", tc.play),
+				"lib/build.sbt":              "val pinned = Seq(\"org.playframework\" %% \"play-server\" % \"" + tc.play + "\")\nlibraryDependencies ++= pinned\n",
 			})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
 			if err != nil {
@@ -544,9 +561,13 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 				"twirl-api_3": "plugin org.playframework:sbt-plugin (twirlVersion)",
 				// PlayImport components, in a Play project and in another.
 				"play-guice_3": play("current"), "play-caffeine-cache_3": play("current"),
-				"pekko-stream_3": play("pekkoVersion"), "pekko-slf4j_3": play("pekkoVersion"),
+				"pekko-stream_3": play("pekkoVersion"), "pekko-slf4j_3": play("pekkoVersion"), "pekko-actor-typed_3": play("pekkoVersion"),
+				"pekko-serialization-jackson_3": play("pekkoVersion"), "pekko-persistence_3": play("pekkoVersion"),
 				// A version jvmup cannot follow, and a module of its own.
 				"pekko-testkit_3": "", "play-json_3": "",
+			}
+			if tc.name == "sbt 2" {
+				want["play-caffeine-cache_3"] = ""
 			}
 			for artifact, owner := range want {
 				d := findIn(p, "web", artifact)
@@ -569,6 +590,9 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 			}
 			if d := findIn(p, "web", "play-caffeine-cache_3"); d == nil || d.ManagedBy != "" {
 				t.Errorf("web's play-caffeine-cache: %+v, want its own", d)
+			}
+			if d := findIn(p, "lib", "play-server_3"); d == nil || d.Version != tc.play || d.ManagedBy != "" {
+				t.Errorf("lib's play-server: %+v, want its own", d)
 			}
 		})
 	}

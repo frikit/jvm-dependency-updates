@@ -4,16 +4,19 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
+	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
 // Credentials and mirrors through real builds: each test writes a small sbt,
@@ -21,16 +24,13 @@ import (
 // from a local repository that requires Basic auth, exports it with the real
 // tool and checks the model with the credentials that tool's users keep.
 //
-// The JVM takes user.home from the user database, not from HOME (on Windows
-// it asks the OS for the profile folder), so a temporary HOME would hide
-// nothing from the build tools, while Mill's
-// launcher (mill.sh, mill.bat) keeps its download under HOME or
-// USERPROFILE and would download Mill again for every build. So the
-// build is exported in the developer's environment, with only the
-// credential sources the tool reads itself pointed at temporary files
+// Each build is exported with a temporary home, for jvmup and, as
+// -Duser.home, for the build tool's JVMs (exportEnv), with the credential
+// sources the tool reads itself pointed at temporary files
 // (GRADLE_USER_HOME, a Maven -s settings file in .mvn/maven.config), and
 // the model is then checked with a temporary home as the only source of
-// settings, as in credentials_test.go.
+// settings, as in credentials_test.go. sbt also runs with all its folders
+// in a temporary one (exportSbt).
 
 const (
 	privUser = "corp-reader-5d1e"
@@ -131,8 +131,10 @@ func integrationOnly(t *testing.T) {
 	// Neither the export nor the check may see the developer's credentials.
 	for _, kv := range os.Environ() {
 		k, _, _ := strings.Cut(kv, "=")
-		if k == "COURSIER_CREDENTIALS" || k == "COURSIER_CONFIG_DIR" || k == "GRADLE_USER_HOME" ||
-			strings.HasPrefix(k, "ORG_GRADLE_PROJECT_") || strings.HasPrefix(k, "JVMUP_REPO_") {
+		switch {
+		case k == "COURSIER_CREDENTIALS", k == "COURSIER_CONFIG_DIR", k == "GRADLE_USER_HOME", k == "SCALA_CLI_CONFIG",
+			k == "COURSIER_MIRRORS", k == "COURSIER_EXTRA_MIRRORS", k == "SBT_CREDENTIALS",
+			strings.HasPrefix(k, "ORG_GRADLE_PROJECT_"), strings.HasPrefix(k, "JVMUP_REPO_"):
 			unsetenv(t, k)
 		}
 	}
@@ -198,6 +200,9 @@ func useHome(t *testing.T, home string) {
 	t.Setenv("USERPROFILE", home) // os.UserHomeDir on Windows
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+	// scala-cli's configuration, which the coursier tools read (#135).
+	t.Setenv("XDG_DATA_HOME", filepath.Join(home, ".local", "share"))
+	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
 }
 
 // privateLib returns the result of com.example.private:lib.
@@ -273,7 +278,8 @@ func runCredCases(t *testing.T, repo *privateRepo, model string, export func(*te
 	port := strings.TrimPrefix(repo.URL, "http://127.0.0.1:")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			// A case may keep its Gradle user home there.
+			home := extracttest.TempDir(t, "jvmup-home-")
 			rel, err := filepath.Rel(home, coursierDir(home))
 			if err != nil {
 				t.Fatal(err)
@@ -315,10 +321,149 @@ func runCredCases(t *testing.T, repo *privateRepo, model string, export func(*te
 	}
 }
 
+// exportSbt exports the sbt build in dir with sbt's own folders in a
+// temporary one (exportEnv), so the export writes nothing into the
+// developer's home (#120).
+func exportSbt(t *testing.T, dir string) string {
+	t.Helper()
+	return exportIsolated(t, "sbt", dir)
+}
+
+// exportIsolated exports the build in dir with tool, in the environment of
+// exportEnv, then puts the developer's back: the check reads the case's
+// home.
+func exportIsolated(t *testing.T, tool, dir string) string {
+	t.Helper()
+	var model string
+	env, unset := exportEnv(t, tool)
+	withEnv(t, env, unset, func() { model = exportModel(t, tool, dir) })
+	return model
+}
+
+// exportEnv is the environment in which a test exports a build with tool
+// (sbt, maven, gradle or mill) without the developer's home (#120, #135).
+// HOME, USERPROFILE and the folders jvmup and the tools read under them
+// (XDG_CONFIG_HOME, APPDATA, XDG_DATA_HOME, LOCALAPPDATA) go to a
+// temporary one, for the exporter's own reads; the JVM takes user.home
+// from the user database, not from HOME, so every JVM the tool starts gets
+// -Duser.home there too: Maven, Gradle and Mill in JAVA_TOOL_OPTIONS, which
+// they all read, and in MAVEN_OPTS or GRADLE_OPTS, which come after it on
+// the command line; sbt in SBT_OPTS, with its global base (~/.sbt/1.0,
+// ~/.sbt/2), boot directory, Ivy home (~/.ivy2, which holds
+// .sbt.ivy.lock), coursier cache and Maven local repository. The
+// developer's JVM option variables (_JAVA_OPTIONS and the like), which
+// would override them, lose those properties. Maven's local repository
+// and Mill's and Gradle's other files under user.home follow it; the
+// coursier cache stays the tests' own (testcache). unset are the
+// variables to remove: SBT_CREDENTIALS, which sbt's exporter reads.
+func exportEnv(t *testing.T, tool string) (env map[string]string, unset []string) {
+	t.Helper()
+	// Not t.TempDir: a subtest's name has a space, at which the sbt
+	// script would split the options.
+	tmp, err := os.MkdirTemp("", "jvmup-"+tool+"-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(tmp) })
+	if strings.ContainsAny(tmp, " \t") {
+		t.Fatalf("temporary folder %q has a space, at which the JVM option variables would split", tmp)
+	}
+	home := filepath.Join(tmp, "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	opts := []string{"-Duser.home=" + home}
+	env = map[string]string{
+		"HOME":            home,
+		"USERPROFILE":     home,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+		"APPDATA":         filepath.Join(home, "AppData", "Roaming"),
+		"XDG_DATA_HOME":   filepath.Join(home, ".local", "share"),
+		"LOCALAPPDATA":    filepath.Join(home, "AppData", "Local"),
+	}
+	var toolOpts string
+	switch tool {
+	case "sbt":
+		cache := filepath.Join(tmp, "coursier")
+		opts = append(opts,
+			"-Dsbt.global.base="+filepath.Join(tmp, "sbt-global"),
+			"-Dsbt.boot.directory="+filepath.Join(tmp, "sbt-boot"),
+			"-Dsbt.ivy.home="+filepath.Join(tmp, "ivy2"),
+			"-Dsbt.coursier.home="+cache,
+			"-Dcoursier.cache="+cache,
+			"-Dmaven.repo.local="+filepath.Join(tmp, "m2"),
+		)
+		env["COURSIER_CACHE"] = cache
+		toolOpts = "SBT_OPTS"
+	case "maven":
+		toolOpts = "MAVEN_OPTS"
+	case "gradle":
+		toolOpts = "GRADLE_OPTS"
+	}
+	var names []string
+	for _, o := range opts {
+		name, _, _ := strings.Cut(o, "=")
+		names = append(names, name+"=")
+	}
+	for k, v := range testcache.EnvWithoutProperties(names...) {
+		env[k] = v
+	}
+	if tool != "sbt" {
+		// sbt's launcher passes JAVA_TOOL_OPTIONS after SBT_OPTS.
+		jto, changed := env["JAVA_TOOL_OPTIONS"]
+		if !changed {
+			jto = os.Getenv("JAVA_TOOL_OPTIONS")
+		}
+		env["JAVA_TOOL_OPTIONS"] = strings.TrimSpace(jto + " " + strings.Join(opts, " "))
+	}
+	if toolOpts != "" {
+		// The developer's options (the test cache's pins, if any) come
+		// first, so these win.
+		env[toolOpts] = strings.TrimSpace(os.Getenv(toolOpts) + " " + strings.Join(opts, " "))
+	}
+	return env, []string{"SBT_CREDENTIALS"}
+}
+
+// setEnv sets env and removes the variables in unset until the test ends.
+func setEnv(t *testing.T, env map[string]string, unset []string) {
+	t.Helper()
+	for k, v := range env {
+		t.Setenv(k, v)
+	}
+	for _, k := range unset {
+		unsetenv(t, k)
+	}
+}
+
+// withEnv runs fn with env set and the variables in unset removed, then
+// puts the environment back as it was.
+func withEnv(t *testing.T, env map[string]string, unset []string, fn func()) {
+	t.Helper()
+	old := map[string]string{}
+	names := append(slices.Collect(maps.Keys(env)), unset...)
+	for _, k := range names {
+		if prev, had := os.LookupEnv(k); had {
+			old[k] = prev
+		}
+	}
+	setEnv(t, env, unset)
+	defer func() {
+		for _, k := range names {
+			if prev, had := old[k]; had {
+				os.Setenv(k, prev)
+			} else {
+				os.Unsetenv(k)
+			}
+		}
+	}()
+	fn()
+}
+
 func TestIntegrationCredentialsSbt(t *testing.T) {
 	integrationOnly(t)
-	// The sbt versions of testdata/sbt1-basic and sbt2-basic, so nothing new
-	// is downloaded.
+	// The sbt versions of testdata/sbt1-basic and sbt2-basic. sbt runs with
+	// its own folders in a temporary one (exportSbt), so each run downloads
+	// sbt and the Scala libraries again.
 	for _, version := range []string{"1.9.9", "2.1.1"} {
 		t.Run("sbt "+version, func(t *testing.T) {
 			repo := newPrivateRepo(t)
@@ -330,7 +475,7 @@ credentials += Credentials(Path.userHome / ".sbt" / ".credentials")
 libraryDependencies += "com.example.private" % "lib" % "1.0"
 `,
 			})
-			model := exportModel(t, "sbt", dir)
+			model := exportSbt(t, dir)
 			sbtCredentials := "realm=corp\nhost=127.0.0.1\nuser=" + privUser + "\npassword=" + privPass + "\n"
 			runCredCases(t, repo, model, nil, nil, []credCase{
 				{"~/.sbt/.credentials", map[string]string{".sbt/.credentials": sbtCredentials}, nil, wantOutdated, false},
@@ -381,7 +526,7 @@ func mavenBuild(t *testing.T, repositories string) string {
 // .mvn/maven.config so that the check does not read its -s file.
 func exportMaven(t *testing.T, dir string) string {
 	t.Helper()
-	model := exportModel(t, "maven", dir)
+	model := exportIsolated(t, "maven", dir)
 	if err := os.Remove(filepath.Join(dir, ".mvn", "maven.config")); err != nil {
 		t.Fatal(err)
 	}
@@ -471,10 +616,12 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 	// Gradle reads the credentials itself, so each case exports with its own
 	// Gradle user home in place.
 	export := func(t *testing.T) string {
-		if os.Getenv("GRADLE_USER_HOME") == "" {
-			t.Setenv("GRADLE_USER_HOME", t.TempDir())
+		if home := os.Getenv("GRADLE_USER_HOME"); home == "" {
+			t.Setenv("GRADLE_USER_HOME", extracttest.GradleHome(t))
+		} else {
+			extracttest.StopGradle(t, home)
 		}
-		return exportModel(t, "gradle", dir)
+		return exportIsolated(t, "gradle", dir)
 	}
 	props := func(pass string) string { return "corpUsername=" + privUser + "\ncorpPassword=" + pass + "\n" }
 	runCredCases(t, repo, "", export, nil, []credCase{
@@ -505,9 +652,13 @@ object app extends JavaModule {
 }
 `,
 	})
-	// The Mill daemon keeps files open in the build until it exits.
+	// The export's home is made first, so that it is removed only after
+	// RealMill's cleanup has stopped the daemon, which keeps files open in
+	// the build until it exits.
+	env, unset := exportEnv(t, "mill")
 	extracttest.RealMill(t, dir, "mill")
-	model := exportModel(t, "mill", dir)
+	var model string
+	withEnv(t, env, unset, func() { model = exportModel(t, "mill", dir) })
 	entry := "corp.host={url}\ncorp.username=" + privUser + "\ncorp.password=" + privPass + "\n"
 	runCredCases(t, repo, model, nil, nil, []credCase{
 		{"coursier credentials.properties", map[string]string{"{coursier}/credentials.properties": entry}, nil, wantOutdated, false},
@@ -533,8 +684,7 @@ func TestIntegrationUserinfo(t *testing.T) {
 		sent bool
 	}{
 		{"gradle", func(t *testing.T) string {
-			t.Setenv("GRADLE_USER_HOME", t.TempDir())
-			return writeBuild(t, map[string]string{
+			dir := writeBuild(t, map[string]string{
 				"settings.gradle":   "rootProject.name = 'app'\n",
 				"gradle.properties": "org.gradle.daemon=false\n",
 				"build.gradle": `plugins { id 'java' }
@@ -542,6 +692,8 @@ repositories { maven { url = '` + withUser + `'; allowInsecureProtocol = true } 
 dependencies { implementation 'com.example.private:lib:1.0' }
 `,
 			})
+			t.Setenv("GRADLE_USER_HOME", extracttest.GradleHome(t))
+			return dir
 		}, true},
 		{"maven", func(t *testing.T) string {
 			return mavenBuild(t, `<repositories><repository><id>corp</id><url>`+withUser+`</url></repository></repositories>`)
@@ -557,6 +709,10 @@ libraryDependencies += "com.example.private" % "lib" % "1.0"
 		}, false},
 	} {
 		t.Run(tc.tool, func(t *testing.T) {
+			// Both runs of the tool (export, check) without the
+			// developer's home (exportEnv).
+			env, unset := exportEnv(t, tc.tool)
+			setEnv(t, env, unset)
 			dir := tc.dir(t)
 			var stdout, stderr bytes.Buffer
 			if code := run([]string{"export", "--tool", tc.tool, dir}, &stdout, &stderr); code != 0 {

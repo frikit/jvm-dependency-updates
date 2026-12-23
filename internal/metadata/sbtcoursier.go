@@ -93,9 +93,18 @@ func toolCoursier(tool, toolVersion, bazelRJE string, bazelCoursier bool, coursi
 	case "bleep":
 		return "2.1.26", true
 	case "pants":
+		// The default_version of the Pants version's CoursierSubsystem, as
+		// the Pants export records it (coursierVersion in
+		// internal/extract/pants), for a model written without it (#120).
 		switch {
 		case coursier != "":
 			return coursier, true
+		case before("2.9.0"):
+			return "2.0.13", true
+		case before("2.12.0"):
+			return "2.0.16-169-g194ebc55c", true
+		case before("2.18.0"):
+			return "2.1.0-M5-18-gfebf9838c", true
 		case before("2.31.0"):
 			return "2.1.6", true
 		}

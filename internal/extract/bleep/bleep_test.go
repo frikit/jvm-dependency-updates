@@ -307,6 +307,9 @@ func TestRepositories(t *testing.T) {
   - type: maven-folder
     path: ./repo
   - https://repo1.maven.org/maven2/
+  - name: upper
+    type: maven
+    uri: HTTP://upper.example.com/m2
 projects:
   a: {}
 `, []model.Repository{
@@ -314,6 +317,8 @@ projects:
 			{ID: "company", URL: "https://artifactory.example.com/libs-release"},
 			{ID: "https://ivy.example.com/releases", URL: "https://ivy.example.com/releases", Layout: "ivy"},
 			{ID: "https://repo1.maven.org/maven2/", URL: "https://repo1.maven.org/maven2/"},
+			// The scheme as written, which coursier before 2.1.27 compares (#120).
+			{ID: "upper", URL: "HTTP://upper.example.com/m2"},
 		}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

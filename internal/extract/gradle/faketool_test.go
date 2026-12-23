@@ -19,7 +19,14 @@ func TestMain(m *testing.M) {
 	switch os.Getenv("JVMUP_FAKE_TOOL") {
 	case "":
 		noDaemon = os.Getenv("JVMUP_INTEGRATION") == "1"
-		os.Exit(testcache.Run(m))
+		done, err := isolateHome()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		code := testcache.Run(m)
+		done()
+		os.Exit(code)
 	case "fail":
 		fmt.Println("early-message")
 		os.Stdout.Write(make([]byte, 16384))

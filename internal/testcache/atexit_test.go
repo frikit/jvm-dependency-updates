@@ -3,7 +3,6 @@ package testcache
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -80,6 +79,37 @@ func heldFile(t *testing.T) (string, []byte) {
 	return file, line
 }
 
+// onTryPause has f run at each pause between two tries of what another
+// cleanup may be in the way of (tryPause), instead of the wait: n counts them
+// from 1. pauses returns how many there were.
+func onTryPause(t *testing.T, f func(n int)) (pauses func() int) {
+	t.Helper()
+	n := 0
+	saved := tryPause
+	t.Cleanup(func() { tryPause = saved })
+	tryPause = func(time.Duration) {
+		n++
+		f(n)
+	}
+	return func() int { return n }
+}
+
+// onPause has f run at each pause between two passes of a removal, instead of
+// the wait: n counts the pauses from 1, d is how long each would be. What a
+// test does between two passes then falls there however slow the machine is
+// (#199). pauses returns how many there were.
+func onPause(t *testing.T, f func(n int, d time.Duration)) (pauses func() int) {
+	t.Helper()
+	n := 0
+	saved := pauseFor
+	t.Cleanup(func() { pauseFor = saved })
+	pauseFor = func(d time.Duration) {
+		n++
+		f(n, d)
+	}
+	return func() int { return n }
+}
+
 // What cannot be removed, such as a file another process keeps open on
 // Windows, costs one pass after the tests' cleanups have run (Done), and a
 // bounded number of pauses after a process that ended early; it stays.
@@ -87,17 +117,20 @@ func TestRemoveAfterGivesUp(t *testing.T) {
 	file, line := heldFile(t)
 	hold(t, file)
 	for _, tc := range []struct {
-		in       string
-		pause    time.Duration
-		min, max time.Duration
+		in     string
+		pauses int
 	}{
-		{string(line) + "\n{\"Done\":true}\n", time.Hour, 0, time.Second},
-		{string(line) + "\n", 10 * time.Millisecond, 290 * time.Millisecond, 5 * time.Second},
+		{string(line) + "\n{\"Done\":true}\n", 0},
+		{string(line) + "\n", 29},
 	} {
-		start := time.Now()
-		removeAfter(strings.NewReader(tc.in), tc.pause)
-		if took := time.Since(start); took < tc.min || took > tc.max {
-			t.Errorf("%q: took %v", tc.in, took)
+		pauses := onPause(t, func(_ int, d time.Duration) {
+			if d != time.Hour {
+				t.Errorf("%q: a pause of %v", tc.in, d)
+			}
+		})
+		removeAfter(strings.NewReader(tc.in), time.Hour)
+		if got := pauses(); got != tc.pauses {
+			t.Errorf("%q: %d pauses, want %d", tc.in, got, tc.pauses)
 		}
 	}
 	if !exists(file) {
@@ -105,39 +138,58 @@ func TestRemoveAfterGivesUp(t *testing.T) {
 	}
 }
 
-// A file held for part of the retry window is removed once it is let go.
+// A file held for part of the retry window, here until its last pause, is
+// removed once it is let go.
 func TestRemoveAfterOutlastsAHold(t *testing.T) {
 	file, line := heldFile(t)
 	release := hold(t, file)
-	time.AfterFunc(120*time.Millisecond, release)
-	removeAfter(strings.NewReader(string(line)+"\n"), 50*time.Millisecond)
+	onPause(t, func(n int, _ time.Duration) {
+		if n == 29 {
+			release()
+		}
+	})
+	removeAfter(strings.NewReader(string(line)+"\n"), time.Hour)
 	if exists(file) {
 		t.Fatal("kept a file let go within the retry window")
 	}
 }
 
-// After a process that ended early, matches that show up again within a few
-// pauses (a Mill daemon that was starting) are removed too.
+// After a process that ended early, matches that show up within the first
+// four pauses (a Mill daemon that was starting) are removed too, also when
+// the passes before found nothing; by the child of a process with a record
+// (removeOwn) as by one without.
 func TestRemoveAfterWatchesAWhile(t *testing.T) {
-	dir := t.TempDir()
-	f := filepath.Join(dir, "a", "processId")
-	mkdirs(t, filepath.Dir(f))
-	line, _ := json.Marshal(atExitEntry{Dir: dir, Pattern: "*/processId"})
-	r, w := io.Pipe()
-	finished := make(chan struct{})
-	go func() {
-		removeAfter(r, 50*time.Millisecond)
-		close(finished)
-	}()
-	w.Write(append(line, '\n'))
-	w.Close()
-	time.Sleep(60 * time.Millisecond)
-	if err := os.WriteFile(f, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	<-finished
-	if exists(f) {
-		t.Error("kept a match written after the first pass")
+	for _, record := range []bool{false, true} {
+		if record && !canClaim {
+			continue
+		}
+		// 0: nothing shows up, and the child does not watch for longer.
+		for at := range 5 {
+			dir := t.TempDir()
+			f := filepath.Join(dir, "a", "processId")
+			mkdirs(t, filepath.Dir(f))
+			pauses := onPause(t, func(n int, _ time.Duration) {
+				if n == at {
+					if err := os.WriteFile(f, nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+			})
+			e := atExitEntry{Dir: dir, Pattern: "*/processId"}
+			if record {
+				base := ownBase(t)
+				removeOwn([]string{base}, writeRecord(t, filepath.Join(base, "own"), e), []atExitEntry{e}, false, time.Hour)
+			} else {
+				line, _ := json.Marshal(e)
+				removeAfter(strings.NewReader(string(line)+"\n"), time.Hour)
+			}
+			if got := pauses(); got < 4 || at == 0 && got != 4 {
+				t.Errorf("record %v, a match written at pause %d: %d pauses, want 4, or more after a late match", record, at, got)
+			}
+			if exists(f) {
+				t.Errorf("record %v: kept a match written at pause %d", record, at)
+			}
+		}
 	}
 }
 
@@ -171,6 +223,12 @@ func useBase(t *testing.T) string {
 		atExitBase = old
 	})
 	return base
+}
+
+// filesOf are the entries files of the record rec (entriesFiles).
+func filesOf(rec string) []string {
+	files, _ := entriesFiles(rec)
+	return files
 }
 
 // records returns the record folders in base, not its lock file.
@@ -569,7 +627,7 @@ func TestRemoveAtExitSharedPath(t *testing.T) {
 	if len(recs) != 2 {
 		t.Fatalf("records %v, want the first one kept and the other's", recs)
 	}
-	if !slices.ContainsFunc(recs, func(rec string) bool { return handedOver(entriesFiles(rec)) }) {
+	if !slices.ContainsFunc(recs, func(rec string) bool { return handedOver(filesOf(rec)) }) {
 		t.Errorf("records %v, want the first one handed over", recs)
 	}
 	stop("b", b)
@@ -738,7 +796,7 @@ func TestSweepClaimWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > claimWait/2 {
 		t.Errorf("20 registrations of other paths took %v during a removal", took)
 	}
 	used := filepath.Join(gone, "in", "used")
@@ -762,7 +820,7 @@ func TestSweepClaimWait(t *testing.T) {
 	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
 		t.Error(err)
 	}
-	if took := time.Since(start); took > 2*time.Second {
+	if took := time.Since(start); took > claimWait/2 {
 		t.Errorf("a registration of another path waited %v for one that waits", took)
 	}
 	release()
@@ -1067,6 +1125,153 @@ func TestRunChildBaseWithPatternChars(t *testing.T) {
 	}
 }
 
+// The record of an ended test process that cannot be claimed because another
+// cleanup looks at it this moment is claimed once it is let go, in the
+// folder of records and in the old one, and not left to a sweep a minute
+// later; one that stays held, or that another cleanup has claimed, is left
+// (#199). holdRecord stands in for the look: it holds the file against a
+// claim everywhere, a look only for a moment nothing can hit on purpose.
+func TestRecordLookedAt(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	savedLook, savedDenied := lookWait, deniedWait
+	t.Cleanup(func() { lookWait, deniedWait = savedLook, savedDenied })
+	deniedWait = 0 // Only the claim pauses.
+	for _, where := range []string{"records", "old folder"} {
+		for _, how := range []string{"let go", "held", "claimed"} {
+			t.Run(where+" "+how, func(t *testing.T) {
+				base, target := ownBase(t), t.TempDir()
+				rec := writeRecord(t, filepath.Join(base, "rec"), atExitEntry{Dir: target, Pattern: "."})
+				var f *os.File
+				if how == "claimed" {
+					var ok bool
+					if f, ok = claimEntries(filesOf(rec)); !ok {
+						t.Fatal("not claimed")
+					}
+				} else {
+					var err error
+					if f, err = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY); err != nil {
+						t.Fatal(err)
+					}
+				}
+				defer f.Close()
+				lookWait = time.Hour
+				if how == "held" {
+					lookWait = 10 * time.Millisecond
+				}
+				pauses := onTryPause(t, func(int) {
+					if how == "held" {
+						time.Sleep(time.Millisecond)
+					} else {
+						f.Close()
+					}
+				})
+				now := time.Now().Add(2 * sweepGrace)
+				if where == "records" {
+					sweep([]string{base}, "", now)
+				} else {
+					moved := ownBase(t)
+					adoptLegacy(base, moved, now)
+					sweep([]string{moved}, "", now)
+				}
+				if kept := how != "let go"; exists(target) != kept || exists(rec) != kept {
+					t.Errorf("kept the path (%v) and the record (%v), want %v", exists(target), exists(rec), kept)
+				}
+				if n := pauses(); how == "let go" && n != 1 || how == "held" && n == 0 || how == "claimed" && n != 0 {
+					t.Errorf("%d pauses", n)
+				}
+			})
+		}
+	}
+}
+
+// A record folder that another cleanup reads at the moment it is removed,
+// which on Windows keeps the folder but not what is in it, is removed once
+// it is let go: a child's own record, one a sweep has claimed, one in the old
+// folder, and one without entries (#199). hold stands in for the reader:
+// elsewhere a read-only folder of records keeps the record folder in the
+// same way.
+func TestRecordFolderHeld(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	savedEmpty, savedLook, savedDenied := emptyWait, lookWait, deniedWait
+	t.Cleanup(func() { emptyWait, lookWait, deniedWait = savedEmpty, savedLook, savedDenied })
+	// Only the removal of the folder pauses.
+	lookWait, deniedWait = 0, 0
+	for _, tc := range []struct {
+		name string
+		run  func(base, rec string, e atExitEntry)
+		bare bool // a record without entries
+	}{
+		{"child", func(base, rec string, e atExitEntry) {
+			removeOwn([]string{base}, rec, []atExitEntry{e}, true, time.Hour)
+		}, false},
+		{"sweep", func(base, _ string, _ atExitEntry) { sweep([]string{base}, "", time.Now().Add(2*sweepGrace)) }, false},
+		// Moved to another folder of records, which a sweep then sweeps.
+		{"old folder", func(base, _ string, _ atExitEntry) {
+			now, moved := time.Now().Add(2*sweepGrace), ownBase(t)
+			adoptLegacy(base, moved, now)
+			sweep([]string{moved}, "", now)
+			if recs := records(t, moved); len(recs) != 0 {
+				t.Errorf("records %v left", recs)
+			}
+		}, false},
+		{"old folder without entries", func(base, _ string, _ atExitEntry) {
+			adoptLegacy(base, ownBase(t), time.Now().Add(2*sweepGrace))
+		}, true},
+		{"sweep without entries", func(base, _ string, _ atExitEntry) { sweep([]string{base}, "", time.Now().Add(2*sweepGrace)) }, true},
+	} {
+		// let go at the first pause; never; and with another file in it.
+		for _, how := range []string{"let go", "kept", "not empty"} {
+			t.Run(tc.name+" "+how, func(t *testing.T) {
+				base, target := ownBase(t), t.TempDir()
+				e := atExitEntry{Dir: target, Pattern: "."}
+				rec := writeRecord(t, filepath.Join(base, "rec"), e)
+				if tc.bare {
+					if err := os.Remove(filepath.Join(rec, entriesFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				release := func() {}
+				if how == "not empty" {
+					// The copy of the test binary, which Windows keeps
+					// while the child runs it.
+					copied := filepath.Join(rec, "copy", "test.exe")
+					mkdirs(t, filepath.Dir(copied))
+					if err := os.WriteFile(copied, nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					release = hold(t, copied)
+				} else {
+					release = hold(t, rec)
+				}
+				emptyWait = time.Hour
+				if how == "kept" {
+					emptyWait = -1
+				}
+				pauses := onTryPause(t, func(int) { release() })
+				tc.run(base, rec, e)
+				if !tc.bare && exists(target) {
+					t.Error("kept what the record lists")
+				}
+				want := 0
+				if how == "let go" {
+					want = 1
+				}
+				if exists(rec) != (how != "let go") || pauses() != want {
+					t.Errorf("record kept: %v, after %d pauses, want %d", exists(rec), pauses(), want)
+				}
+				if files := filesOf(rec); len(files) != 0 {
+					t.Errorf("entries files %v left", files)
+				}
+				release()
+			})
+		}
+	}
+}
+
 // The record is written before the child is sent an entry: when the test
 // process ends in between, the child removes what its record lists too.
 func TestRunChildRecordListsMore(t *testing.T) {
@@ -1305,22 +1510,19 @@ func TestRemoveOwnChecksKeptAgain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func(held *os.File) {
-		time.Sleep(300 * time.Millisecond)
-		held.Close()
-	}(held)
-	start := time.Now()
+	saved := keptWait
+	keptWait = time.Hour
+	t.Cleanup(func() { keptWait = saved })
+	pauses := onPause(t, func(int, time.Duration) { held.Close() })
 	removeOwn([]string{base}, own, []atExitEntry{e}, true, time.Millisecond)
 	if exists(shared) || exists(own) {
 		t.Errorf("the other process ended in time, and the path (%v) or the record (%v) stayed", exists(shared), exists(own))
 	}
-	if took := time.Since(start); took > keptWait {
-		t.Errorf("took %v", took)
+	if got := pauses(); got != 1 {
+		t.Errorf("checked again after %d pauses, want 1", got)
 	}
 	// One that runs on.
-	saved := keptWait
 	keptWait = 200 * time.Millisecond
-	t.Cleanup(func() { keptWait = saved })
 	mkdirs(t, shared)
 	own = writeRecord(t, own, e)
 	held, err = holdRecord(live, os.O_RDONLY)
@@ -1333,18 +1535,16 @@ func TestRemoveOwnChecksKeptAgain(t *testing.T) {
 	mine := t.TempDir()
 	m := atExitEntry{Dir: mine, Pattern: "."}
 	own = writeRecord(t, own, e, m)
-	made := make(chan struct{})
-	go func() {
-		defer close(made)
-		for end := time.Now().Add(keptWait / 2); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-			if !exists(mine) {
-				os.MkdirAll(mine, 0o755)
-				return
+	onPause(t, func(n int, d time.Duration) {
+		if n == 1 {
+			if exists(mine) {
+				t.Error("the first pass kept what only this child lists")
 			}
+			mkdirs(t, mine)
 		}
-	}()
+		time.Sleep(d)
+	})
 	removeOwn([]string{base}, own, []atExitEntry{e, m}, true, time.Millisecond)
-	<-made
 	if !exists(shared) || !exists(own) {
 		t.Errorf("removed the path (%v) or the record (%v) that a running process lists", !exists(shared), !exists(own))
 	}
@@ -1571,7 +1771,7 @@ func TestRemoveOwnHandsOver(t *testing.T) {
 	if !exists(shared) || exists(mine) {
 		t.Fatalf("removed what a running process lists (%v), or kept what only this one does (%v)", !exists(shared), exists(mine))
 	}
-	files := entriesFiles(own)
+	files := filesOf(own)
 	if !handedOver(files) {
 		t.Fatalf("entries files %v, want the record handed over", files)
 	}
@@ -1719,8 +1919,8 @@ func TestRemoveOwnLegacyLock(t *testing.T) {
 		t.Fatalf("no lock: %v", err)
 	}
 	removeOwn(bases, own, []atExitEntry{e}, true, time.Millisecond)
-	if !exists(target) || !handedOver(entriesFiles(own)) {
-		t.Errorf("removed the path (%v) without the lock, or did not hand over its record (%v)", !exists(target), entriesFiles(own))
+	if !exists(target) || !handedOver(filesOf(own)) {
+		t.Errorf("removed the path (%v) without the lock, or did not hand over its record (%v)", !exists(target), filesOf(own))
 	}
 	unlock()
 	legacyLockStuck.Store(false)
@@ -1733,7 +1933,7 @@ func TestRemoveOwnLegacyLock(t *testing.T) {
 // handedList returns what the record rec handed over lists.
 func handedList(t *testing.T, rec string) []atExitEntry {
 	t.Helper()
-	files := entriesFiles(rec)
+	files := filesOf(rec)
 	if !handedOver(files) {
 		t.Fatalf("entries files %v, want the record handed over", files)
 	}
@@ -1913,7 +2113,7 @@ func TestHandedOverStaleEntries(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(rec, handedFile), append(line, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if files := entriesFiles(rec); !handedOver(files) {
+	if files := filesOf(rec); !handedOver(files) {
 		t.Fatalf("entries files %v, want only the one handed over", files)
 	}
 	sweepHanded([]string{base})
@@ -1940,11 +2140,10 @@ func TestSweepHandedContested(t *testing.T) {
 	if !ok {
 		t.Fatal("no claim")
 	}
-	time.AfterFunc(150*time.Millisecond, func() { f.Close() })
-	start := time.Now()
+	pauses := onPause(t, func(int, time.Duration) { f.Close() })
 	sweepHanded([]string{base})
-	if exists(target) || exists(rec) {
-		t.Errorf("kept the path (%v) or the record (%v) let go after %v", exists(target), exists(rec), time.Since(start))
+	if exists(target) || exists(rec) || pauses() != 1 {
+		t.Errorf("kept the path (%v) or the record (%v) let go at the first of %d pauses", exists(target), exists(rec), pauses())
 	}
 }
 
@@ -2038,7 +2237,7 @@ func TestHandedTwice(t *testing.T) {
 			rec := filepath.Join(base, "rec")
 			writeHanded(t, rec, tc.stale, now.Add(-time.Hour), atExitEntry{Dir: kept, Pattern: "."}, atExitEntry{Dir: remade, Pattern: "."}, atExitEntry{Dir: shared, Pattern: "."})
 			newest := writeHanded(t, rec, tc.newer, now.Add(-time.Minute), atExitEntry{Dir: kept, Pattern: "."}, atExitEntry{Dir: shared, Pattern: "."})
-			files := entriesFiles(rec)
+			files := filesOf(rec)
 			if !handedOver(files) || len(files) != 2 || files[0] != newest {
 				t.Fatalf("entries files %v, want the record handed over, %s first", files, newest)
 			}
@@ -2054,7 +2253,7 @@ func TestHandedTwice(t *testing.T) {
 			if exists(kept) || !exists(remade) || !exists(shared) {
 				t.Fatalf("kept %v, or removed what the record no longer lists (%v) or what a running process lists (%v)", exists(kept), !exists(remade), !exists(shared))
 			}
-			if files := entriesFiles(rec); len(files) != 1 {
+			if files := filesOf(rec); len(files) != 1 {
 				t.Errorf("entries files %v, want only the one handed over again", files)
 			}
 			if list := handedList(t, rec); len(list) != 1 || !matchesOnly(list[0], shared) {
@@ -2079,11 +2278,11 @@ func TestHandedTwice(t *testing.T) {
 	if !ok {
 		t.Fatal("no claim")
 	}
-	if g, ok := claimEntries(entriesFiles(rec)); ok {
+	if g, ok := claimEntries(filesOf(rec)); ok {
 		g.Close()
 		t.Fatal("claimed a record whose stale handed file another cleanup holds")
 	}
-	time.AfterFunc(150*time.Millisecond, func() { f.Close() })
+	onPause(t, func(int, time.Duration) { f.Close() })
 	sweepHanded([]string{base})
 	if exists(kept) || exists(rec) {
 		t.Errorf("kept the path (%v) or the record (%v) let go", exists(kept), exists(rec))
@@ -2142,6 +2341,7 @@ func TestFailedRemovalKept(t *testing.T) {
 	check("child", own)
 	// One that fails a moment only is removed within keptWait, and the
 	// record with it.
+	keptWait = time.Hour
 	mkdirs(t, stuck, other)
 	own = writeRecord(t, filepath.Join(base, "own"), es...)
 	fails = 2
@@ -2191,7 +2391,7 @@ func TestRemoveOwnKeptHandedOver(t *testing.T) {
 	var f *os.File
 	for {
 		var ok bool
-		if f, ok = claimEntries(entriesFiles(own)); ok {
+		if f, ok = claimEntries(filesOf(own)); ok {
 			break
 		}
 		if time.Now().After(end) {
@@ -2232,10 +2432,10 @@ func TestClaimEntriesNewestClaimedMeanwhile(t *testing.T) {
 		f.Close()
 		t.Fatal("claimed a record by its stale handed file while its newest was claimed meanwhile")
 	}
-	if files := entriesFiles(rec); len(files) != 2 {
+	if files := filesOf(rec); len(files) != 2 {
 		t.Fatalf("entries files %v, want both still there", files)
 	}
-	f, ok := claimEntries(entriesFiles(rec))
+	f, ok := claimEntries(filesOf(rec))
 	if !ok {
 		t.Fatal("no claim once the record is let go")
 	}

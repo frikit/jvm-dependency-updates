@@ -238,7 +238,7 @@ func TestScalafmtAuthHint(t *testing.T) {
 		sbtHost               string // an sbt credential for this host, {host} is 127.0.0.1:<port>
 		want, not             []string
 	}{
-		{"none", "", "", "", []string{"scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties), not sbt's",
+		{"none", "", "", "", []string{"scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties, and scala-cli's repositories.credentials), not sbt's",
 			"or set JVMUP_REPO_CORP_USERNAME"}, []string{"sbt does not send coursier's credentials", "add them to sbt's `credentials`"}},
 		{"an inline value with a port", "{host} u:p", "", "", []string{"COURSIER_CREDENTIALS ignored: an entry has a scheme or a port"},
 			[]string{"sbt does not send coursier's credentials"}},
@@ -462,4 +462,175 @@ func (c *Client) settings0(t *testing.T) *settings {
 		t.Fatal(c.initErr)
 	}
 	return &c.settings
+}
+
+// Coursier before 2.1.27 sends an entry only to a URL whose scheme is
+// written http or https, in lower case (java.net.URI's getScheme, as
+// written); 2.1.27 takes it in any case. After a redirect, the scheme is
+// the Location's, or the same for one without a scheme (observed with
+// sbt 1.9.9 and 1.13.2, sbt's credentials, against a logging repository
+// declared HTTP://127.0.0.1:<port>/; Mill and scala-cli from the bytecode of
+// DirectCredentials 2.1.24, 2.1.26 and 2.1.27) (#120).
+func TestCoursierSchemeCase(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	// No scala-cli configuration of the developer's.
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	const auth = "Basic dTpw"
+	sbtCred := []model.Credential{{Host: "127.0.0.1", Username: "u", Password: "p", Source: "sbt's credentials", Optional: true}}
+	note := "coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with http://"
+	for _, tc := range []struct {
+		name, tool, version string
+		coursier            string // COURSIER_CREDENTIALS; {host} is 127.0.0.1:<port>
+		upper               bool   // the repository's URL is written HTTP://
+		redirect            string // the first request redirects here; {url} is the server's
+		want                []string
+		err                 string
+	}{
+		{"sbt 1.9.9, HTTP", "sbt", "1.9.9", "", true, "", []string{"", ""}, "credentials from sbt's credentials not sent: " + note},
+		{"sbt 1.9.9, http", "sbt", "1.9.9", "", false, "", []string{"", auth}, ""},
+		{"sbt 1.13.2, HTTP", "sbt", "1.13.2", "", true, "", []string{"", auth}, ""},
+		{"Mill 1.1.10, HTTP", "mill", "1.1.10", "127.0.0.1 u:p", true, "", []string{"", ""}, "credentials from COURSIER_CREDENTIALS not sent: coursier before 2.1.27"},
+		{"Mill 1.1.10, http", "mill", "1.1.10", "127.0.0.1 u:p", false, "", []string{"", auth}, ""},
+		{"Mill 1.4.1, HTTP", "mill", "1.4.1", "http://{host} u:p", true, "", []string{"", auth}, ""},
+		{"scala-cli 1.19.0, HTTP", "scala-cli", "1.19.0", "127.0.0.1 u:p", true, "", []string{""}, "credentials from COURSIER_CREDENTIALS not sent: coursier before 2.1.27"},
+		// coursier follows no redirect to a Location, or from a URL, whose
+		// scheme is not written in lower case: the 302 is the answer
+		// (observed with Mill 1.1.10 and scala-cli 1.20.0) (#135).
+		{"Mill 1.1.10, redirected to HTTP", "mill", "1.1.10", "127.0.0.1 u:p", false, "HTTP://{host}/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, HTTP redirected without a scheme", "mill", "1.1.10", "127.0.0.1 u:p", true, "/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, HTTP redirected to http", "mill", "1.1.10", "127.0.0.1 u:p", true, "http://{host}/to", []string{""}, "HTTP 302"},
+		{"Mill 1.1.10, redirected to http", "mill", "1.1.10", "127.0.0.1 u:p", false, "http://{host}/to", []string{"", "", auth}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			var seen []string
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				seen = append(seen, r.Header.Get("Authorization"))
+				mu.Unlock()
+				if tc.redirect != "" && !strings.HasPrefix(r.URL.Path, "/to") {
+					w.Header().Set("Location", strings.ReplaceAll(tc.redirect, "{host}", strings.TrimPrefix(srv.URL, "http://"))+r.URL.Path)
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				if r.Header.Get("Authorization") == "" {
+					w.Header().Set("WWW-Authenticate", `Basic realm="Realm"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			t.Cleanup(srv.Close)
+			if tc.coursier != "" {
+				t.Setenv("COURSIER_CREDENTIALS", strings.ReplaceAll(tc.coursier, "{host}", strings.TrimPrefix(srv.URL, "http://")))
+			}
+			opts := Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1}
+			if tc.tool == "sbt" {
+				opts.Build = &model.BuildConfig{Credentials: sbtCred}
+			}
+			repoURL := srv.URL + "/"
+			if tc.upper {
+				repoURL = "HTTP" + strings.TrimPrefix(repoURL, "http")
+			}
+			c := NewClient(opts)
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: repoURL}, "org.example", "lib")
+			mu.Lock()
+			var got []string
+			for _, a := range seen {
+				switch {
+				case strings.Contains(a, "dTpw"):
+					a = auth
+				case a != "":
+					a = "other credentials"
+				}
+				got = append(got, a)
+			}
+			mu.Unlock()
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("Authorization %q, want %q", got, tc.want)
+			}
+			if tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+		})
+	}
+}
+
+func TestWrittenScheme(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{"HTTP://h/", "HTTP"}, {"  Http://h/", "Http"}, {"http://h/", "http"}, {"ftp://h/", "http"}, {"", "http"},
+	} {
+		if got := writtenScheme(tc.raw, &url.URL{Scheme: "http", Host: "h"}); got != tc.want {
+			t.Errorf("writtenScheme(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		ref, want string
+		ok        bool
+	}{{"HTTPS://h/x", "HTTPS", true}, {"/x", "", false}, {"//h/x", "", false}, {"x/y:z", "", false}} {
+		if got, ok := uriScheme(tc.ref); got != tc.want || ok != tc.ok {
+			t.Errorf("uriScheme(%q) = %q, %v", tc.ref, got, ok)
+		}
+	}
+}
+
+// sbt's credentials files, read for an sbt model without credentials, go
+// to sbt's coursier too: before 2.1.27 none to a URL whose scheme is not
+// written in lower case (observed with sbt 1.9.9), and Ivy takes them
+// whatever the case (#120).
+func TestCoursierSchemeCaseSbtFile(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS", "SBT_CREDENTIALS")
+	unsetRepoEnv(t, "corp")
+	t.Setenv("SCALA_CLI_CONFIG", filepath.Join(t.TempDir(), "absent.json"))
+	for _, tc := range []struct {
+		name, version string
+		upper, ivy    bool
+		sent          bool
+	}{
+		{"sbt 1.9.9, HTTP", "1.9.9", true, false, false},
+		{"sbt 1.9.9, http", "1.9.9", false, false, true},
+		{"sbt 1.13.2, HTTP", "1.13.2", true, false, true},
+		{"sbt 1.9.9, HTTP through Ivy", "1.9.9", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			var mu sync.Mutex
+			sent := false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Authorization") == "" {
+					w.Header().Set("WWW-Authenticate", `Basic realm="Realm"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				mu.Lock()
+				sent = true
+				mu.Unlock()
+				fmt.Fprint(w, fixture)
+			}))
+			t.Cleanup(srv.Close)
+			home := t.TempDir()
+			writeFile(t, filepath.Join(home, ".sbt", ".credentials"), "host=127.0.0.1\nuser=u\npassword=p\n")
+			repoURL := srv.URL + "/"
+			if tc.upper {
+				repoURL = "HTTP" + strings.TrimPrefix(repoURL, "http")
+			}
+			repo := model.Repository{ID: "corp", URL: repoURL}
+			if tc.ivy {
+				repo.Client = model.ClientIvy
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: tc.version, Concurrency: 1})
+			_, err := c.Versions(t.Context(), repo, "org.example", "lib")
+			if sent != tc.sent {
+				t.Errorf("sent %v, want %v (%v)", sent, tc.sent, err)
+			}
+			if !tc.sent && (err == nil || !strings.Contains(err.Error(), "not sent: coursier before 2.1.27")) {
+				t.Errorf("error %v", err)
+			}
+		})
+	}
 }

@@ -363,7 +363,8 @@ type Repository struct {
 	// with when it is not the tool's usual one (the Client* constants):
 	// Apache Ivy's, in Groovy Grape, Ant's Ivy and an sbt project with
 	// useCoursier := false. It decides how credentials are sent. Empty for
-	// the tool's usual client.
+	// the tool's usual client, which a value jvmup does not know stands
+	// for.
 	Client string `json:"client,omitempty"`
 	// QueryCredentials names, comma-separated, the credential parameters
 	// the build wrote into the query of URL (?access_token=...), which the

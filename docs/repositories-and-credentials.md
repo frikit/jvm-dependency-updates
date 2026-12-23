@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -238,7 +238,15 @@ corp.pass-on-redirect=false
   compares the host, as written, with the URL's host on any port: an
   entry with a port or a scheme never matches there, and jvmup follows
   the tool's version (observed with Mill 1.1.10 and 1.4.1 against a local
-  server). Every coursier compares the host in the same case:
+  server). Coursier before 2.1.27 also sends an entry only to a URL
+  whose scheme is written `http` or `https`, in lower case (it compares
+  the scheme as written; 2.1.27 ignores its case): a repository declared
+  `HTTP://repo.example/` gets none, and jvmup does the same (the exports
+  keep the scheme as written), and says so in the 401 (coursier follows
+  no redirect from such a URL, or to a `Location` written so: see
+  [redirects](#redirects)) (observed
+  with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
+  their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
   does the same; for builds that do not resolve with coursier, jvmup
   ignores the case.
@@ -246,7 +254,7 @@ corp.pass-on-redirect=false
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
-  for a version jvmup does not know), `false`
+  for a Mill or scala-cli version jvmup does not know), `false`
   before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
   included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
@@ -255,8 +263,10 @@ corp.pass-on-redirect=false
   `true` for builds that do not resolve with coursier. Bazel's maven and
   gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
-  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
-  a model written without them keeps `true`.
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does.
+  A Pants model written without the coursier version takes Pants' default
+  coursier, `false`, as for its retries; a Bazel model written without the
+  resolver keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does). coursier
   reads the realm from the last `WWW-Authenticate` header only, when it
@@ -319,6 +329,41 @@ with a port stops it (from its `coursier.bzl` and coursier's sources). An entry 
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
+
+**scala-cli's `repositories.credentials`.** Coursier 2.1.0-RC1 and later
+also reads the entries set with `scala-cli --power config
+repositories.credentials`, before `COURSIER_CREDENTIALS` or the files
+above (even when `COURSIER_CREDENTIALS` is set), so for Mill, scala-cli,
+bleep, Pants from 2.18 (or with a `[coursier].version` from 2.1.0-RC1)
+and rules_jvm_external from 5.0 they come first, and jvmup reads them the
+same way (observed with scala-cli 1.20.0 and Mill 1.4.1 against a local
+server; the versions from the bytecode of coursier 2.1.0-M7 and
+2.1.0-RC1). sbt sends none of them, as for coursier's other entries
+(observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
+file is the one of [scala-cli's mirrors](#coursier-mirrors) (for Pants,
+the `-Dscala-cli.config` of `[coursier].jvm_options` or the default file,
+never `SCALA_CLI_CONFIG`), a JSON document such as:
+
+```json
+{"repositories": {"credentials": [
+  {"host": "repo.example.com", "user": "value:reader", "password": "env:CORP_PASSWORD",
+   "realm": "Corp", "httpsOnly": false, "optional": true, "matchHost": true, "passOnRedirect": false}
+]}}
+```
+
+* `host` is matched as a `credentials.properties` host is, and `realm`,
+  `httpsOnly`, `matchHost` (`auto`) and `passOnRedirect` mean the same.
+* `user` and `password` are `value:<text>`, `env:<variable>` (the tool's
+  environment), `file:<path>` (the whole file, its last newline included,
+  as coursier reads it) or `command:<command>`: jvmup does not run
+  commands, so such an entry is not used, and a 401 says so.
+* `optional` (default `true`): the entry waits for the repository to ask;
+  with `false` it goes with the first request (observed with scala-cli
+  1.20.0).
+* Coursier stops the build on a file that is not valid JSON, an entry
+  without a host, a user or password of another form, a variable that is
+  not set or a file it cannot read; jvmup then sends none of the entries
+  and warns.
 
 ### 4. Maven settings.xml servers
 
@@ -839,7 +884,14 @@ local server; the coursier versions from the bytecode of their
 `DirectCredentials`). sbt's coursier and Ivy compare the host in the same
 case, and the export keeps it: an entry for `Repo.Example` does not go to
 `repo.example`, nor one in a credentials file of `~/.sbt`, and a 401 says
-why (observed with sbt 1.13.1 and 1.13.2). sbt also
+why (observed with sbt 1.13.1 and 1.13.2). The coursier of sbt before
+1.13.2 and of sbt 2 before 2.1.1 also sends an entry only to a URL whose
+scheme is written `http` or `https`, in lower case: a resolver declared
+`HTTP://repo.example/` gets none, and jvmup does the same, for the
+entries of sbt's credentials files too when the model has none of the
+build's (Ivy takes them), and says so in
+the 401 (observed with sbt 1.9.9, which sends none there, and 1.13.2, which
+does). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):
@@ -1071,8 +1123,9 @@ own, and jvmup sends it the same way: see
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
   tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
   `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
-  as the export reads it); jvmup stops there too, for every repository
-  read through Ivy, and at the 10th for other clients. Each 401 the JDK
+  as the export reads it); jvmup stops there too. Over HttpClient, Ivy
+  follows 50 (see [redirects](#redirects)). For the clients of other tools
+  without a limit named there, jvmup stops at the 10th. Each 401 the JDK
   answers counts as one more redirect in the same budget: when it would be
   the last, the 401 stays the answer and no credentials go (observed with
   JDK 21 and `-Dhttp.maxRedirects=3`: a redirect and a 401 send them, two
@@ -1505,7 +1558,161 @@ gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
 the scalafmt lookups of sbt-scalafmt before 2.6, with coursier's own
 entries ([scalafmt](supported-builds.md#scalafmt)). Like
 coursier, jvmup does not follow a redirect from `https://` to `http://`
-for these tools: the lookup fails. sbt sends none
+for these tools: the lookup fails. Nor does it follow one whose
+`Location` writes its scheme in upper case (`HTTPS://`), or any redirect
+from a repository written so (`HTTP://repo.example/`): coursier compares
+both, as written, with `http://` and `https://` (every version from 2.1.0
+to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
+server), and takes the 3xx as the answer. jvmup reports that 3xx with the
+reason (`metadata request returned HTTP 302 (redirect not followed:
+coursier follows none from https to http)`). coursier reads a `Location`
+with `java.net.URI`, and so does jvmup for these tools: one it cannot
+parse (a space, `|`, `"`, `<`, `>` or `[` in the path, a malformed
+percent escape, a byte from 0x80 to 0xA0) fails the lookup (`failed to
+parse the Location header of a redirect`), as does one whose port is not
+a number or whose authority has more than one `@` (Java finds no host
+there); one that does not start with `http://` or `https://` once
+resolved (`http:/path`) is not followed, and the 3xx is the answer; and
+bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
+for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
+`%C3%83%C2%A9`; observed with scala-cli 1.20.0 against a local server).
+It reads the last of several `Location` fields, and resolves a relative
+one as `java.net.URI` does, not as RFC 3986 says: from
+`/g/a/maven-metadata.xml`, `?t=x` goes to `/g/a/?t=x`, an empty `Location`
+to `/g/a/`, and a path that starts with `/` keeps its `.` and `..`
+segments (`/x/../a`), as does a `..` beyond the root (`/../a`); so does
+jvmup for these tools (observed with scala-cli 1.20.0 against a local
+server).
+coursier never sends the
+userinfo of a `Location` (`https://token@repo.example/...`), not even
+after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
+these tools. Maven and Gradle (Apache HttpClient) send it only when a
+request to the scheme, host and port that `Location` names went without
+credentials and got a 401 that asks for Basic authentication: the user
+and password percent-decoded, a user alone as `user:null`, in the charset
+the tool sends Basic authentication in, a password without a user as
+`:password`; a 401 that asks for another scheme, or none, gets nothing
+(HttpClient reads only the first scheme of each `WWW-Authenticate` field,
+so `Negotiate, Basic realm="r"` in one field asks for none) (observed with Maven 3.8.8 and 3.10.3 and
+Gradle 9.9.4 against a local server), and so does jvmup. The repository's
+credentials, once sent, go on with a redirect to the same host and port,
+and that userinfo then waits; to another host they do not go, and the
+userinfo answers that host's 401, and so on along a chain of such
+redirects. jvmup does the same for Leiningen, the Clojure CLI, JBang and Kotlin
+scripts, the Maven Resolver Ant Tasks and the gradle resolver of
+rules_jvm_external, over the same client (not measured). Ivy, over the JDK
+or Apache HttpClient, and the JDK's clients never send it, not even after
+a 401 (observed with Ivy 2.6.0 and the HttpClient and HttpURLConnection
+of the JDK 21), and neither does jvmup for these, for JeKa and the maven
+resolver of rules_jvm_external (the JDK's HttpClient), and for the tools
+not measured (bld, Amper, Please and Buck2). Within one build, what that userinfo gave stays, and
+jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
+and Gradle 9.9.4 against a local server):
+
+* Maven 3.9 and 3.10 (the native transport): once that userinfo was
+  accepted at a scheme, host and port (an answer other than 401), a later
+  redirect whose `Location` has userinfo for it sends that userinfo with
+  the first request, without waiting for the 401; Maven 3.9 does this for
+  the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
+  it forgets the host, and whatever the answer, it is reported as the
+  answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
+  nothing there. The repository's own credentials fill this cache too:
+  Maven sends them after the repository's 401, or at once with
+  `preemptiveAuth`, and either way puts the host in the cache. Where they
+  go at once from the cache, a redirect to the same host whose `Location`
+  has userinfo sends that userinfo in their place, and so does the next
+  redirect to that host without userinfo; a later `Location`'s userinfo
+  for that host goes with the first request (observed with Maven 3.9.11
+  and 3.10.3). In the lookup where they were accepted after the
+  repository's 401, they stay on such a redirect. jvmup sends them with
+  the first request, and cannot tell whether the repository would have
+  asked: they fill its cache only with `preemptiveAuth`, so a repository
+  that never asks for them fills no cache (as in Maven), and one that
+  asks for them gets them, not a later `Location`'s userinfo, on a
+  redirect to the same host (Maven sends that userinfo there). A 401 to
+  them forgets the host. An `Authorization` header the repository
+  configures stays on every such request.
+* Gradle keeps the userinfo for the repository: any later 401 that asks
+  for Basic authentication from that scheme, host and port, to a request
+  of the same repository that sent none, is answered with it, also after
+  a redirect without userinfo and for the repository's own requests to
+  that host. It never goes before the 401. jvmup does the same for the
+  gradle resolver of rules_jvm_external (not measured).
+* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing,
+  and neither does jvmup for the other tools (Maven 4 is not measured).
+
+jvmup looks files up in parallel, so which lookup meets such a host first
+can differ from the build's order. Either way the userinfo is masked in
+all output ([secrets jvmup knows](#secrets-jvmup-knows)).
+
+The other tools' clients read a `Location` their own way too, and jvmup
+follows each (observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and Ivy
+2.6.0 over Apache HttpClient 4.5.14 and over the JDK 21, against a local
+server):
+
+* Apache HttpClient (Maven, Gradle, Ivy over HttpClient; also Leiningen,
+  the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks
+  and the gradle resolver of rules_jvm_external, not measured) reads the
+  first `Location` field and resolves it as RFC 3986 says (`?t=x` goes to
+  `maven-metadata.xml?t=x`), removing `.` and `..` segments (a `..` at the
+  root dropped), and then requests it without its empty path segments, a
+  last one kept (`/a//b` goes as `/a/b`, `/a//` as `/a/`, `/a//../b` as
+  `/a/b`; observed with Maven 3.8.8, 3.9.11 and 3.10.3, Gradle 9.9.4 and
+  Ivy 2.6.0 over HttpClient). It reads bytes beyond US-ASCII in the path as UTF-8 (`é`
+  written as UTF-8 goes as `%C3%A9`, a byte that is not UTF-8 as
+  `%EF%BF%BD`), and in the userinfo each as an ISO-8859-1 character, sent
+  in the tool's charset (above). A `Location` that `java.net.URI` does not
+  parse (a space in the path) fails the lookup (`failed to parse the
+  Location header of a redirect`), and so does a redirect back to a URL an
+  earlier redirect of the request went to, userinfo and fragment
+  compared too, an empty `Location` included (`circular redirect`). A
+  `Location` whose authority has more than one `@`
+  (`http://user:pw@a.example@host/`) names no host it can reach (the
+  userinfo ends at the first `@`), and fails the lookup too (`names no
+  host`; observed with Maven 3.8.8 and 3.10.3, Gradle 9.9.4 and Ivy
+  2.6.0). The circular check compares the URLs with their empty
+  segments, so `/y//z` and then `/y/z` is no loop. Ivy over HttpClient
+  follows 50 redirects of a request and fails on the 51st, and so does
+  jvmup (`too many redirects`).
+* Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`)
+  reads the last field and resolves it as `java.net.URL` does: `?t=x` goes
+  to `/g/a/?t=x`, an empty `Location` to the same URL again until too many
+  redirects, and a path that starts with `/` keeps its dot segments and
+  its empty segments; one
+  whose authority has more than one `@` names no host there. It
+  requests the path and query as written: a space and
+  `|"{}^`<>[]` unescaped, a percent escape as it is, and each byte beyond
+  US-ASCII, read as an ISO-8859-1 character, as the UTF-8 of that
+  character, unescaped (`é` written as UTF-8 goes as the four bytes
+  `C3 83 C2 A9`; observed with Ivy 2.6.0 over the JDK 21 and 25), and so
+  does jvmup, through a proxy too; a relative `Location` after it, and
+  the request that answers a 401 there, take that path as written. A path
+  that starts with `//` goes as the whole URL (`GET http://host//x`),
+  where the JDK sends the path alone. It follows 19 redirects of a
+  request and fails on the 20th, or on the `http.maxRedirects`th where
+  jvmup sees that property, and so does jvmup (`too many redirects`).
+* The JDK's HttpClient (JeKa's native engine, the maven resolver of
+  rules_jvm_external) reads the first `Location` field and resolves it as
+  `java.net.URI` does: `?t=x` and an empty `Location` go to `/g/a/`, and
+  dot and empty segments of a path that starts with `/` stay. One that
+  `java.net.URI` does not parse (a space, `|`, `{` or `}` in the path)
+  fails the lookup (`failed to parse the Location header of a
+  redirect`), and so do one without a host and one whose authority has
+  more than one `@`; one to another scheme than `http` or `https` is not
+  followed, and the 3xx is the answer. Bytes beyond US-ASCII, each read as
+  an ISO-8859-1 character, are asked for percent-encoded as UTF-8, in the
+  query too (observed with the HttpClient of the JDK 21 against a local
+  server), and so does jvmup. It follows 4 redirects of a request, and the
+  fifth 3xx is the answer, as is one from `https` to `http` for JeKa
+  (`Redirect.NORMAL`; rules_jvm_external follows it with
+  `Redirect.ALWAYS`); jvmup reports that answer (`HTTP 302`), as JeKa
+  does.
+* The other tools (bld, Amper, Buck2, and Please, which is written in Go)
+  are not measured: jvmup reads the `Location` as Go's net/http does (the
+  first field, RFC 3986). Maven 4's transports are not measured either:
+  jvmup reads its `Location` as Maven 3.10's Apache HttpClient does.
+
+sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
@@ -1760,14 +1967,22 @@ they are). It reads them before the build tool runs:
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
+* of every one of these credentials that has a user and no password (a
+  `settings.xml` server or proxy with an empty `<password>`, an inline
+  coursier `host user:`, an empty `.password` in `credentials.properties`,
+  scala-cli's `"password": "value:"`, a `~/.netrc` `login` without a
+  `password`), the user, which is then a token;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that
   `Credentials(Path.userHome / ...)`, `Credentials(file("..."))` or
   `Credentials(new File("..."))` in the build definition name;
 
-and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Gradle's, sbt's and
+and, once the build is read, the build's own credentials (also a user
+without a password) and the userinfo and query credentials of its
+repository URLs; and, at each lookup, the user and password it sends,
+whatever their sources (`JVMUP_REPO_<ID>_USERNAME` alone, for one),
+and the userinfo of any redirect's `Location` ([redirects](#redirects)). Gradle's, sbt's and
 Mill's output with `-v` is held until jvmup has read the credentials the
 tool resolved for the build's repositories and the proxy passwords of its
 JVM (for `jvmup export` too, whose model keeps none of them), then passed
@@ -1982,8 +2197,10 @@ builds alike (checked with scala-cli 1.19.0, Mill 1.4.1, sbt 1.9.9, 1.13.2
 and 2.1.2, and rules_jvm_external 5.3 and 6.7; rules_jvm_external before
 5.0 runs coursier 2.0, which does not read them, checked with 4.5), and so
 does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill, scala-cli and
-Bazel, and for Pants from `[coursier].jvm_options`) the `scala-cli.config`
-property, else `secrets/config.json` in scala-cli's data folder:
+Bazel) the `scala-cli.config` property, else `secrets/config.json` in
+scala-cli's data folder. Pants runs coursier without the environment, so
+for Pants it is the `-Dscala-cli.config` of `[coursier].jvm_options`, else
+the default file, never `SCALA_CLI_CONFIG` (see [coursier's proxy setup](#coursiers-proxy-setup)):
 
 | OS | File |
 |---|---|
@@ -2934,7 +3151,8 @@ scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
 an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
 Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
 from each release's source up to 2.34); `jvmup export` records it as
-`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
+`coursierVersion`, so `check --model` uses it too, and a model without it
+takes the default of its Pants version. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the

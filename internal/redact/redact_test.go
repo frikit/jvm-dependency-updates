@@ -613,3 +613,20 @@ func TestSplitUserinfo(t *testing.T) {
 		}
 	}
 }
+
+// The scheme stays as the build writes it, userinfo still dropped (#120).
+func TestRepositoryURL(t *testing.T) {
+	for _, tc := range []struct{ raw, want string }{
+		{" HTTP://u:p@Repo.Example:8080/m2/ ", "HTTP://Repo.Example:8080/m2/"},
+		{"Https://repo.example/m2", "Https://repo.example/m2"},
+		{"https://repo.example/m2", "https://repo.example/m2"},
+	} {
+		u, err := Repository(tc.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := RepositoryURL(tc.raw, u); got != tc.want {
+			t.Errorf("%q: %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}

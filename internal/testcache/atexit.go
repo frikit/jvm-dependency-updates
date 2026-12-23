@@ -225,29 +225,97 @@ func legacyFolder(dir string) bool {
 // with; a claim in legacy, of one test process's temp folder, would be
 // seen by few (#133). A record not moved stays for a later child.
 func adoptLegacy(legacy, base string, now time.Time) {
-	des, _ := os.ReadDir(legacy)
-	for _, de := range des {
-		rec := filepath.Join(legacy, de.Name())
+	eachRecord(legacy, func(rec string) (busy bool) {
 		fi, err := os.Lstat(rec)
 		if err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
-			continue
+			return false
 		}
-		entries := entriesFiles(rec)
+		entries, err := entriesFiles(rec)
+		if err != nil {
+			return false
+		}
 		if len(entries) == 0 {
-			os.RemoveAll(rec)
-			continue
+			removeRecord(rec)
+			return false
 		}
 		f, ok := claimEntries(entries)
 		if !ok {
-			continue
+			return !claimHeld(entries[0])
 		}
 		if list, _ := readEntries(f); len(list) == 0 || adoptRecord(base, list, now) == nil {
 			dropClaimed(f, rec)
 		} else {
 			f.Close()
 		}
+		return false
+	})
+}
+
+// eachRecord calls claim for each entry of base, a folder of records, and
+// again for up to lookWait for those it reports busy: whose entries file
+// could not be claimed, though no other cleanup has claimed it. A test
+// process or its child holds it, or another cleanup only looks at it this
+// moment (recordHeld), which tells nothing: the record of an ended test
+// process would stay for a later sweep (#199).
+func eachRecord(base string, claim func(rec string) (busy bool)) {
+	des, _ := readRecords(base)
+	var busy []string
+	for _, de := range des {
+		if rec := filepath.Join(base, de.Name()); claim(rec) {
+			busy = append(busy, rec)
+		}
+	}
+	for end := time.Now().Add(lookWait); len(busy) > 0 && time.Now().Before(end); {
+		tryPause(5 * time.Millisecond)
+		busy = slices.DeleteFunc(busy, func(rec string) bool { return !claim(rec) })
 	}
 }
+
+// lookWait is how long eachRecord tries again the records it could not
+// claim, all of them together: a look takes no time, unless the process that
+// looks is held up.
+var lookWait = 100 * time.Millisecond
+
+// readRecords is os.ReadDir for a folder of records or a record folder,
+// which other cleanups read and remove meanwhile (readDirShared, lookAgain).
+func readRecords(dir string) (des []fs.DirEntry, err error) {
+	err = lookAgain(func() error {
+		des, err = readDirShared(dir)
+		return err
+	})
+	return des, err
+}
+
+// readRecord reads the entries file at path, as readRecords reads its folder.
+func readRecord(path string) (data []byte, err error) {
+	err = lookAgain(func() error {
+		data, err = readShared(path)
+		return err
+	})
+	return data, err
+}
+
+// lookAgain runs look, and again for up to deniedWait while it fails with
+// anything but fs.ErrNotExist: Windows denies access to a file or folder
+// from the moment it is marked for removal until it is gone. Taken for an
+// error, that would make every path count as in use (inUse), and a sweep
+// hand over a record whose paths nothing uses (#199).
+func lookAgain(look func() error) error {
+	for end := time.Now().Add(deniedWait); ; tryPause(5 * time.Millisecond) {
+		if err := look(); err == nil || errors.Is(err, fs.ErrNotExist) || !time.Now().Before(end) {
+			return err
+		}
+	}
+}
+
+// deniedWait is how long lookAgain tries: not at all but on Windows, where
+// only what is denied for good takes as long.
+var deniedWait = func() time.Duration {
+	if runtime.GOOS == "windows" {
+		return 200 * time.Millisecond
+	}
+	return 0
+}()
 
 // adoptRecord writes a record folder in base that lists list, as old as an
 // ended test process's.
@@ -266,7 +334,7 @@ func adoptRecord(base string, list []atExitEntry, now time.Time) error {
 		err = os.Chtimes(rec, old, old)
 	}
 	if err != nil {
-		os.RemoveAll(rec)
+		removeRecord(rec)
 	}
 	return err
 }
@@ -415,7 +483,7 @@ func overlappingClaims(bases []string, own string, e atExitEntry) []string {
 
 // baseClaims is overlappingClaims for the records in base.
 func baseClaims(base, own string, e atExitEntry) []string {
-	des, err := os.ReadDir(base)
+	des, err := readRecords(base)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return []string{base}
 	}
@@ -425,7 +493,7 @@ func baseClaims(base, own string, e atExitEntry) []string {
 		if rec == own || !de.IsDir() {
 			continue
 		}
-		files, err := os.ReadDir(rec)
+		files, err := readRecords(rec)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -438,7 +506,7 @@ func baseClaims(base, own string, e atExitEntry) []string {
 			if !strings.HasPrefix(file.Name(), entriesFile) || !claimHeld(name) {
 				continue
 			}
-			data, err := readShared(name)
+			data, err := readRecord(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -632,7 +700,7 @@ func newRecord() (string, *os.File) {
 	}
 	f, err := holdRecord(filepath.Join(rec, entriesFile), os.O_WRONLY|os.O_CREATE|os.O_APPEND)
 	if err != nil {
-		os.RemoveAll(rec)
+		removeRecord(rec)
 		return "", nil
 	}
 	return rec, f
@@ -643,7 +711,7 @@ func dropRecord(rec string, f *os.File) {
 		f.Close()
 	}
 	if rec != "" {
-		os.RemoveAll(rec)
+		removeRecord(rec)
 	}
 }
 
@@ -706,7 +774,7 @@ func StopAtExit() {
 				break
 			}
 		}
-		os.Remove(atExit.rec)
+		removeEmpty(atExit.rec)
 	}
 	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe = nil, "", nil, nil, ""
 }
@@ -750,13 +818,17 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 		if lastPass(pass, done, left) {
 			return
 		}
-		time.Sleep(pause)
+		pauseFor(pause)
 	}
 }
 
 func lastPass(pass int, done, left bool) bool {
 	return done || pass >= 30 || pass >= 5 && !left
 }
+
+// pauseFor is time.Sleep, between two passes of a removal; tests replace it
+// to do something then, whatever the speed of the machine (#199).
+var pauseFor = time.Sleep
 
 // removeAll is os.RemoveAll; tests replace it to hold a removal.
 var removeAll = os.RemoveAll
@@ -894,11 +966,11 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 				return
 			}
 			f.Close()
-			time.Sleep(keptPause)
+			pauseFor(keptPause)
 			continue
 		}
 		f.Close()
-		time.Sleep(pause)
+		pauseFor(pause)
 	}
 }
 
@@ -1015,16 +1087,18 @@ const keptPause = 50 * time.Millisecond
 
 // claimOwn claims the entries file of the child's own record rec, as a
 // sweep claims one (claimRecord), trying for up to claimOwnWait while a
-// process looks at it a moment; an error when it cannot, such as when a
-// sweep has claimed it.
+// process looks at it a moment, or rec cannot be read; an error when it
+// cannot, such as when a sweep has claimed it.
 func claimOwn(rec string) (*os.File, error) {
 	for end := time.Now().Add(claimOwnWait); ; time.Sleep(10 * time.Millisecond) {
-		entries := entriesFiles(rec)
-		if len(entries) == 0 {
+		entries, err := entriesFiles(rec)
+		if errors.Is(err, fs.ErrNotExist) || err == nil && len(entries) == 0 {
 			return nil, fmt.Errorf("testcache: %s has no entries", rec)
 		}
-		if f, ok := claimEntries(entries); ok {
-			return f, nil
+		if err == nil {
+			if f, ok := claimEntries(entries); ok {
+				return f, nil
+			}
 		}
 		if time.Now().After(end) {
 			return nil, fmt.Errorf("testcache: %s is held", rec)
@@ -1044,8 +1118,14 @@ func claimOwn(rec string) (*os.File, error) {
 // over before writes a new handed file, and is killed before it removes
 // the one it claimed. The newest comes first (newestFirst): what it lists
 // is what is still rec's, and the others are stale (claimEntries).
-func entriesFiles(rec string) []string {
-	des, _ := os.ReadDir(rec)
+//
+// An error, when rec cannot be read, does not mean that it has none: a
+// record without entries is removed (sweepRecords).
+func entriesFiles(rec string) ([]string, error) {
+	des, err := readRecords(rec)
+	if err != nil {
+		return nil, err
+	}
 	var files, handed []string
 	for _, de := range des {
 		if strings.HasPrefix(de.Name(), entriesFile) {
@@ -1056,9 +1136,9 @@ func entriesFiles(rec string) []string {
 		}
 	}
 	if len(handed) > 0 {
-		return newestFirst(handed)
+		return newestFirst(handed), nil
 	}
-	return files
+	return files, nil
 }
 
 // newestFirst orders the handed files of a record newest first: by the
@@ -1148,7 +1228,7 @@ func sweep(bases []string, own string, now time.Time) {
 // test process that has ended since still listed them, and keep it.
 func sweepHanded(bases []string) {
 	for end := time.Now().Add(handedWait); sweepRecords(bases, "", time.Now(), true) && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
+		pauseFor(20 * time.Millisecond)
 	}
 }
 
@@ -1157,7 +1237,7 @@ func sweepHanded(bases []string) {
 var handedWait = 5 * time.Second
 
 // sweepRecords is sweep, of the records handed over only with handedOnly.
-// contested reports whether one handed over could not be claimed. A record
+// contested reports whether, with handedOnly, one could not be claimed. A record
 // that keeps a path is handed over, again for one handed over before,
 // listing only what it keeps (handOver, #156): a match removed now and made
 // again later is not its. What it keeps includes a match whose removal
@@ -1176,31 +1256,37 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 	var claims []claim
 	claimed := map[string]bool{}
 	for _, base := range bases[:1] {
-		des, _ := os.ReadDir(base)
-		for _, de := range des {
-			rec := filepath.Join(base, de.Name())
+		eachRecord(base, func(rec string) (busy bool) {
 			fi, err := os.Lstat(rec)
 			if rec == own || err != nil || !fi.IsDir() {
-				continue
+				return false
 			}
-			entries := entriesFiles(rec)
+			entries, err := entriesFiles(rec)
+			if err != nil {
+				return false
+			}
 			handed := handedOver(entries)
 			if !handed && (handedOnly || now.Sub(fi.ModTime()) < sweepGrace) {
-				continue
+				return false
 			}
 			if len(entries) == 0 {
-				os.RemoveAll(rec)
-				continue
+				removeRecord(rec)
+				return false
 			}
 			f, ok := claimEntries(entries)
 			if !ok {
-				contested = contested || handed
-				continue
+				if handedOnly {
+					// Tried again by sweepHanded.
+					contested = true
+					return false
+				}
+				return !claimHeld(entries[0])
 			}
 			list, _ := readEntries(f)
 			claims = append(claims, claim{rec, f, list})
 			claimed[rec] = true
-		}
+			return false
+		})
 	}
 	// Claimed records do not keep each other's matches: they all ended.
 	listed := func(p string) bool {
@@ -1223,8 +1309,51 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 func dropClaimed(f *os.File, rec string) {
 	os.Remove(f.Name())
 	f.Close()
-	os.RemoveAll(rec)
+	removeRecord(rec)
 }
+
+// removeRecord removes the record folder rec with what is in it, and its
+// folder also when another cleanup reads it at that moment (removeEmpty).
+func removeRecord(rec string) {
+	if os.RemoveAll(rec) == nil {
+		return
+	}
+	// os.RemoveAll may have stopped at the folder itself, before what is in
+	// it: which of the two errors Windows gives for a folder that is open
+	// decides that.
+	des, _ := readRecords(rec)
+	for _, de := range des {
+		os.RemoveAll(filepath.Join(rec, de.Name()))
+	}
+	removeEmpty(rec)
+}
+
+// removeEmpty removes the record folder rec when it is empty, trying for up
+// to emptyWait: Windows removes no folder that os.ReadDir has open, only
+// what is in it (#199). The cleanups of test binaries before readDirShared
+// read it that way to see what its record lists (inUse), and another program
+// may have it open. A folder that
+// is not empty is left at once: it holds the copy of the test binary its
+// child runs, or a list that another cleanup has claimed or handed over. A
+// folder left empty goes with a sweep after sweepGrace.
+func removeEmpty(rec string) {
+	for end := time.Now().Add(emptyWait); ; tryPause(5 * time.Millisecond) {
+		if err := os.Remove(rec); err == nil || errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
+			return
+		}
+		if des, err := readRecords(rec); err == nil && len(des) > 0 {
+			return
+		}
+	}
+}
+
+// emptyWait is how long removeEmpty tries.
+var emptyWait = 2 * time.Second
+
+// tryPause is time.Sleep, between two tries of what another cleanup may be
+// in the way of for a moment (removeEmpty, eachRecord, lookAgain); tests
+// replace it, apart from pauseFor, whose pauses they count.
+var tryPause = time.Sleep
 
 // inUse reports whether removing p would remove something that a record in
 // bases lists, of the entries files that count (rec, its folder, and file):
@@ -1237,7 +1366,7 @@ func inUse(bases []string, counts func(rec, file string) bool, p string) bool {
 		return true
 	}
 	for i, base := range bases {
-		des, err := os.ReadDir(base)
+		des, err := readRecords(base)
 		if i > 0 && errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -1255,7 +1384,7 @@ func baseInUse(base string, des []fs.DirEntry, counts func(rec, file string) boo
 		if !de.IsDir() {
 			continue
 		}
-		files, err := os.ReadDir(rec)
+		files, err := readRecords(rec)
 		if errors.Is(err, fs.ErrNotExist) {
 			// Removed since: its process has ended.
 			continue
@@ -1268,7 +1397,7 @@ func baseInUse(base string, des []fs.DirEntry, counts func(rec, file string) boo
 			if !strings.HasPrefix(file.Name(), entriesFile) || !counts(rec, name) {
 				continue
 			}
-			data, err := readShared(name)
+			data, err := readRecord(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				// Claimed by another sweep, under a new name.
 				continue

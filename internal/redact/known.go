@@ -55,15 +55,25 @@ func Secret(values ...string) {
 // token written as userinfo), and the Basic authentication of both, in
 // each charset a build tool may send it in (basicCharsets).
 func Credentials(user, pass string) {
+	if user == "" && pass == "" {
+		return
+	}
 	// The secret: the password, or the user (a token) without one.
 	secret := pass
 	if pass == "" {
 		secret = user
 	}
 	Secret(secret)
+	passes := decodings(pass)
+	if pass == "" {
+		// Apache HttpClient sends a user without a password, as the
+		// userinfo of a redirect's Location, as user:null (observed with
+		// Maven 3.10.3 and Gradle 9.9.4).
+		passes = append(passes, "null")
+	}
 	var forms []string
 	for _, u := range decodings(user) {
-		for _, p := range decodings(pass) {
+		for _, p := range passes {
 			if len(p) < MinSecret && (pass != "" || len(u) < MinSecret) {
 				continue
 			}
@@ -331,16 +341,11 @@ func jvmWords(s string) []string {
 }
 
 // Credential takes the secrets of c as Secret values: its password (its
-// user, for one written into a URL without a password: a token), the
-// values of its headers and of the credential parameters of its query,
-// and the Basic authentication of the user and password.
+// user, for one without a password: a token, wherever it was written),
+// the values of its headers and of the credential parameters of its
+// query, and the Basic authentication of the user and password.
 func Credential(c model.Credential) {
-	switch {
-	case c.FromURL != "" && (c.Username != "" || c.Password != ""):
-		Credentials(c.Username, c.Password)
-	case c.Password != "":
-		Credentials(c.Username, c.Password)
-	}
+	Credentials(c.Username, c.Password)
 	for _, v := range c.Headers {
 		Secret(authValue(v)...)
 	}

@@ -439,6 +439,28 @@ func readSettings(opts Options) (s settings, err error) {
 	} else {
 		s.coursierVersion, s.coursierTool = toolCoursier(opts.Tool, opts.ToolVersion, "", true, pinnedCoursier(opts))
 	}
+	// The repositories.credentials of scala-cli's configuration come
+	// before the others, for the tools whose coursier reads them
+	// (readScalaCliCredentials) (#120).
+	if coursierTools[opts.Tool] && (s.bazel == nil || s.bazel.resolver == "coursier") && s.readsScalaCliCredentials() {
+		cget := getenv
+		if s.bazel != nil {
+			cget = s.bazel.coursierGetenv
+		}
+		file := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(opts.Tool, opts.ProjectDir, home, cget))
+		cli, dropped, notes, warning := readScalaCliCredentials(file, opts.ProjectDir, lookupEnv)
+		s.coursier = append(cli, s.coursier...)
+		s.ignoredCoursier = append(s.ignoredCoursier, dropped...)
+		s.notes = append(notes, s.notes...)
+		// sbt reads none of them: only scalafmt-dynamic's coursier would
+		// stop, and its 401s say so (scalafmtNotes).
+		if warning != "" && opts.Tool != "sbt" {
+			s.warnings = append(s.warnings, warning)
+		}
+		if warning != "" {
+			s.notes = append(s.notes, warning)
+		}
+	}
 	// An entry that does not say https-only takes the default of the
 	// tool's coursier: HTTPS only from 2.1.27, any scheme before
 	// (DirectCredentials.defaultHttpsOnly; observed with scala-cli 1.19.0,
@@ -465,7 +487,9 @@ func readSettings(opts Options) (s settings, err error) {
 		old := s.coursierOlder(credScope{}, "2.1.27")
 		if old {
 			var note string
-			s.coursier, s.ignoredCoursier, note = oldInline(s.coursier)
+			var ignored []coursierCredential
+			s.coursier, ignored, note = oldInline(s.coursier)
+			s.ignoredCoursier = append(s.ignoredCoursier, ignored...)
 			if note != "" {
 				s.notes = append(s.notes, note)
 			}
@@ -1040,6 +1064,14 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	} else if hc, ok := s.hostFile(u.Hostname()); ok && !ivyOnly && !scalafmt {
 		c = hc
 	}
+	// sbt hands them to its coursier, which before 2.1.27 sends none to a
+	// URL whose scheme is not written in lower case (observed with sbt
+	// 1.9.9) (#120).
+	fileNote := ""
+	if written := writtenScheme(repo.URL, u); c.sends() && s.sbtHostOnly() && !repo.ReadByIvy() && !scalafmt && written != strings.ToLower(written) {
+		fileNote = fmt.Sprintf("credentials from %s not sent: %s", c.source, lowerSchemeWhy(strings.ToLower(written)))
+		c = server{}
+	}
 	// Realm-bound coursier entries wait for a challenge naming the realm;
 	// a tool that resolves with coursier holds them all back
 	// (autoFor), and so the ~/.netrc entries rules_jvm_external's
@@ -1048,13 +1080,13 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		c = cc
 	} else if netrcMode == "coursier" && !s.coursierHeld {
 		for _, cc := range s.netrcCoursier {
-			if cc.matches(u) {
+			if cc.matchesAs(u, writtenScheme(repo.URL, u)) {
 				c = server{Username: cc.username, Password: cc.password, source: cc.source}
 				break
 			}
 		}
 	}
-	var note string
+	note := fileNote
 	// withheld is true when the settings.xml server's username and
 	// password are held back (note says why).
 	withheld := false
@@ -1481,6 +1513,24 @@ func (s *settings) oldHops(sc credScope) bool {
 	return s.coursierOlder(sc, "2.1.26")
 }
 
+// readsScalaCliCredentials reports whether the tool's coursier reads the
+// repositories.credentials of scala-cli's configuration: coursier
+// 2.1.0-RC1 and later (from the bytecode of coursier-cache 2.1.0-M7 and
+// 2.1.0-RC1), so not Pants' default before Pants 2.18 nor
+// rules_jvm_external before 5.0; for sbt, scalafmt-dynamic's (2.1.24), as
+// sbt sends none of coursier's own (observed with sbt 1.9.9) (#120).
+func (s *settings) readsScalaCliCredentials() bool {
+	switch {
+	case s.tool == "sbt":
+		return true
+	case s.bazel != nil && s.bazel.coursier != "":
+		return !coursierBefore(s.bazel.coursier, "2.1.0-RC1")
+	case s.bazel != nil:
+		return !s.bazel.before("5.0")
+	}
+	return s.coursierTool && !coursierBefore(s.coursierVersion, "2.1.0-RC1")
+}
+
 // coursierOlder reports whether the coursier that reads a repository of
 // scope sc is older than version than: scalafmt-dynamic's (2.1.24), or
 // the tool's when it resolves with coursier (toolCoursier) (#104).
@@ -1496,15 +1546,39 @@ func (s *settings) coursierOlder(sc credScope, than string) bool {
 // realm) takes: one for u without a realm or, when the challenge names a
 // realm, with that realm. Coursier holds it back until the repository
 // asks (optional, the default of DirectCredentials) and drops it at any
-// redirect unless it passes on.
-func (s *settings) autoFor(u *url.URL, realm string, sc credScope) (server, bool) {
+// redirect unless it passes on. scheme is u's scheme as written
+// (coursierCredential.matchesAs).
+func (s *settings) autoFor(u *url.URL, scheme, realm string, sc credScope) (server, bool) {
 	for _, cc := range s.autoCredentials(sc) {
-		if (cc.realm == "" || cc.realm == realm) && cc.matches(u) {
-			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: true,
+		if (cc.realm == "" || cc.realm == realm) && cc.matchesAs(u, scheme) {
+			return server{Username: cc.username, Password: cc.password, source: cc.source, realm: cc.realm, optional: cc.optional,
 				coursierRedirects: true, passOnRedirect: cc.passOnRedirect, httpsOnly: cc.httpsOnly}, true
 		}
 	}
 	return server{}, false
+}
+
+// lowerSchemeWhy says why coursier before 2.1.27 sends no credentials to
+// a URL whose scheme is not written in lower case (#120).
+func lowerSchemeWhy(lower string) string {
+	return "coursier before 2.1.27 sends credentials only to a URL whose scheme is written http or https, in lower case; write the repository's URL with " + lower + "://"
+}
+
+// schemeNote explains an entry of the tool's coursier (autoCredentials)
+// for u, with no realm or the challenge's, that is not sent only because
+// u's scheme is not written in lower case, which coursier before 2.1.27
+// compares as written (coursierCredential.matchesAs) (#120); "" for none.
+func (s *settings) schemeNote(u *url.URL, scheme, realm string, sc credScope) string {
+	lower := strings.ToLower(scheme)
+	if scheme == lower {
+		return ""
+	}
+	for _, cc := range s.autoCredentials(sc) {
+		if (cc.realm == "" || cc.realm == realm) && cc.hostOnly && cc.matchesAs(u, lower) {
+			return fmt.Sprintf("credentials from %s not sent: %s", cc.source, lowerSchemeWhy(lower))
+		}
+	}
+	return ""
 }
 
 // coursierFor returns the first coursier credential for u with this realm
@@ -1538,7 +1612,7 @@ func (s *settings) authHintFor(status int, repo model.Repository, u *url.URL, se
 		return s.authHint(status, repo.ID, u, sent, note)
 	}
 	parts := slices.Clone(s.scalafmtNotes)
-	hint := "no credentials found; scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties), not sbt's"
+	hint := "no credentials found; scalafmt-dynamic reads coursier's credentials (COURSIER_CREDENTIALS or credentials.properties, and scala-cli's repositories.credentials), not sbt's"
 	if repo.ID != "" {
 		hint += "; or set " + envPrefix(repo.ID) + "USERNAME and " + envPrefix(repo.ID) + "PASSWORD"
 	}

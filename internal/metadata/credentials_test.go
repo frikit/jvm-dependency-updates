@@ -40,10 +40,15 @@ func TestMain(m *testing.M) {
 	}
 	os.Setenv("HOME", home)
 	os.Setenv("USERPROFILE", home)
-	for _, name := range []string{"COURSIER_CONFIG_DIR", "GRADLE_USER_HOME", "XDG_CONFIG_HOME", "APPDATA"} {
+	// scala-cli's configuration (its repositories.credentials, mirrors and
+	// proxy) is SCALA_CLI_CONFIG, else a file in the data folder (#135);
+	// coursier's mirror files are named by the environment too.
+	for _, name := range []string{"COURSIER_CONFIG_DIR", "GRADLE_USER_HOME", "XDG_CONFIG_HOME", "APPDATA", "XDG_DATA_HOME", "LOCALAPPDATA"} {
 		os.Setenv(name, empty)
 	}
-	os.Unsetenv("COURSIER_CREDENTIALS")
+	for _, name := range []string{"COURSIER_CREDENTIALS", "SCALA_CLI_CONFIG", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS"} {
+		os.Unsetenv(name)
+	}
 	// A coursier launcher of the developer's, whose URL may name no
 	// version jvmup reads, and so add a warning (#118).
 	os.Unsetenv("COURSIER_URL")
@@ -142,13 +147,13 @@ func TestParseCoursierProperties(t *testing.T) {
 		notes      []string
 	}{
 		{"defaults", "r.host=repo.example.com\nr.username=u\nr.password=p",
-			[]coursierCredential{{host: "repo.example.com", username: "u", password: "p", httpsOnly: true, auto: true, source: "f"}}, nil},
+			[]coursierCredential{{host: "repo.example.com", username: "u", password: "p", httpsOnly: true, auto: true, optional: true, source: "f"}}, nil},
 		{"options", "r.host=http://Repo.Example.com:8080/\nr.username=u\nr.password=p\nr.realm=Corp\nr.https-only=false\nr.auto=FALSE\nr.pass-on-redirect=true",
-			[]coursierCredential{{scheme: "http", host: "repo.example.com", port: "8080", username: "u", password: "p", realm: "Corp", httpsOnlySet: true, auto: false, passOnRedirect: true, source: "f"}}, nil},
+			[]coursierCredential{{scheme: "http", host: "repo.example.com", port: "8080", username: "u", password: "p", realm: "Corp", httpsOnlySet: true, auto: false, passOnRedirect: true, optional: true, source: "f"}}, nil},
 		{"sorted by prefix", "b.host=b\nb.username=u\nb.password=p\na.host=a\na.username=u\na.password=p",
 			[]coursierCredential{
-				{host: "a", username: "u", password: "p", httpsOnly: true, auto: true, source: "f"},
-				{host: "b", username: "u", password: "p", httpsOnly: true, auto: true, source: "f"}}, nil},
+				{host: "a", username: "u", password: "p", httpsOnly: true, auto: true, optional: true, source: "f"},
+				{host: "b", username: "u", password: "p", httpsOnly: true, auto: true, optional: true, source: "f"}}, nil},
 		{"no password", "r.host=h\nr.username=u", nil, []string{"f entry r ignored: no r.password"}},
 		{"no host", "r.username=u\nr.password=p", nil, []string{"f entry r ignored: no r.host"}},
 		{"bad flag", "r.host=h\nr.username=u\nr.password=topsecret\nr.https-only=yes", nil, []string{"f entry r ignored: r.https-only is not true or false"}},
@@ -186,7 +191,7 @@ func TestParseCoursierInline(t *testing.T) {
 				got[i].written = ""
 			}
 			for i := range tc.want {
-				tc.want[i].httpsOnly, tc.want[i].auto, tc.want[i].source = true, true, "COURSIER_CREDENTIALS"
+				tc.want[i].httpsOnly, tc.want[i].auto, tc.want[i].optional, tc.want[i].source = true, true, true, "COURSIER_CREDENTIALS"
 			}
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("got %+v, want %+v", got, tc.want)

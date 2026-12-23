@@ -46,13 +46,18 @@ func jdkRedirectLimit(props map[string]jvmProperty) int {
 }
 
 // maxRedirects is how many requests a lookup of repo may make before a
-// redirect fails: net/http's 10, or for Ivy over the JDK the JDK's limit.
+// redirect fails: net/http's 10; for Ivy over the JDK the JDK's limit; for
+// Ivy over Apache HttpClient 51, as it follows 50 redirects (observed with
+// Ivy 2.6.0 over HttpClient 4.5.14 against a logging server) (#176).
 func (c *Client) maxRedirects(repo model.Repository) int {
 	if repo.Client == model.ClientIvy {
 		if c.settings.jdkRedirects != nil {
 			return *c.settings.jdkRedirects
 		}
 		return jdkMaxRedirects
+	}
+	if repo.Client == model.ClientIvyHTTPClient {
+		return 51
 	}
 	return 10
 }
@@ -148,6 +153,12 @@ func followUseProxy(req *http.Request) bool {
 	addr := req.Response.Header.Get(useProxyHeader)
 	if addr == "" {
 		return false
+	}
+	// The same request line: a path the JDK requests as written stays so
+	// (observed with JDK 21 and 25) (#176).
+	if l, _ := req.Context().Value(locationKey{}).(*locationCreds); req.Response.Request != nil && l.written(req.Response.Request.URL) {
+		u := *req.Response.Request.URL
+		req.URL = &u
 	}
 	req.Header.Del("Authorization")
 	setSent(req.Context(), false)

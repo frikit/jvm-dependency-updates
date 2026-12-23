@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
 	"strings"
@@ -445,5 +446,28 @@ func TestRun(t *testing.T) {
 	m = &fakeM{}
 	if Run(m) != 1 || m.ran {
 		t.Error("ran the tests without a safe cache")
+	}
+}
+
+func TestEnvWithoutProperties(t *testing.T) {
+	t.Setenv("_JAVA_OPTIONS", "-Duser.home=/elsewhere -Xmx1g")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Xss4m")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("JAVA_OPTS", "-Dsbt.ivy.home=/x")
+	got := EnvWithoutProperties("-Duser.home=", "-Dsbt.ivy.home=")
+	want := map[string]string{"_JAVA_OPTIONS": "-Xmx1g", "JAVA_OPTS": ""}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+func TestWithoutPropertiesIn(t *testing.T) {
+	opts := `-Xmx1g -Dgradle.user.home="/tmp/My Cache" -D"gradle.user.home"=/mine '-Duser.home=/h' -Duser.homely=x -Dfoo=1`
+	got := WithoutPropertiesIn(opts, "-Dgradle.user.home=", "-Duser.home=")
+	if want := "-Xmx1g -Duser.homely=x -Dfoo=1"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := WithoutPropertiesIn("-Xmx1g", "-Duser.home="); got != "-Xmx1g" {
+		t.Errorf("%q", got)
 	}
 }

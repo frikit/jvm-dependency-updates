@@ -2,7 +2,10 @@
 
 package testcache
 
-import "os"
+import (
+	"io/fs"
+	"os"
+)
 
 // Records are never claimed here (canClaim): no cleanup holds a claim, and a
 // record may be held by anyone.
@@ -10,5 +13,7 @@ import "os"
 func claimHeld(string) bool { return false }
 
 func readShared(path string) ([]byte, error) { return os.ReadFile(path) }
+
+func readDirShared(dir string) ([]fs.DirEntry, error) { return os.ReadDir(dir) }
 
 func recordHeld(string) bool { return true }

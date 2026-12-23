@@ -79,6 +79,8 @@ and Akka refuse to start with mixed module versions, so the update is the
 plugin's.
 
 ```scala
+import play.core.PlayVersion
+
 libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion
 ```
 
@@ -87,9 +89,19 @@ org.apache.pekko:pekko-stream [compile]  1.0.3  plugin org.playframework:sbt-plu
 ```
 
 sbt only shows the value, so jvmup reads the constants from the
-meta-build and the build's sources (its `.sbt` files, `project/` (`.sbt`
-and `.scala`, without `target`) and the `.sbt` files of each project's
-folder), without comments, and follows each declaration of the module
+meta-build and the build's sources, as sbt compiles them into the build
+(observed with sbt 1.11.7 and 2.1.1): its `.sbt` files, the `.sbt` files
+of each project's folder, and the `.scala` files of the meta-build:
+`project/*.scala` and those under `project/src/main/scala` and the
+folders of the meta-build's Scala version (`scala-2.12`, `scala-2` and
+`scala-sbt-1.0` with sbt 1; `scala-3` and `scala-sbt-2` with sbt 2), in
+subfolders too, but for hidden files (`.X.scala`). Not a subfolder of
+`project/` (`project/foo/X.scala`),
+`project/src/test`, `project/project` (another build's) or `project/*.sbt`
+(the meta-build's own settings and `val`s). It reads them without
+comments and the text of string literals (an
+interpolated string's `$name` and `${...}` are code, `s"pekkoVersion"` is
+not), and follows each declaration of the module
 (`"pekko-stream" % <version>`):
 
 * a version that is a constant marks the module when it is the constant's
@@ -106,54 +118,165 @@ folder), without comments, and follows each declaration of the module
   (`sys.env.getOrElse(...)`), an operation, or a name that jvmup cannot
   find the definition of.
 
-Names are looked up as Scala and sbt bind them:
+Names are looked up as Scala and sbt bind them (observed with sbt 1.11.7
+and 2.1.1):
 
-* `PlayVersion` is Play's `play.core.PlayVersion` only: in full, imported
-  from `play.core`, or by its name where no object of the sources outside
-  `play.core` has that name;
-* a path names a member of that object of the sources: `Versions.pekko`
-  is the `pekko` of `object Versions` (also nested, in a package, or
-  imported or renamed: `import build.{Versions => V}`; after
-  `import A._`, `A.Versions` before any other `Versions`), not another
-  object's `pekko`; a member of a class or trait, or of an object that is
-  not in the sources, is not followed;
-* a plain name is, in this order, a `val` or `def` of the block around it
-  (hiding the imports), a name imported by name, a member that a wildcard
-  import brings (`import play.core.PlayVersion._`, `import Deps._` for an
-  object of the sources; not a name its selector renames or hides, as in
-  `import Deps.{pekko => _, _}`), or, in a `.sbt` file, a member of the
-  `autoImport` object of an `AutoPlugin` (which sbt imports) or a
-  top-level definition of a Scala 3 `.scala` file. A `val` of another
-  object or block does not hide an import;
+* a name stands for what the first scope around it that binds it gives,
+  from the innermost: a block or the body of an object, class or trait,
+  then the file. In a scope a definition binds first (a `val`, `def` or
+  object of the block, or a member of the object whose body it is; one
+  jvmup does not follow, abstract or with parameters, too), then
+  an import by name, then a wildcard import (not a name its selector
+  renames or hides, as in `import Deps.{pekko => _, _}`). A `.sbt` file
+  also has sbt's own imports: each `AutoPlugin` object of a package by
+  name, and the members of each `AutoPlugin`'s `autoImport` object. So in
+  `object Deps { object Versions { ... }; ... Versions.pekko }` the name is
+  `Deps.Versions`, whatever an import around it or another file names
+  `Versions`;
+* a member of the file's package that another file defines (an object,
+  or a Scala 3 top-level definition), of the empty package (seen only
+  from a file of the empty package: a `.sbt` file, or a `.scala` file
+  without `package`) or a top-level package binds after all of them. sbt
+  1 (Scala 2.12) binds it before the imports of the file itself, though
+  after those of a block. sbt imports an `AutoPlugin` of the empty package
+  not by name: it is such a member;
+* `PlayVersion` is Play's `play.core.PlayVersion` only: in full (unless
+  the sources bind `play` to something else, as `import pins.{Versions => play}`
+  does), or bound to it by an import (`import play.core.PlayVersion`, renamed
+  `import play.core.{PlayVersion => PV}` or Scala 3 `as`, or
+  `import play.core._`). Play's sbt plugin does not import it, so a bare
+  `PlayVersion` that no such import brings is not Play's: a library or
+  another plugin brings it. An import's path is bound by the imports
+  before it, so `import pins.{Versions => PlayVersion}` then
+  `import PlayVersion._` is not Play's;
+* a path names a member of the object of the sources that its first name
+  binds: `Versions.pekko` is the `pekko` of that `object Versions` (also
+  nested, in a package, or imported or renamed:
+  `import build.{Versions => V}`), not another object's `pekko`. An object
+  of a package that is not imported is not in scope, even when its name
+  matches: a library jvmup cannot see brings that name. A member of an
+  object that is not in the sources is not followed;
+* an object, class or trait binds the members it inherits as its own
+  definitions (observed with sbt 1.11.7 and 2.1.1): with
+  `object Deps extends Base`, `Deps.pekko`, `import Deps._`, a name in
+  its body and an `autoImport` object that extends `Base` have `Base`'s
+  `pekko`, also through the classes and traits `Base` extends. A parent is
+  named as Scala binds a name (with arguments, type arguments, on the
+  next line, named arguments, or Scala 3's commas: `extends K(1) with B`,
+  `extends A, B`; a path may go on in the next line: `extends _root_`,
+  then `.pins.Base`), in braces or a Scala 3 indented body (its head on
+  two lines too), and an anonymous class (`new Base(flag = true) { ... }`,
+  Scala 3 `new Base:`) is one as well. A `val` or `var` parameter of a
+  class (`class Pinned(override val pekko: String)`) is one of its
+  members, which jvmup does not follow; another parameter binds only in
+  the class's body. A private member (`private`, `private[this]`, a
+  `private val` parameter, a private object, class or trait) is not
+  inherited: the name binds around, as it does with scalac 2.12.20 and
+  3.9.0; `private[p]` and `protected` ones are inherited, and so is a
+  name that a member which is not private overloads. An inherited
+  member binds before an import of the body
+  or around it and a member of the package in another file. A definition
+  of a scope around it in the same file Scala 3 refuses as ambiguous, but
+  for a top-level one of a `.scala` file, where the inherited member binds
+  first; Scala 2 binds the inherited member (2.12.20, sbt 1.11.7's,
+  refuses both). The object's own member overrides an
+  inherited one. An inherited object is followed: with
+  `trait Base { object Versions { ... } }`, `Deps.Versions.pekko`,
+  `import Deps.Versions._` and `Versions.pekko` in the body of `Deps`
+  have `Base`'s `Versions`, its nested objects too. A parent's name binds
+  as a term does (scalac 2.12.20 and 3.9.0): a class or trait that an
+  object or class around inherits (`object D extends Inner` in
+  `object O extends Base`, with `trait Base { trait Inner }`) or that the
+  object of a path inherits (`extends Deps.Inner`) binds first, and a
+  `type` member, also one a wildcard import brings, is not followed. `_root_` has no member of the empty
+  package: `extends _root_.Base` and `_root_.Versions.pekko` name nothing
+  there. jvmup does not follow an abstract member, nor a `def` whose
+  value reads a member that the object or another parent overrides
+  (Scala calls the override), also from an object, class or trait nested
+  in the trait that declares the member (`object Versions { val pekko = v }`
+  in `trait Base { def v = ... }` with `object Deps extends Base { override def v = ... }`;
+  also when the trait is nested in one that an object further out
+  extends and overrides). A declaration in the body of a class or trait,
+  or of an object nested in one, whose version reads a member that a
+  template of the sources extending it overrides is not followed either:
+  each object that extends it has its own value.
+  An object nested in a class or trait is followed only through the path
+  of an object that extends it. A parent jvmup
+  cannot read (a library's) may bring the name: it hides an import and a
+  package member around (with sbt 1 a definition around too), and a
+  wildcard import of such an object counts as a library's. sbt's `AutoPlugin` brings only its own members
+  (`projectSettings`, `requires`, ...), and an object that extends it
+  through a class or trait of the sources is an `AutoPlugin` as well,
+  whose `autoImport` sbt imports;
+* a wildcard import of a library may bring the same name: one whose path
+  names no object of the sources (or names a package of the sources, to
+  which a library may add members), other than Play's `PlayVersion` and
+  the imports sbt adds to every `.sbt` file: `sbt._`, `Keys._`,
+  `sbt.nio.Keys._`, sbt 2's `sbt.BareBuildSyntax._`. jvmup follows no
+  version through a name that such a wildcard may bind first: one of a
+  scope inside hides what a wildcard import or an `autoImport` of a scope
+  around brings, and a package member of another file (with sbt 1, a
+  wildcard of a block only). So with sbt 2 `Versions.pekko` after
+  `import com.example.lib._` in `build.sbt` is not followed to
+  `object Versions` in `project/Versions.scala`; with sbt 1 it is. A
+  definition or an import by name of a scope around, a name its selector
+  hides (`import com.example.lib.{Versions => _, _}`) and a name that
+  another wildcard of the same scope brings stay the sources' (the build
+  would not compile if both had it);
+* the body of a `def` or `val` is a block: in braces, or, with sbt 2
+  (Scala 3), the lines indented deeper after its `=`. Its `val`s are not
+  the object's. sbt 1 (Scala 2.12) has no indented bodies: a
+  deeper-indented line after the value is a statement of its own, a
+  member of the object or a setting of the `.sbt` file, unless the value
+  goes on (`if (...)` then its branches, `else`, `try`, `catch`; observed
+  with sbt 1.11.7 and 2.1.1). Each build's meta-build Scala version tells them
+  apart, else sbt's;
 * imports hold in the block they are in, after them; sbt applies a `.sbt`
   file's top-level imports to all of it. The `val`s of a `.sbt` file are
-  that file's only (observed with sbt 1.11.7);
-* when several definitions match (two wildcard imports that both bring
-  the name, objects of one name in two packages), all of them must hold
-  the same constant.
+  that file's only (observed with sbt 1.11.7 and 2.1.1);
+* when several definitions match in the scope that binds the name (two
+  wildcard imports that both bring it), all of them must hold the same
+  constant.
 
 A declaration counts for the projects whose settings it may be, as sbt
-gives them (observed with sbt 1.11.7): a project definition
-(`lazy val api = project.settings(...)`, `Project("api", file("api"))`)
-its own project's, in any `.sbt` file (a quoted name too:
-`` lazy val `web-app` = project ``); any other statement of a `.sbt`
-file the project's based in that folder (the root project's for the
-build's folder; on sbt 2, which injects the bare settings of the root
-folder's `.sbt` files into every subproject, any project's there, per
-sbt's migration guide). A statement that names the build or another project's
-scope (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
-`` `web-app` / libraryDependencies ``, `ProjectRef`, ...), a `val` or `def` that other statements may use
-(`val common = Seq(...)`), the files of `project/` and anything else jvmup
-cannot place count for every project of the build. A module is managed
-only when all the declarations that count for its project and can give it
-its version hold the constant. A literal or a constant of another value
-is another version and is left aside. So a Play project's `play-server`
-stays the plugin's when another project writes `"play-server" % "3.0.12"`.
+gives them (observed with sbt 1.11.7 and 2.1.1):
+
+* a project definition (`lazy val api = project.settings(...)`,
+  `Project("api", file("api"))`) is its own project's, in any `.sbt` file
+  (a quoted name too: `` lazy val `web-app` = project ``);
+* any other statement of a `.sbt` file is the projects' based in that
+  folder (the root project's for the build's folder). sbt 2 gives the
+  statements of the build's own folder to every project, per sbt's
+  migration guide;
+* a `val`, `def` or `import` (`val common = Seq(...)`) holds only in its
+  own file, so it counts for the projects that the file's other statements
+  give settings to: the folder's and those the file defines (also a
+  `lazy val` named as a project that has no other definition, made by a
+  helper: of type `Project`, with `project` or `Project` in its value, or
+  a call with the project's id first, as in
+  `lazy val web = module("web")`; not `lazy val web = Seq(...)` or
+  `Seq("web")`, which sbt does not take for a project). It counts
+  for every project when one of those statements does, or one names the
+  build or another project's scope (a `val` too), or when jvmup
+  finds no definition of a project of the build in the `.sbt` files (one
+  made by code of `project/`, say);
+* a statement that names the build or another project's scope
+  (`ThisBuild`, `inThisBuild`, `Global`, `web / libraryDependencies`,
+  `` `web-app` / libraryDependencies ``, `ProjectRef`, ...), the files of
+  `project/` and anything else jvmup cannot place count for every project
+  of the build.
+
+A module is managed only when all the declarations that count for its
+project and can give it its version hold the constant. A literal or a
+constant of another value is another version and is left aside. So a Play
+project's `play-server` stays the plugin's when another project writes
+`"play-server" % "3.0.12"`.
 
 A module the sources write by name but never declare that way, as in a
-helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % PlayVersion.pekkoVersion)`),
-is marked when its version equals a constant that the sources name and
-the constant is the version of its module:
+helper (`Seq("pekko-actor", "pekko-stream").map("org.apache.pekko" %% _ % play.core.PlayVersion.pekkoVersion)`),
+is marked when its version equals a constant that the sources name where
+it counts for the module's project (as a declaration does, above) and the
+constant is the version of its module:
 
 * `current` for the `play` and `play-*` modules of `org.playframework` and
   `com.typesafe.play` (not `play-json`, `play-functional`, the standalone
@@ -166,10 +289,13 @@ the constant is the version of its module:
 * `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
   (`-http2-support` too) and `*-parsing`.
 
-This check is per build, not per declaration: another module of the same
-family at the constant's value, written in the same kind of helper with a
-version jvmup cannot follow, is marked too. Other constants mark only the
-modules declared with them.
+A name counts when it stands for Play's constant as above: the
+`PlayVersion` of an object of the sources is not Play's, and a `val` that
+holds the constant names it too. This check is per project, not per
+declaration: another module of the same family at the constant's value,
+written in the same kind of helper with a version jvmup cannot follow
+where the constant also counts, is marked too. Other constants mark only
+the modules declared with them.
 
 The plugins add dependencies of their own, which the sources do not name:
 
@@ -331,8 +457,8 @@ whatever their realm, with the first request, and none of the build's
 others; the Maven Central that
 coursier asks by default gets none, also when `fullResolvers` lists it
 with credentials. scalafmt-dynamic's coursier (2.1.24) also picks
-coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`),
-never sbt's, at each request, as coursier does
+coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`,
+and scala-cli's `repositories.credentials` before them), never sbt's, at each request, as coursier does
 ([redirects](repositories-and-credentials.md#redirects)): for a
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own

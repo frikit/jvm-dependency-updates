@@ -20,8 +20,9 @@ const useProxyMetadata = `<metadata><versioning><versions><version>1.0</version>
 
 // Ivy over the JDK follows up to http.maxRedirects redirects, 20 unless
 // set: the 20th fails ("Server redirected too many times (20)"; observed
-// with JDK 21 and 25, and with -Dhttp.maxRedirects=3 the 3rd). Other
-// clients keep net/http's 10 (#70).
+// with JDK 21 and 25, and with -Dhttp.maxRedirects=3 the 3rd). Ivy
+// over Apache HttpClient follows 50 (#176), other clients keep net/http's
+// 10 (#70).
 func TestIvyJDKRedirectLimit(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	for _, tc := range []struct {
@@ -35,8 +36,8 @@ func TestIvyJDKRedirectLimit(t *testing.T) {
 		{model.ClientIvy, "-Dhttp.maxRedirects=3", 3, false},
 		{model.ClientIvy, "-Dhttp.maxRedirects=0x3", 3, false},
 		{model.ClientIvy, "-Dhttp.maxRedirects=three", 19, true},
-		{model.ClientIvyHTTPClient, "", 9, true},
-		{model.ClientIvyHTTPClient, "", 10, false},
+		{model.ClientIvyHTTPClient, "", 50, true},
+		{model.ClientIvyHTTPClient, "", 51, false},
 		{"", "", 10, false},
 	} {
 		t.Run(fmt.Sprintf("%s %s %d", tc.client, tc.toolOptions, tc.redirects), func(t *testing.T) {
@@ -320,6 +321,45 @@ func TestIvyJDKUseProxy(t *testing.T) {
 			defer mu.Unlock()
 			if tc.origin != 0 && origin != tc.origin {
 				t.Errorf("the repository got %d requests, want %d", origin, tc.origin)
+			}
+		})
+	}
+}
+
+// The request that follows a 305 repeats the request line of the one the
+// 305 answered, also when a redirect led to a path the JDK requests as
+// written: the path only, or the whole URL behind a configured HTTP proxy
+// (observed with JDK 21 and 25 against logging servers) (#176).
+func TestIvyJDKUseProxyAsWritten(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "corp")
+	named, seen := rawServer(t, nil)
+	first, lines := rawServer(t, map[string]string{
+		"/m2/":   "/s p|x/g/a/maven-metadata.xml",
+		"/s p|x": "305 http://" + named + "/",
+	})
+	for _, tc := range []struct{ name, options, repo, line string }{
+		{"direct", "", "http://" + first, "GET "},
+		{"proxied", "-Dhttp.proxyHost={host} -Dhttp.proxyPort={port}", "http://repo.example.invalid", "GET http://repo.example.invalid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			lines()
+			seen()
+			host, port, err := net.SplitHostPort(first)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("JAVA_TOOL_OPTIONS", strings.NewReplacer("{host}", host, "{port}", port).Replace(tc.options))
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "ant"})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: tc.repo + "/m2/", Client: model.ClientIvy}, "g", "a"); err != nil {
+				t.Errorf("error %v", err)
+			}
+			const file = "/g/a/maven-metadata.xml HTTP/1.1"
+			if got, want := lines(), []string{tc.line + "/m2" + file, tc.line + "/s p|x" + file}; !slices.Equal(got, want) {
+				t.Errorf("the repository or the proxy got\n%q\nwant\n%q", got, want)
+			}
+			if got, want := seen(), []string{tc.line + "/s p|x" + file}; !slices.Equal(got, want) {
+				t.Errorf("the 305's host got\n%q\nwant\n%q", got, want)
 			}
 		})
 	}

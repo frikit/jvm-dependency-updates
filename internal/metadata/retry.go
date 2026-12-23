@@ -283,34 +283,21 @@ func coursierClass(v string) coursierRetry {
 }
 
 // coursierHTTPSOnly is the https-only default of coursier's credentials
-// for the tool's coursier: true from coursier 2.1.27 (Mill 1.4.0,
-// scala-cli 1.20.0), false before; true for sbt, for a tool that does not
-// resolve with coursier, and for an unknown version. coursier is the
-// version the build selects, as for coursierFor.
+// for the tool's coursier (toolCoursier): true from coursier 2.1.27 (Mill
+// 1.4.0, scala-cli 1.20.0), false before; true for sbt and for a tool that
+// does not resolve with coursier. coursier is the version the build
+// selects, as for coursierFor. A version not known is the one toolCoursier
+// and coursierFor take: the latest for Mill and scala-cli, Pants' default
+// coursier for a Pants build (2.1.24 from Pants 2.31 or when the Pants
+// version is not known either, 2.1.6 before), rules_jvm_external's for
+// Bazel (#120).
 func coursierHTTPSOnly(tool, toolVersion, coursier string) bool {
-	v := strings.TrimSuffix(strings.TrimSuffix(strings.TrimSpace(toolVersion), "-native"), "-jvm")
-	before := func(than string) bool { return v != "" && version.Compare(v, than) < 0 }
-	switch tool {
-	case "sbt":
+	if tool == "sbt" {
 		// sbt sends none of coursier's credentials (readSettings).
 		return true
-	case "mill":
-		return !before("1.4.0")
-	case "scala-cli":
-		return !before("1.20.0")
-	case "bazel":
-		// rules_jvm_external: 2.1.24 at the latest; toolVersion is the
-		// coursier that replaces it.
-		return v != "" && version.Compare(v, "2.1.27") >= 0
-	case "pants":
-		// Pants: the coursier it runs; HTTPS only when not known (a
-		// model written before it was recorded).
-		return coursier == "" || version.Compare(coursier, "2.1.27") >= 0
-	case "bleep":
-		// bleep 1.0.0-RC2: 2.1.26.
-		return false
 	}
-	return true
+	v, ok := toolCoursier(tool, toolVersion, "", true, coursier)
+	return !ok || !coursierBefore(v, "2.1.27")
 }
 
 // retryPolicyFor returns the policy of the tool's version; nil for none.
