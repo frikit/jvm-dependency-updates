@@ -20,8 +20,9 @@ const useProxyMetadata = `<metadata><versioning><versions><version>1.0</version>
 
 // Ivy over the JDK follows up to http.maxRedirects redirects, 20 unless
 // set: the 20th fails ("Server redirected too many times (20)"; observed
-// with JDK 21 and 25, and with -Dhttp.maxRedirects=3 the 3rd). Other
-// clients keep net/http's 10 (#70).
+// with JDK 21 and 25, and with -Dhttp.maxRedirects=3 the 3rd). Ivy
+// over Apache HttpClient follows 50 (#176), other clients keep net/http's
+// 10 (#70).
 func TestIvyJDKRedirectLimit(t *testing.T) {
 	unsetRepoEnv(t, "corp")
 	for _, tc := range []struct {
@@ -35,8 +36,8 @@ func TestIvyJDKRedirectLimit(t *testing.T) {
 		{model.ClientIvy, "-Dhttp.maxRedirects=3", 3, false},
 		{model.ClientIvy, "-Dhttp.maxRedirects=0x3", 3, false},
 		{model.ClientIvy, "-Dhttp.maxRedirects=three", 19, true},
-		{model.ClientIvyHTTPClient, "", 9, true},
-		{model.ClientIvyHTTPClient, "", 10, false},
+		{model.ClientIvyHTTPClient, "", 50, true},
+		{model.ClientIvyHTTPClient, "", 51, false},
 		{"", "", 10, false},
 	} {
 		t.Run(fmt.Sprintf("%s %s %d", tc.client, tc.toolOptions, tc.redirects), func(t *testing.T) {

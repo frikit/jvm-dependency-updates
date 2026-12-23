@@ -34,6 +34,43 @@ type locationCreds struct {
 	// preempted holds what went at once to each scheme, host and port
 	// (locationKeep's cachedForBuild and cachedForRepository).
 	preempted map[string]server
+	// ownFromCache is the scheme, host and port the repository's own Basic
+	// credentials went to from Maven's AuthCache (noteOwnSent), if any.
+	ownFromCache string
+	// asWritten holds the URLs a redirect led Ivy over the JDK to whose
+	// path the JDK requests as written (urlConnectionTarget), by writtenKey
+	// (#176).
+	asWritten map[string]bool
+}
+
+// writtenKey is u with its path and query as written.
+func writtenKey(u *url.URL) string {
+	return strings.ToLower(u.Scheme) + "://" + u.Host + u.RawPath + "?" + u.RawQuery
+}
+
+// noteWritten records to, a redirect's target, when the JDK requests its
+// path as written, unlike net/url (urlConnectionTarget).
+func (l *locationCreds) noteWritten(to *url.URL) {
+	if l == nil || to.RawPath == "" || to.RawPath == to.EscapedPath() {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.asWritten == nil {
+		l.asWritten = map[string]bool{}
+	}
+	l.asWritten[writtenKey(to)] = true
+}
+
+// written reports whether a redirect led Ivy over the JDK to u, whose
+// path it requests as written (noteWritten).
+func (l *locationCreds) written(u *url.URL) bool {
+	if l == nil || u.RawPath == "" || u.RawPath == u.EscapedPath() {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.asWritten[writtenKey(u)]
 }
 
 // add records the userinfo of loc, the Location that led to to, if it
@@ -138,11 +175,16 @@ func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, sta
 // preemptLocation puts the userinfo cred of a redirect's Location on req,
 // the request the redirect leads to, when the tool sends it at once there
 // (cachedForBuild, cachedForRepository) and req carries no Authorization
-// yet.
+// yet, or carries the repository's own credentials that went at once from
+// the cache to that host (ownFromCache): Apache HttpClient puts the
+// Location's userinfo in place of them for that host, and picks
+// credentials again for a request that did not answer a challenge (#176).
+// An Authorization header the repository configures stays (noteOwnSent).
 func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
 	k := cacheKey(w, repo, req.URL)
-	if k == "" || req.Header.Get("Authorization") != "" {
+	l, _ := req.Context().Value(locationKey{}).(*locationCreds)
+	if k == "" || req.Header.Get("Authorization") != "" && !l.ownCached(req.URL) {
 		return nil
 	}
 	c.locMu.Lock()
@@ -154,11 +196,10 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	cred = asLocationCredentials(w, cred)
 	// Masked in all output, as sendOnce masks what it sends.
 	redact.Credentials(cred.Username, cred.Password)
-	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
+	if err := c.sendPreempted(req, w, cred); err != nil {
 		return err
 	}
-	markSent(req.Context())
-	if l, ok := req.Context().Value(locationKey{}).(*locationCreds); ok {
+	if l != nil {
 		l.mu.Lock()
 		if l.preempted == nil {
 			l.preempted = map[string]server{}
@@ -167,6 +208,104 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 		l.mu.Unlock()
 	}
 	return nil
+}
+
+// sendPreempted puts cred, a Location's userinfo, on req in place of the
+// Authorization it carries.
+func (c *Client) sendPreempted(req *http.Request, w wire, cred server) error {
+	req.Header.Del("Authorization")
+	if err := w.authorize(req, cred, c.http2(req.URL)); err != nil {
+		return err
+	}
+	markSent(req.Context())
+	return nil
+}
+
+// keepPreempted puts on req, a redirect without userinfo, the Location's
+// userinfo that went at once to its scheme, host and port earlier in the
+// chain (preemptLocation), in place of the repository's own credentials
+// net/http copies from the first request, or of none on another host than
+// the first request's: HttpClient's credentials
+// provider holds that userinfo for the host now, and the AuthCache sends
+// it (observed with Maven 3.9.11 and 3.10.3: own credentials, the
+// Location's userinfo at once on a redirect to the same host, and again
+// on the next redirect there without one) (#176).
+func (c *Client) keepPreempted(req *http.Request, w wire) error {
+	l, _ := req.Context().Value(locationKey{}).(*locationCreds)
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	cred, ok := l.preempted[originKey(req.URL)]
+	l.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	return c.sendPreempted(req, w, cred)
+}
+
+// noteOwnSent records, when the repository's own Basic credentials cred
+// go with the first request to u (not held), that Maven's native
+// transport sends them so from its AuthCache, without waiting for a 401:
+// because the cache holds u's host (cachedForBuild, cachedForRepository),
+// or because preemptiveAuth puts it there (observed with Maven 3.9.11 and
+// 3.10.3) (#176). An Authorization header of the repository's own goes in
+// their place, and HttpClient leaves it.
+func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred server, l *locationCreds) {
+	k := cacheKey(w, repo, u)
+	if k == "" || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() {
+		return
+	}
+	if w.preemptiveAuth {
+		// The host goes in the cache with the request.
+		c.noteLocationAuth(w, repo, u, http.StatusOK)
+	}
+	c.locMu.Lock()
+	cached := c.locAccepted[k]
+	c.locMu.Unlock()
+	if cached {
+		l.mu.Lock()
+		l.ownFromCache = originKey(u)
+		l.mu.Unlock()
+	}
+}
+
+// headerAuthorization reports whether c's headers set Authorization.
+func (c server) headerAuthorization() bool {
+	for name := range c.headers {
+		if strings.EqualFold(name, "Authorization") {
+			return true
+		}
+	}
+	return false
+}
+
+// ownCached reports whether the repository's own credentials went to u's
+// scheme, host and port from the AuthCache (noteOwnSent).
+func (l *locationCreds) ownCached(u *url.URL) bool {
+	if l == nil {
+		return false
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.ownFromCache != "" && l.ownFromCache == originKey(u)
+}
+
+// noteOwnAnswered records a 401 in resp, the answer to a request of u, to
+// the repository's own Basic credentials cred when they went at once from
+// Maven's AuthCache (noteOwnSent): it forgets the host (#176). Without
+// preemptiveAuth Maven sends them only after the repository's 401, and
+// then fills the cache with the host; jvmup sends them with the first
+// request and cannot tell whether the repository would have asked, so
+// their answer fills nothing.
+func (c *Client) noteOwnAnswered(w wire, repo model.Repository, u *url.URL, cred server, resp *http.Response, l *locationCreds) {
+	if cred.Username == "" || cred.held() || resp == nil || !l.ownCached(u) {
+		return
+	}
+	if at := effectiveURL(resp, u); resp.StatusCode == http.StatusUnauthorized && sameOrigin(at, u) &&
+		resp.Request != nil && resp.Request.Header.Get("Authorization") != "" {
+		c.noteLocationAuth(w, repo, u, http.StatusUnauthorized)
+	}
 }
 
 // preemptedFor returns what went at once to the URL that answered resp,

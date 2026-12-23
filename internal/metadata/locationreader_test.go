@@ -325,14 +325,14 @@ func TestURLConnectionTarget(t *testing.T) {
 		{"/repo/\xe9/m.xml", "http://127.0.0.1:1/repo/%C3%A9/m.xml"},
 		{"/repo/sp ace/m.xml", "http://127.0.0.1:1/repo/sp%20ace/m.xml"},
 	} {
-		to, err := urlConnectionTarget(u, tc.loc)
+		to, err := urlConnectionTarget(u, tc.loc, false)
 		if err != nil || to.String() != tc.want {
 			t.Errorf("%q: %v %v, want %q", tc.loc, to, err, tc.want)
 		}
 	}
 	// java.net.URL finds no host in an authority with two @.
 	for _, loc := range []string{"http://user:pw@a.example@127.0.0.1:2/m.xml", "//u@a@127.0.0.1:2/m.xml"} {
-		if to, err := urlConnectionTarget(u, loc); !errors.Is(err, errLocationNoHost) {
+		if to, err := urlConnectionTarget(u, loc, false); !errors.Is(err, errLocationNoHost) {
 			t.Errorf("%q: %v %v, want no host", loc, to, err)
 		}
 	}
@@ -392,7 +392,9 @@ func locationCaseServer(t *testing.T, cases map[string][]string) (a, b *httptest
 // removed, a Location java.net.URI refuses or one back to where an earlier
 // redirect went refused; the JDK's HttpURLConnection (Ivy 2.6.0) and
 // coursier (scala-cli 1.20.0) the last field, resolved as java.net.URL
-// and java.net.URI do, dot segments kept; tools not measured as net/http.
+// and java.net.URI do, dot segments kept; the JDK's HttpClient (JeKa)
+// the first, resolved as java.net.URI does (#176); tools not measured as
+// net/http.
 func TestRedirectLocationAsTheTool(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR")
@@ -438,9 +440,10 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 			"dt": {seen: []string{"a /x/../real/g/a/maven-metadata.xml?d"}},
 			"ml": {seen: []string{"a /last/g/a/maven-metadata.xml"}},
 			"em": {err: "metadata request failed: too many redirects"},
-			"sp": {seen: []string{"a /sp%20ace/g/a/maven-metadata.xml"}},
-			"rp": {seen: []string{"a /%C3%83%C2%A9/g/a/maven-metadata.xml"}},
-			"rl": {seen: []string{"a /%C3%A9/g/a/maven-metadata.xml"}},
+			// The path as written, each byte as the UTF-8 of its ISO-8859-1
+			// character (#176); a space: TestIvyJDKRequestsAsWritten.
+			"rp": {seen: []string{"a /\xc3\x83\xc2\xa9/g/a/maven-metadata.xml"}},
+			"rl": {seen: []string{"a /\xc3\xa9/g/a/maven-metadata.xml"}},
 			"ua": {err: noHost},
 		}},
 		{tool: "ant", client: model.ClientIvyHTTPClient, want: map[string]want{
@@ -457,8 +460,20 @@ func TestRedirectLocationAsTheTool(t *testing.T) {
 			"rp": {seen: []string{"a /%C3%83%C2%A9/g/a/maven-metadata.xml"}},
 			"rl": {seen: []string{"a /%C3%A9/g/a/maven-metadata.xml"}},
 		}},
-		// Not measured: net/http's reading.
+		// The JDK's HttpClient (observed with the JDK 21) (#176): the first
+		// field, resolved as java.net.URI does.
 		{tool: "jeka", want: map[string]want{
+			"rq": {seen: []string{"a /rq/g/a/?t=x"}},
+			"dt": {seen: []string{"a /x/../real/g/a/maven-metadata.xml?d"}},
+			"ml": {seen: []string{"a /first/g/a/maven-metadata.xml"}},
+			"em": {seen: []string{"a /em/g/a/"}},
+			"sp": {err: unparsable},
+			"rp": {seen: []string{"a /%C3%83%C2%A9/g/a/maven-metadata.xml"}},
+			"rl": {seen: []string{"a /%C3%A9/g/a/maven-metadata.xml"}},
+			"ua": {err: noHost},
+		}},
+		// Not measured: net/http's reading.
+		{tool: "amper", want: map[string]want{
 			"rq": {seen: []string{"a /rq/g/a/maven-metadata.xml?t=x"}},
 			"dt": {seen: []string{"a /real/g/a/maven-metadata.xml?d"}},
 			"ml": {seen: []string{"a /first/g/a/maven-metadata.xml"}},
@@ -796,10 +811,12 @@ func TestLocationUserinfoPreemptiveMasked(t *testing.T) {
 	}
 }
 
-// A Location's userinfo goes at once only to a request that carries no
-// Authorization yet: the repository's own credentials, kept on a redirect
-// to the same host, stay (#161; not measured).
-func TestLocationUserinfoPreemptiveKeepsOwn(t *testing.T) {
+// The repository's own credentials, which Maven's AuthCache sends at once
+// to a host where credentials were accepted, give way to a Location's
+// userinfo on a redirect to the same host: HttpClient puts it in their
+// place for that host (observed with Maven 3.9.11 and 3.10.3 against a
+// logging server) (#176).
+func TestLocationUserinfoReplacesOwnFromCache(t *testing.T) {
 	clearProxyEnv(t)
 	h := newLocationHosts(t)
 	redact.ForgetSecrets()
@@ -820,7 +837,7 @@ func TestLocationUserinfoPreemptiveKeepsOwn(t *testing.T) {
 		"a /r2/sh/a/maven-metadata.xml",
 		"a /auth/sh/a/maven-metadata.xml", "a /auth/sh/a/maven-metadata.xml " + tok,
 		"a /r1/sh/b/maven-metadata.xml " + own,
-		"a /auth/sh/b/maven-metadata.xml " + own,
+		"a /auth/sh/b/maven-metadata.xml " + tok,
 	}
 	if got := h.seen("a"); !slices.Equal(got, want) {
 		t.Errorf("requests\n%q\nwant\n%q", got, want)
@@ -869,12 +886,15 @@ func TestWireLocation(t *testing.T) {
 		{tool: "maven", version: "4.0.0", reader: locationHTTPClient, kept: keptForLookup},
 		{tool: "gradle", version: "9.9.4", reader: locationHTTPClient, kept: keptForRepository},
 		{tool: "bazel", resolver: "gradle", reader: locationHTTPClient, kept: keptForRepository},
-		{tool: "bazel", resolver: "maven", reader: locationGo, kept: keptForLookup},
+		{tool: "bazel", resolver: "maven", reader: locationJDK, kept: keptForLookup},
+		{tool: "bazel", reader: locationGo, kept: keptForLookup},
 		{tool: "leiningen", reader: locationHTTPClient, kept: keptForLookup},
 		{tool: "ant", reader: locationHTTPClient, kept: keptForLookup},
 		{tool: "ant", client: model.ClientIvy, reader: locationURLConnection, kept: keptForLookup},
 		{tool: "gradle", client: model.ClientIvyHTTPClient, reader: locationHTTPClient, kept: keptForLookup},
-		{tool: "jeka", reader: locationGo, kept: keptForLookup},
+		{tool: "jeka", reader: locationJDK, kept: keptForLookup},
+		{tool: "jeka", client: model.ClientIvy, reader: locationURLConnection, kept: keptForLookup},
+		{tool: "amper", reader: locationGo, kept: keptForLookup},
 		{tool: "scala-cli", reader: locationGo, kept: keptForLookup},
 	} {
 		o := wireOptions{maven: tc.props, bazelResolver: tc.resolver}

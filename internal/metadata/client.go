@@ -313,6 +313,12 @@ func (c *Client) init() {
 					err = c.preemptLocation(req, c.requestWire(req.Context()), fromLocation)
 				}
 			}()
+		} else {
+			defer func() {
+				if err == nil {
+					err = c.keepPreempted(req, c.requestWire(req.Context()))
+				}
+			}()
 		}
 		// Ivy over the JDK counts its redirects across the 401s it
 		// answers (jdkHop); other clients each request's own.
@@ -335,6 +341,10 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
+		if jdkClientStops(c.requestWire(req.Context()), req, via) {
+			restoreStatus(req.Response)
+			return http.ErrUseLastResponse
+		}
 		// Ivy over the JDK, in Ant, Grape and sbt (whose Ivy registers no
 		// URL handler of its own): HttpURLConnection follows only 300 to
 		// 307, and only to the same scheme (followRedirect in JDK 21); Ivy
@@ -570,6 +580,9 @@ func restoreStatus(resp *http.Response) {
 }
 
 func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
+	if resp, ok, err := r.roundTripAsWritten(req); ok {
+		return resp, err
+	}
 	if _, ok := req.Context().Value(useProxyKey{}).(string); ok {
 		return r.c.useProxy.RoundTrip(req)
 	}
@@ -1381,6 +1394,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	}
 	locations := c.locationsFor(w, repo)
 	ctx = context.WithValue(ctx, locationKey{}, locations)
+	c.noteOwnSent(w, repo, u, cred, locations)
 	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
@@ -1390,6 +1404,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if err != nil {
 		return nil, "", err
 	}
+	c.noteOwnAnswered(w, repo, u, cred, resp, locations)
 	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
 	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
 	// any host with that host's ~/.netrc entry: also when the repository's
@@ -2084,6 +2099,8 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 	if err != nil {
 		return nil, errors.New("invalid request")
 	}
+	// The path as written, which String does not keep (#176).
+	req.URL.RawPath = u.RawPath
 	req.Header.Set("User-Agent", "jvmup")
 	// Whatever path chose them, the credentials a request sends are masked
 	// in all output: the password, or the user sent without one (#135).
