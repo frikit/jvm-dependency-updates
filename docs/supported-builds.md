@@ -482,11 +482,15 @@ and scala-cli's `repositories.credentials` before them), never sbt's, at each re
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own
 credentials are dropped. It compares their host, as written, with the
-URL's host, on any port and in the same case, sends them over HTTP too
-unless they say `https-only=true`, sends them after a 408 or 429 too and
-retries no HTTP answer, whatever the sbt version, and asks once more without credentials when a
-4xx names a realm it had not seen; a 401 there names coursier's
-credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
+URL's host, on any port and in the same case. Whatever the sbt version, it:
+
+* sends them over HTTP too, unless they say `https-only=true`;
+* sends them after a 408 or 429 too;
+* retries no HTTP answer;
+* asks once more without credentials when a 4xx names a realm it had not
+  seen.
+
+A 401 there names coursier's credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
 whose host has a scheme or a port makes it ignore every line, as jvmup
 does for these lookups (observed with sbt 1.13.2 and sbt-scalafmt 2.5.6
 against a local server). `credentials +=` on the root project is not sent for a
@@ -707,8 +711,8 @@ aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the 
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
 defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
 dotted key `x.a.b`), a control character other than tab in a string,
-comment or bare value (a carriage return only before a line feed), and text that is
-not UTF-8, and arrays and inline tables nested 80 deep or a key or table
+comment or bare value (a carriage return is one, unless a line feed follows
+it), and text that is not UTF-8, and arrays and inline tables nested 80 deep or a key or table
 name of 80 parts (79 are read), and at the top of a config file (not an
 `@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
 "tables per section"; jvmup's message does not name the key, which may

@@ -1828,8 +1828,8 @@ change behaviour.
 - Gradle: the proxy's credentials (`systemProp.http(s).proxyUser` and
   `proxyPassword`) now wait for the proxy's 407, on CONNECT tunnels too,
   as Gradle 9.9.4 does; a proxy that never asks never sees them. The 407
-  is read as Apache HttpClient 4.5 reads it, and one jvmup does not answer
-  says why. A repository with credentials of its own keeps the proxy's
+  is read as Apache HttpClient 4.5 reads it, and a 407 that jvmup does not
+  answer says why. A repository with credentials of its own keeps the proxy's
   answer for its later requests; one without, or with only a user and
   password in its URL, waits for a new 407 at each request (#105).
 

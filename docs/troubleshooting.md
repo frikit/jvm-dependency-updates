@@ -201,8 +201,11 @@ sent, as in rules_jvm_external. When the error adds `its credentials are
 not sent, as -Djdk.http.auth.tunneling.disabledSchemes ... disables Basic
 authentication`, remove `Basic` from that option: Mill fails the same way.
 For Ivy (Ant, Groovy Grape, sbt's Ivy) over the JDK, give
-`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, also for https
-repositories; over Apache HttpClient, a `<credentials>` entry for the
+`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, for https repositories too.
+The JDK sends them through an https tunnel only when
+`-Djdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, which it
+does by default, so for https repositories also set that option without
+`Basic`. Over Apache HttpClient, give a `<credentials>` entry for the
 proxy's host, in lower case, and its realm, next to one for the
 repository's host.
 

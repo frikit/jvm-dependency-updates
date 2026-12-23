@@ -246,18 +246,26 @@ arguments and the working directory.
    and regenerate `llms-full.txt`.
 2. Push to `main` and wait for CI to be green.
 3. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
-4. The [release workflow](.github/workflows/release.yml) then runs three
+4. The [release workflow](.github/workflows/release.yml) then runs six
    jobs:
    * **build**: takes the release notes from the CHANGELOG section (it fails
      if there is none), runs the tests, builds macOS and Linux binaries
      (amd64, arm64) with the version from the tag, checks one of them, and
      publishes the GitHub release with the archives and `checksums.txt`;
-   * **homebrew**: regenerates `Formula/jvmup.rb` in
+   * **windows**: unpacks the windows/amd64 archive on Windows and checks
+     that `jvmup.exe version` prints the version;
+   * **homebrew**: regenerates `Formula/jvmup.rb` and the Scoop manifest
+     `bucket/jvmup.json` in
      [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) with
-     `scripts/gen-formula.sh` and pushes it, using the `TAP_DEPLOY_KEY`
-     secret (a deploy key with write access to the tap);
+     `scripts/gen-formula.sh` and `scripts/gen-scoop.sh` and pushes them,
+     using the `TAP_DEPLOY_KEY` secret (a deploy key with write access to
+     the tap);
    * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
-     checks that `jvmup version` prints the tagged version.
+     checks that `jvmup version` prints the tagged version;
+   * **verify-scoop**: runs `scoop install frikit/jvmup` on Windows and
+     checks the version the same way;
+   * **verify-attestation**: checks the build attestation of every archive
+     with `gh attestation verify`.
 5. If a job fails, fix the cause and re-run that job from the Actions page;
    each job is safe to re-run. Do not move a published tag.
 

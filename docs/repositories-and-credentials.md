@@ -244,7 +244,7 @@ corp.pass-on-redirect=false
 
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
-  (`http://nexus.internal:8081`, that scheme and port only). Coursier
+  (`http://nexus.example.com:8081`, that scheme and port only). Coursier
   before 2.1.27 (Mill before 1.4.0, scala-cli before 1.20.0, bleep,
   rules_jvm_external, Pants unless `[coursier].version` is 2.1.27)
   compares the host, as written, with the URL's host on any port: an
@@ -324,7 +324,7 @@ themselves, one per line, `host[(realm)] user:password`:
 
 ```sh
 export COURSIER_CREDENTIALS="repo.example.com reader:secret
-http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
+http://nexus.example.com:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
 Inline entries follow the same `https-only` default unless the host starts
@@ -647,12 +647,18 @@ never names a file you did not name: without `-s`, Maven reads
 `MAVEN_ARGS`: on Windows with double quotes (`-s "C:\My Settings\settings.xml"`),
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
-removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
-4.0.0-rc-4 and rc-5), and a JAR-based
-wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
-quotes, so there a path cannot contain one (checked with the scripts of
-Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
+removed, nothing else being special; jvmup splits it the same way.
+
+The following instead split at every space and keep the quotes, so there a
+path cannot contain one (checked with the scripts of Maven 3.9.16, 3.10.0,
+3.10.1, 3.10.3 and 4.0.0-rc-7):
+
+* the Unix `mvn` script of Maven before 3.10.1;
+* that of Maven 4.0.0-rc-7 and earlier, except rc-4 and rc-5, which run
+  `MAVEN_ARGS` through `eval` (below);
+* a JAR-based wrapper's `mvnw`, for `MAVEN_CONFIG`.
+
+Maven 3 then joins
 the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
@@ -1457,8 +1463,8 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. (When the realm differs, coursier
-  asks once more, again without them, and keeps that answer; jvmup does
-  not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
+  asks once more, again without them, and keeps that answer; so does
+  jvmup.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
   or 429; so does jvmup for those versions, and for every tool whose
@@ -2069,7 +2075,9 @@ jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
 `.mvn/jvm.config`,
 `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
-winning, and, below all of these, from the properties of the
+winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
+`.mvn/jvm.config` wins over `MAVEN_OPTS`), and, below all of these, from
+the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
 `-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
 default that `-P` does not turn off (the settings files, or Maven's
@@ -2970,8 +2978,15 @@ variables their own way, or not at all, and jvmup does the same (see
 name, such as `-Dhttp.proxyHost=user:password@proxy.example.com`, or whose
 URL has a `/`, `?` or `#` in its user or password, is not used: the lookups
 that need it fail with a message that names the setting and leaves out its
-value, whatever sets it. Otherwise jvmup uses the proxy the build tool would
-use:
+value, whatever sets it. Bazel's proxy variables differ, as
+rules_jvm_external splits them its own way (see [Bazel](#bazel)): there a
+`/`, `?` or `#` keeps the proxy unused only when the host taken from the
+variable is not the one after the last `@`, or the port taken from it is a
+number that is not the one written there, such as digits of a password before
+a `/`. Else the proxy is used, at the default port (80 or 443) when what is
+taken as the port is no number.
+
+With a proxy it can use, jvmup takes the one the build tool would:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -3574,8 +3589,9 @@ Proxy credentials:
   JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
   Ivy reads the same properties, by its bytecode). jvmup does the same for
   the repositories Ivy reads, and a 407 says why nothing was sent.
-* sbt's coursier and the other tools send no proxy credentials, and
-  neither does jvmup.
+* sbt's coursier and the tools not named in this list send none of these
+  credentials, and neither does jvmup, except Maven 3.10's native transport
+  (see [Proxies](#proxies)).
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name

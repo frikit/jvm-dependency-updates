@@ -1404,10 +1404,11 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 // Pants and rules_jvm_external through coursier's launcher, as far as the
 // JDK lets Basic authentication through (basicDisabled). Ivy (Ant, Groovy
 // Grape, sbt's Ivy) answers with ivyUser or its own entries, for the
-// repositories it reads (settings.routeFor). The JVM itself, sbt's
-// coursier and the other tools send none, to any proxy, and no tool
-// sends java.net.socks.username: the JDK offers a SOCKS5 proxy the user
-// name with no password.
+// repositories it reads (settings.routeFor). Maven 3.10's native
+// transport sends them too, on its own path (mavenJVMProxyAuth). The JVM
+// itself, sbt's coursier and the other tools send none, to any proxy, and
+// no tool sends java.net.socks.username: the JDK offers a SOCKS5 proxy the
+// user name with no password.
 //
 // The JDK takes a host as written: only an unset or empty property is
 // missing, and a host with white space around it cannot be resolved, so

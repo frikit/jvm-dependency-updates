@@ -66,7 +66,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `amper` | `module.yaml`, or a `project.yaml` that lists `modules` |
 | `bleep` | `bleep.yaml` |
 | `jeka` | `jeka.properties` or `jeka.project.deps` |
-| `bld` | `lib/bld/bld-wrapper.properties` |
+| `bld` | `lib/bld/bld-wrapper.properties`, or a `bld` script with `src/bld/java` |
 | `leiningen` | `project.clj` |
 | `clojure` | `deps.edn` |
 | `ant` | `ivy.xml`, or a `build.xml` that declares dependencies |

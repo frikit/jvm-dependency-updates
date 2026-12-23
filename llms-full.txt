@@ -441,7 +441,7 @@ first tool that matches. `jvmup --help` prints the same list.
 | `amper` | `module.yaml`, or a `project.yaml` that lists `modules` |
 | `bleep` | `bleep.yaml` |
 | `jeka` | `jeka.properties` or `jeka.project.deps` |
-| `bld` | `lib/bld/bld-wrapper.properties` |
+| `bld` | `lib/bld/bld-wrapper.properties`, or a `bld` script with `src/bld/java` |
 | `leiningen` | `project.clj` |
 | `clojure` | `deps.edn` |
 | `ant` | `ivy.xml`, or a `build.xml` that declares dependencies |
@@ -1140,11 +1140,15 @@ and scala-cli's `repositories.credentials` before them), never sbt's, at each re
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own
 credentials are dropped. It compares their host, as written, with the
-URL's host, on any port and in the same case, sends them over HTTP too
-unless they say `https-only=true`, sends them after a 408 or 429 too and
-retries no HTTP answer, whatever the sbt version, and asks once more without credentials when a
-4xx names a realm it had not seen; a 401 there names coursier's
-credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
+URL's host, on any port and in the same case. Whatever the sbt version, it:
+
+* sends them over HTTP too, unless they say `https-only=true`;
+* sends them after a 408 or 429 too;
+* retries no HTTP answer;
+* asks once more without credentials when a 4xx names a realm it had not
+  seen.
+
+A 401 there names coursier's credentials, not sbt's. In inline `COURSIER_CREDENTIALS`, one line
 whose host has a scheme or a port makes it ignore every line, as jvmup
 does for these lookups (observed with sbt 1.13.2 and sbt-scalafmt 2.5.6
 against a local server). `credentials +=` on the root project is not sent for a
@@ -1365,8 +1369,8 @@ aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the 
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
 defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
 dotted key `x.a.b`), a control character other than tab in a string,
-comment or bare value (a carriage return only before a line feed), and text that is
-not UTF-8, and arrays and inline tables nested 80 deep or a key or table
+comment or bare value (a carriage return is one, unless a line feed follows
+it), and text that is not UTF-8, and arrays and inline tables nested 80 deep or a key or table
 name of 80 parts (79 are read), and at the top of a config file (not an
 `@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
 "tables per section"; jvmup's message does not name the key, which may
@@ -2331,7 +2335,7 @@ corp.pass-on-redirect=false
 
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
-  (`http://nexus.internal:8081`, that scheme and port only). Coursier
+  (`http://nexus.example.com:8081`, that scheme and port only). Coursier
   before 2.1.27 (Mill before 1.4.0, scala-cli before 1.20.0, bleep,
   rules_jvm_external, Pants unless `[coursier].version` is 2.1.27)
   compares the host, as written, with the URL's host on any port: an
@@ -2411,7 +2415,7 @@ themselves, one per line, `host[(realm)] user:password`:
 
 ```sh
 export COURSIER_CREDENTIALS="repo.example.com reader:secret
-http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
+http://nexus.example.com:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
 Inline entries follow the same `https-only` default unless the host starts
@@ -2734,12 +2738,18 @@ never names a file you did not name: without `-s`, Maven reads
 `MAVEN_ARGS`: on Windows with double quotes (`-s "C:\My Settings\settings.xml"`),
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
-removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
-4.0.0-rc-4 and rc-5), and a JAR-based
-wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
-quotes, so there a path cannot contain one (checked with the scripts of
-Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
+removed, nothing else being special; jvmup splits it the same way.
+
+The following instead split at every space and keep the quotes, so there a
+path cannot contain one (checked with the scripts of Maven 3.9.16, 3.10.0,
+3.10.1, 3.10.3 and 4.0.0-rc-7):
+
+* the Unix `mvn` script of Maven before 3.10.1;
+* that of Maven 4.0.0-rc-7 and earlier, except rc-4 and rc-5, which run
+  `MAVEN_ARGS` through `eval` (below);
+* a JAR-based wrapper's `mvnw`, for `MAVEN_CONFIG`.
+
+Maven 3 then joins
 the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
@@ -3544,8 +3554,8 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. (When the realm differs, coursier
-  asks once more, again without them, and keeps that answer; jvmup does
-  not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
+  asks once more, again without them, and keeps that answer; so does
+  jvmup.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
   or 429; so does jvmup for those versions, and for every tool whose
@@ -4156,7 +4166,9 @@ jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
 `.mvn/jvm.config`,
 `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
-winning, and, below all of these, from the properties of the
+winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
+`.mvn/jvm.config` wins over `MAVEN_OPTS`), and, below all of these, from
+the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
 `-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
 default that `-P` does not turn off (the settings files, or Maven's
@@ -5057,8 +5069,15 @@ variables their own way, or not at all, and jvmup does the same (see
 name, such as `-Dhttp.proxyHost=user:password@proxy.example.com`, or whose
 URL has a `/`, `?` or `#` in its user or password, is not used: the lookups
 that need it fail with a message that names the setting and leaves out its
-value, whatever sets it. Otherwise jvmup uses the proxy the build tool would
-use:
+value, whatever sets it. Bazel's proxy variables differ, as
+rules_jvm_external splits them its own way (see [Bazel](#bazel)): there a
+`/`, `?` or `#` keeps the proxy unused only when the host taken from the
+variable is not the one after the last `@`, or the port taken from it is a
+number that is not the one written there, such as digits of a password before
+a `/`. Else the proxy is used, at the default port (80 or 443) when what is
+taken as the port is no number.
+
+With a proxy it can use, jvmup takes the one the build tool would:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -5661,8 +5680,9 @@ Proxy credentials:
   JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
   Ivy reads the same properties, by its bytecode). jvmup does the same for
   the repositories Ivy reads, and a 407 says why nothing was sent.
-* sbt's coursier and the other tools send no proxy credentials, and
-  neither does jvmup.
+* sbt's coursier and the tools not named in this list send none of these
+  credentials, and neither does jvmup, except Maven 3.10's native transport
+  (see [Proxies](#proxies)).
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name
@@ -7038,8 +7058,11 @@ sent, as in rules_jvm_external. When the error adds `its credentials are
 not sent, as -Djdk.http.auth.tunneling.disabledSchemes ... disables Basic
 authentication`, remove `Basic` from that option: Mill fails the same way.
 For Ivy (Ant, Groovy Grape, sbt's Ivy) over the JDK, give
-`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, also for https
-repositories; over Apache HttpClient, a `<credentials>` entry for the
+`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`, for https repositories too.
+The JDK sends them through an https tunnel only when
+`-Djdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, which it
+does by default, so for https repositories also set that option without
+`Basic`. Over Apache HttpClient, give a `<credentials>` entry for the
 proxy's host, in lower case, and its realm, next to one for the
 repository's host.
 
@@ -7645,7 +7668,7 @@ easiest way to see real examples.
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). With `"tool": "jeka"` it is the build's `jeka.version`, as the `jeka` launcher reads it; it decides how the lookups retry ([JeKa](../repositories-and-credentials.md#jeka)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `rulesJvmExternal` | no | with `"tool": "bazel"`, the rules_jvm_external version the build names (`bazel_dep`, an override, the lock file, or `WORKSPACE`). It decides which proxies, mirrors and retries the lookups follow, as for `jvmup check`: before 6.8 coursier runs in `JAVA_HOME`'s JDK (or the `java` on `PATH`), whose `net.properties` may name a proxy. A model without it takes the latest version. Not a secret; `jvmup export` writes it. |
-| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse or crashes at, or Bzlmod and WORKSPACE both turned off in the `.bazelrc` files, or an option in them that the Bazel version does not know, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
+| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse or crashes at, or Bzlmod and WORKSPACE both turned off in the `.bazelrc` files, or an option in them that the Bazel version does not know, in Bazel's words. Bazelisk's own stop is not recorded here: `check --model` reads it again, and it comes before this one (a lock-file reason may quote it, when the Bazel version was not known at export). `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `jekaEngine` | no | with `"tool": "jeka"`, the dependency engine the build resolves with: `ivy` (the default of JeKa 0.11.73 and 0.11.74, which asks each file once) or `native` (the default from 0.11.75, the only one from 0.11.78), as `jeka.dep.engine` and the JeKa version choose it. It decides how the lookups retry ([JeKa](../repositories-and-credentials.md#jeka)). A model without it takes the native engine. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
@@ -8563,7 +8586,7 @@ since scripts have few dependencies.
 * **Status:** active; 0.144.0 (2026-11-30).
 * **Declared in:** comment lines at the start of a line.
   `//DEPS ch.qos.reload4j:reload4j:1.2.19`;
-  `//REPOS mavencentral,acme=https://maven.acme.local/maven`. Any
+  `//REPOS mavencentral,corp=https://repo.example.com/maven`. Any
   `//REPOS` line drops the Maven Central default unless listed.
 * **Repositories:** Maven layout.
 * **Checkers:** `jbang deps@jbangdev <script>`. JBang's docs say Renovate
@@ -9039,18 +9062,26 @@ arguments and the working directory.
    and regenerate `llms-full.txt`.
 2. Push to `main` and wait for CI to be green.
 3. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
-4. The [release workflow](.github/workflows/release.yml) then runs three
+4. The [release workflow](.github/workflows/release.yml) then runs six
    jobs:
    * **build**: takes the release notes from the CHANGELOG section (it fails
      if there is none), runs the tests, builds macOS and Linux binaries
      (amd64, arm64) with the version from the tag, checks one of them, and
      publishes the GitHub release with the archives and `checksums.txt`;
-   * **homebrew**: regenerates `Formula/jvmup.rb` in
+   * **windows**: unpacks the windows/amd64 archive on Windows and checks
+     that `jvmup.exe version` prints the version;
+   * **homebrew**: regenerates `Formula/jvmup.rb` and the Scoop manifest
+     `bucket/jvmup.json` in
      [frikit/homebrew-tap](https://github.com/frikit/homebrew-tap) with
-     `scripts/gen-formula.sh` and pushes it, using the `TAP_DEPLOY_KEY`
-     secret (a deploy key with write access to the tap);
+     `scripts/gen-formula.sh` and `scripts/gen-scoop.sh` and pushes them,
+     using the `TAP_DEPLOY_KEY` secret (a deploy key with write access to
+     the tap);
    * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
-     checks that `jvmup version` prints the tagged version.
+     checks that `jvmup version` prints the tagged version;
+   * **verify-scoop**: runs `scoop install frikit/jvmup` on Windows and
+     checks the version the same way;
+   * **verify-attestation**: checks the build attestation of every archive
+     with `gh attestation verify`.
 5. If a job fails, fix the cause and re-run that job from the Actions page;
    each job is safe to re-run. Do not move a published tag.
 
@@ -11188,8 +11219,8 @@ change behaviour.
 - Gradle: the proxy's credentials (`systemProp.http(s).proxyUser` and
   `proxyPassword`) now wait for the proxy's 407, on CONNECT tunnels too,
   as Gradle 9.9.4 does; a proxy that never asks never sees them. The 407
-  is read as Apache HttpClient 4.5 reads it, and one jvmup does not answer
-  says why. A repository with credentials of its own keeps the proxy's
+  is read as Apache HttpClient 4.5 reads it, and a 407 that jvmup does not
+  answer says why. A repository with credentials of its own keeps the proxy's
   answer for its later requests; one without, or with only a user and
   password in its URL, waits for a new 407 at each request (#105).
 
