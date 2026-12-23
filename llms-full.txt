@@ -10024,7 +10024,8 @@ change behaviour.
   rules_jvm_external takes what stands before it for the proxy's port. When
   that is a number, also a hexadecimal one (`0x…`, `#…`), jvmup no longer
   shows it, whatever setting names the proxy's host: it sends no request
-  through that proxy, and the message names the setting only (#158).
+  through that proxy, and the message names the setting only. A number that
+  is also the port written after the `@` is that port, and is used (#158).
 - Password-like values of a `-D` or `--define` in `.mvn/maven.config` whose
   `name=value` is the next argument are masked in the build tool's output
   too, as each Maven version splits the file (#155).
@@ -10360,7 +10361,8 @@ change behaviour.
   `BasicAuthentication` they still go with the first request. The
   `<name>Username` and `<name>Password` Gradle properties that jvmup reads
   itself follow the same rule. The user and password in a repository URL
-  also wait for that 401, at each lookup. A 401 that also offers Digest
+  also wait for that 401, at each lookup, when the repository has no
+  credentials of its own and no `BasicAuthentication`. A 401 that also offers Digest
   authentication, which Gradle prefers, gets nothing, and a 401 that asks
   for Digest authentication, or names no scheme, now says why nothing was
   sent (#147).
@@ -10550,10 +10552,12 @@ change behaviour.
   fails. To have the value masked, export it in a variable and name that
   variable in `MAVEN_OPTS` or `MAVEN_ARGS` (#164).
 - Maven: jvmup now warns about an rc-file line that sets `MAVEN_OPTS`,
-  `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` in a way jvmup does not read. Examples
-  are a command substitution (`MAVEN_OPTS="-Dx.password=$(...)"`), `read`,
-  a variable jvmup does not know, and `eval`. The warning names the file
-  and line, because jvmup cannot mask a password such a line gives Maven.
+  `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` from a command substitution
+  (`MAVEN_OPTS="-Dx.password=$(...)"`), `read`, a variable jvmup does not
+  know, or `eval`. The warning names the file and line, because jvmup cannot
+  mask a password such a line gives Maven. Default assignments
+  (`: ${MAVEN_OPTS:=...}`), `printf -v` and `export $N=...` are covered
+  since 0.58.0 (#216).
   In a line inside a condition, jvmup reads the value as one shell word,
   with the variables it reads expanded. It finds password-like options in
   every form: `-Dname=value`, `-D name=value`, `--define name=value` and
