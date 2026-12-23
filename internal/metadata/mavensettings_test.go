@@ -519,8 +519,13 @@ func TestJARWrapperArgs(t *testing.T) {
 // With Maven 4.0.0-rc-4 and rc-5, MAVEN_ARGS without its -s and -gs goes
 // through the script's eval again: each argument is single-quoted, so eval
 // gives back the value jvmup read (observed with the rc-4 script running a
-// java that printed its arguments) (#115).
+// java that printed its arguments) (#115). Only the Unix script does that,
+// and jvmup leaves the options of a path that holds a backslash, as every
+// path has on Windows, in MAVEN_ARGS (#144).
 func TestEvalMavenArgsRest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mvn.cmd has no eval")
+	}
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{"conf/ci.xml": "<settings/>"})
 	env := mavenEnv{getenv: func(k string) string {
