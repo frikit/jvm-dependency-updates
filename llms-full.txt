@@ -4060,7 +4060,7 @@ own, and jvmup sends it the same way: see
   only when that answer is a Basic challenge for exactly that realm (case
   counts); otherwise the error says which realm the repository asked for.
   (coursier asks once more without them, now that it knows the realm, and
-  keeps that answer; jvmup does not repeat the request.)
+  keeps that answer; so does jvmup.)
   An `optional` that is not `true` or `false`, or a `realm` that is not a
   string, makes bleep reject `config.yaml`; jvmup skips that entry with a
   warning.
