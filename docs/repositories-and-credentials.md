@@ -2705,7 +2705,14 @@ they are). It reads them before the build tool runs:
   `settings.xml` server or proxy with an empty `<password>`, an inline
   coursier `host user:`, an empty `.password` in `credentials.properties`,
   scala-cli's `"password": "value:"`, a `~/.netrc` `login` without a
-  `password`), the user, which is then a token;
+  `password`), the user, which is then a token. When that user is an
+  ordinary word (`jenkins`, `corp-deployer`: lower-case letters only, in
+  parts joined by `.`, `-` or `_`) and no other secret has the same value,
+  it stays in the coordinates and versions of the report and the exported
+  model (`io.jenkins.plugins:workflow-api`), and is masked everywhere else:
+  in URLs, messages, the build tool's output, module names and repository
+  names. A user with a digit or an upper-case letter may be a token, and is
+  masked in coordinates too;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that

@@ -190,3 +190,35 @@ func TestUserWithoutPasswordLeavesNoOutput(t *testing.T) {
 		}
 	}
 }
+
+// The user of a settings.xml server without a password is masked in messages and in the
+// build tool's output, but the coordinates of the report and of the exported
+// model that hold the word stay, so that the model can be checked (#213).
+func TestUserWithoutPasswordKeepsCoordinates(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake mvn is a shell script")
+	}
+	repo := newFakeRepo(t, repoFiles(meta("io.jenkins.plugins", "workflow-api", "1.0", "1.1")))
+	e2eHome(t, map[string]string{".m2/settings.xml": settingsXML(serverXML("corp", "jenkins", ""), mirrorXML("all", "*", repo.URL+"/"))})
+	dir := t.TempDir()
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version>
+  <dependencies><dependency><groupId>io.jenkins.plugins</groupId><artifactId>workflow-api</artifactId><version>1.0</version></dependency></dependencies>
+</project>`
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mvn := filepath.Join(t.TempDir(), "mvn")
+	if err := os.WriteFile(mvn, []byte("#!/bin/sh\necho '[ERROR] no access for jenkins at https://jenkins@repo.example/'\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"export"}, {"check"}, {"check", "--format", "markdown"}, {"check", "-v", "--format", "json"}} {
+		r := cli(t, append(args, "--command", mvn, dir)...)
+		all := r.stdout + r.stderr
+		if !strings.Contains(all, "no access for *** at https://") || strings.Count(strings.ReplaceAll(all, "io.jenkins.plugins", ""), "jenkins") != 0 {
+			t.Errorf("%q: exit %d\n%s", args, r.code, all)
+		}
+		if !strings.Contains(r.stdout, "io.jenkins.plugins:workflow-api") && !strings.Contains(r.stdout, `"group": "io.jenkins.plugins"`) {
+			t.Errorf("%q: no coordinate in\n%s", args, r.stdout)
+		}
+	}
+}

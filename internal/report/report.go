@@ -263,7 +263,8 @@ func coordinate(d model.Dependency) string {
 		scope = " [" + d.Scope + "]"
 	}
 	// Gradle plugin markers (<id>:<id>.gradle.plugin) read better as the plugin id.
-	if d.Artifact == d.Group+".gradle.plugin" {
+	// Either may be marked (MarkCoordinates) on its own.
+	if redact.Shown(d.Artifact) == redact.Shown(d.Group)+".gradle.plugin" {
 		return d.Group + scope
 	}
 	return d.Group + ":" + name + scope
