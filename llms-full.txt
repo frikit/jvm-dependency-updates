@@ -1115,8 +1115,8 @@ whatever their realm, with the first request, and none of the build's
 others; the Maven Central that
 coursier asks by default gets none, also when `fullResolvers` lists it
 with credentials. scalafmt-dynamic's coursier (2.1.24) also picks
-coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`),
-never sbt's, at each request, as coursier does
+coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`,
+and scala-cli's `repositories.credentials` before them), never sbt's, at each request, as coursier does
 ([redirects](repositories-and-credentials.md#redirects)): for a
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own
@@ -1884,7 +1884,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli) | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -2074,7 +2074,14 @@ corp.pass-on-redirect=false
   compares the host, as written, with the URL's host on any port: an
   entry with a port or a scheme never matches there, and jvmup follows
   the tool's version (observed with Mill 1.1.10 and 1.4.1 against a local
-  server). Every coursier compares the host in the same case:
+  server). Coursier before 2.1.27 also sends an entry only to a URL
+  whose scheme is written `http` or `https`, in lower case (it compares
+  the scheme as written; 2.1.27 ignores its case): a repository declared
+  `HTTP://repo.example/` gets none, and jvmup does the same (the exports
+  keep the scheme as written), after a
+  redirect with the `Location`'s scheme, and says so in the 401 (observed
+  with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
+  their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
   does the same; for builds that do not resolve with coursier, jvmup
   ignores the case.
@@ -2082,7 +2089,7 @@ corp.pass-on-redirect=false
   write the host with `http://`, for a plain HTTP repository. The default
   is that of the build tool's coursier: `true` from coursier 2.1.27 (Mill
   1.4.0, scala-cli 1.20.0, a Pants `[coursier].version` of `v2.1.27`, and
-  for a version jvmup does not know), `false`
+  for a Mill or scala-cli version jvmup does not know), `false`
   before, Pants' defaults (2.1.24 from Pants 2.31, older ones before)
   included
   (scala-cli 1.19.0 sends them over HTTP after a 404; Mill 1.4.1 does not,
@@ -2091,8 +2098,10 @@ corp.pass-on-redirect=false
   `true` for builds that do not resolve with coursier. Bazel's maven and
   gradle resolvers send none of them (added in 0.17.0). A model records the Pants build's coursier
   version (`coursierVersion`) and the Bazel build's resolver
-  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does;
-  a model written without them keeps `true`.
+  (`bazelResolver`), so `jvmup check --model` sends as `jvmup check` does.
+  A Pants model written without the coursier version takes Pants' default
+  coursier, `false`, as for its retries; a Bazel model written without the
+  resolver keeps `true`.
 * `realm`: the entry is sent only after the repository answers 401 with a
   Basic challenge for that realm (one retry, as coursier does). coursier
   reads the realm from the last `WWW-Authenticate` header only, when it
@@ -2155,6 +2164,40 @@ with a port stops it (from its `coursier.bzl` and coursier's sources). An entry 
 file that cannot be used is skipped; a 401 or 403 then says which (without
 its content). When several entries match, the first one wins: files in the
 order above, and entries in a file sorted by prefix.
+
+**scala-cli's `repositories.credentials`.** Coursier 2.1.0-RC1 and later
+also reads the entries set with `scala-cli --power config
+repositories.credentials`, before `COURSIER_CREDENTIALS` or the files
+above (even when `COURSIER_CREDENTIALS` is set), so for Mill, scala-cli,
+bleep, Pants from 2.18 (or with a `[coursier].version` from 2.1.0-RC1)
+and rules_jvm_external from 5.0 they come first, and jvmup reads them the
+same way (observed with scala-cli 1.20.0 and Mill 1.4.1 against a local
+server; the versions from the bytecode of coursier 2.1.0-M7 and
+2.1.0-RC1). sbt sends none of them, as for coursier's other entries
+(observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
+file is the one of [scala-cli's mirrors](#coursier-mirrors), a JSON
+document such as:
+
+```json
+{"repositories": {"credentials": [
+  {"host": "repo.example.com", "user": "value:reader", "password": "env:CORP_PASSWORD",
+   "realm": "Corp", "httpsOnly": false, "optional": true, "matchHost": true, "passOnRedirect": false}
+]}}
+```
+
+* `host` is matched as a `credentials.properties` host is, and `realm`,
+  `httpsOnly`, `matchHost` (`auto`) and `passOnRedirect` mean the same.
+* `user` and `password` are `value:<text>`, `env:<variable>` (the tool's
+  environment), `file:<path>` (the whole file, its last newline included,
+  as coursier reads it) or `command:<command>`: jvmup does not run
+  commands, so such an entry is not used, and a 401 says so.
+* `optional` (default `true`): the entry waits for the repository to ask;
+  with `false` it goes with the first request (observed with scala-cli
+  1.20.0).
+* Coursier stops the build on a file that is not valid JSON, an entry
+  without a host, a user or password of another form, a variable that is
+  not set or a file it cannot read; jvmup then sends none of the entries
+  and warns.
 
 ### 4. Maven settings.xml servers
 
@@ -2675,7 +2718,14 @@ local server; the coursier versions from the bytecode of their
 `DirectCredentials`). sbt's coursier and Ivy compare the host in the same
 case, and the export keeps it: an entry for `Repo.Example` does not go to
 `repo.example`, nor one in a credentials file of `~/.sbt`, and a 401 says
-why (observed with sbt 1.13.1 and 1.13.2). sbt also
+why (observed with sbt 1.13.1 and 1.13.2). The coursier of sbt before
+1.13.2 and of sbt 2 before 2.1.1 also sends an entry only to a URL whose
+scheme is written `http` or `https`, in lower case: a resolver declared
+`HTTP://repo.example/` gets none, and jvmup does the same, for the
+entries of sbt's credentials files too when the model has none of the
+build's (Ivy takes them), and says so in
+the 401 (observed with sbt 1.9.9, which sends none there, and 1.13.2, which
+does). sbt also
 reports whether each project resolves with Ivy (`useCoursier := false`);
 the credentials for that project's repositories go as Ivy sends them (see
 [Non-ASCII characters on the wire](#non-ascii-characters-on-the-wire)):
@@ -4770,7 +4820,8 @@ scie-pants 0.13.4's source). Its coursier is `[coursier].version` (also from
 an rc file or `PANTS_COURSIER_VERSION`), else Pants' default (2.1.6 from
 Pants 2.18, 2.1.24 from 2.31, older 2.0 and 2.1.0 milestones before 2.18;
 from each release's source up to 2.34); `jvmup export` records it as
-`coursierVersion`, so `check --model` uses it too. For Bazel, it is the coursier
+`coursierVersion`, so `check --model` uses it too, and a model without it
+takes the default of its Pants version. For Bazel, it is the coursier
 that `COURSIER_URL` names in place of rules_jvm_external's own, with
 `COURSIER_SHA256` set (rules_jvm_external 6.10 and later; before, the
 download is checked against its own launcher's checksum), read from the

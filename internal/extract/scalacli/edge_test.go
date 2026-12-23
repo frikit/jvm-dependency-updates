@@ -122,3 +122,12 @@ func TestExtractErrors(t *testing.T) {
 		t.Error("nil dependencies")
 	}
 }
+
+// A repository keeps its scheme as written (#120).
+func TestRepositoryWrittenScheme(t *testing.T) {
+	b := newBuild()
+	b.repository("HTTP://repo.example/m2/", &model.Source{File: "p.scala", Line: 1})
+	if len(b.repos) != 1 || b.repos[0].URL != "HTTP://repo.example/m2/" {
+		t.Errorf("repos %+v", b.repos)
+	}
+}

@@ -457,8 +457,8 @@ whatever their realm, with the first request, and none of the build's
 others; the Maven Central that
 coursier asks by default gets none, also when `fullResolvers` lists it
 with credentials. scalafmt-dynamic's coursier (2.1.24) also picks
-coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`),
-never sbt's, at each request, as coursier does
+coursier's own entries (`COURSIER_CREDENTIALS`, `credentials.properties`,
+and scala-cli's `repositories.credentials` before them), never sbt's, at each request, as coursier does
 ([redirects](repositories-and-credentials.md#redirects)): for a
 repository without credentials of its own when it answers with a 4xx,
 and for the host a redirect leads to, where the repository's own

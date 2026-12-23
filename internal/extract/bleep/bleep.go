@@ -165,7 +165,7 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 		default:
 			id = u.String()
 		}
-		b.repos = append(b.repos, model.Repository{ID: id, URL: u.String(), Layout: layout})
+		b.repos = append(b.repos, model.Repository{ID: id, URL: redact.RepositoryURL(location, u), Layout: layout})
 		b.resolvers = append(b.resolvers, resolver{id: id, uri: uri, host: u.Host, scheme: scheme, line: item.Line})
 	}
 	for _, r := range b.repos {

@@ -87,3 +87,14 @@ func TestRawUserinfo(t *testing.T) {
 		}
 	}
 }
+
+// The scheme stays as written (coursier before 2.1.27 compares it so), and
+// Maven Central in any case is still Maven Central (#120).
+func TestRepositoryWrittenScheme(t *testing.T) {
+	if r, err := Repository("HTTP://u:p@nexus.example.com/repo/"); err != nil || r.URL != "HTTP://nexus.example.com/repo/" || r.ID != "HTTP://nexus.example.com/repo" {
+		t.Errorf("got %+v, %v", r, err)
+	}
+	if r, err := Repository("HTTPS://repo1.maven.org/maven2/"); r != model.MavenCentral || err != nil {
+		t.Errorf("central: %+v, %v", r, err)
+	}
+}
