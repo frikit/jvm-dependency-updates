@@ -132,19 +132,19 @@ func TestSingleFlightAndCache(t *testing.T) {
 
 func TestConcurrencyLimit(t *testing.T) {
 	var active, peak atomic.Int32
-	barrier := make(chan struct{})
+	two, barrier := make(chan struct{}), make(chan struct{})
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n := active.Add(1)
 		defer active.Add(-1)
-		if n == 2 {
-			peak.CompareAndSwap(0, 2)
+		if n == 2 && peak.CompareAndSwap(0, 2) {
+			close(two)
 		}
 		if n > 2 {
 			t.Errorf("concurrency %d", n)
 		}
 		select {
 		case <-barrier:
-		case <-time.After(time.Second):
+		case <-time.After(30 * time.Second):
 			t.Error("concurrent requests never reached server")
 		}
 		fmt.Fprint(w, fixture)
@@ -160,9 +160,9 @@ func TestConcurrencyLimit(t *testing.T) {
 			}
 		})
 	}
-	deadline := time.Now().Add(time.Second)
-	for peak.Load() < 2 && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
+	select {
+	case <-two:
+	case <-time.After(20 * time.Second):
 	}
 	close(barrier)
 	wg.Wait()

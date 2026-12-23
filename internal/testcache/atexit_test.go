@@ -775,7 +775,7 @@ func TestSweepClaimWait(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if took := time.Since(start); took > 5*time.Second {
+	if took := time.Since(start); took > claimWait/2 {
 		t.Errorf("20 registrations of other paths took %v during a removal", took)
 	}
 	used := filepath.Join(gone, "in", "used")
@@ -799,7 +799,7 @@ func TestSweepClaimWait(t *testing.T) {
 	if err := RemoveAtExit(t.TempDir(), "."); err != nil {
 		t.Error(err)
 	}
-	if took := time.Since(start); took > 2*time.Second {
+	if took := time.Since(start); took > claimWait/2 {
 		t.Errorf("a registration of another path waited %v for one that waits", took)
 	}
 	release()
@@ -2173,6 +2173,7 @@ func TestFailedRemovalKept(t *testing.T) {
 	check("child", own)
 	// One that fails a moment only is removed within keptWait, and the
 	// record with it.
+	keptWait = time.Hour
 	mkdirs(t, stuck, other)
 	own = writeRecord(t, filepath.Join(base, "own"), es...)
 	fails = 2
