@@ -6,6 +6,339 @@ change behaviour.
 
 ## Unreleased
 
+## 0.52.0 — 2026-12-23
+
+### Security
+
+- Bazel: in the "Unrecognized option" stop, everything before the last `@` of an option's value is hidden, so a registry password is not shown whatever form the URL has (#171).
+
+### Changed
+
+- Bazel: `WORKSPACE` files are read only when the Bazel version reads
+  them: Bazel 7.0 and older always, 7.1 to 7.7 unless
+  `--noenable_workspace`, 8 only with `--enable_workspace` in the
+  `.bazelrc` files, and 9 and later never. A skipped file with
+  `maven_install` rules gives a warning, and a build with nothing else to
+  check fails with the reason. Without a version in `.bazelversion` or
+  `USE_BAZEL_VERSION`, Bazelisk runs the latest Bazel, which reads no
+  `WORKSPACE` (#157).
+- Bazel: with Bzlmod on, `WORKSPACE.bzlmod` replaces `WORKSPACE` and
+  `WORKSPACE.bazel` when it exists, as in Bazel 6 to 8; with
+  `--noenable_bzlmod` it is not read. A `WORKSPACE.bzlmod` or
+  `WORKSPACE.bazel` that is a directory counts as missing, and a
+  `WORKSPACE` file that Bazel does not read no longer fails the lookups
+  when it cannot be read (#157).
+- Bazel 6 and older: `MODULE.bazel` is read only with `--enable_bzlmod`
+  (or `--experimental_enable_bzlmod`), off by default, also for a release
+  jvmup does not know yet, and
+  `MODULE.bazel.lock` only with `--lockfile_mode=update` or `error`. Bazel
+  6.4 to 6.6 lock files are read as Bazel 7.0's, with Bazel 6's "Lock
+  file" messages; 6.0 and 6.1 have none, and the 6.2 and 6.3 lock file
+  gives a warning (#157).
+- Mill on Windows: a cancelled export (Ctrl-C, SIGTERM) now also stops
+  the processes the Mill launcher started after the launcher itself has
+  exited. The launcher starts suspended in a Job Object of its own and
+  runs once it is in it; ending the job ends every process in it. Only a
+  thread that is still the launcher's and was suspended once is resumed;
+  anything else fails the run rather than leaving it waiting. When the
+  job cannot be made, or the launcher not put in it, `taskkill /T` is
+  used as before. Closing the job
+  ends nothing, so a daemon that Mill 1.0.0 to 1.0.4 start on Windows
+  stays, as before (not run on Windows when this was written; first
+  exercised by the Windows CI jobs) (#128).
+- Pants: a table name in a config file that no Pants scope can have (a
+  capital letter, two dashes in a row, `pants`, a dotted name such as
+  `[Coursier.repos]` or a top-level `Coursier.repos = ...`) stops the
+  lookups, as Pants' config check fails on it ("Invalid table name"),
+  unless `[GLOBAL] verify_config = false` (also in `[DEFAULT]`, an rc file,
+  `PANTS_VERIFY_CONFIG` or `PANTS_GLOBAL_VERIFY_CONFIG`, which wins) turns
+  the check off. A `verify_config` that is neither true nor false (`7`,
+  `" false "`) stops the lookups, as Pants fails on it. A table or option name
+  that may be a scope or option of some backend or plugin (`[x]`,
+  `a.b = 1`, `[x.y]`, `"repos.add"`) is still read: which ones Pants
+  knows depends on its version, backends and plugins (#136).
+- Pants: a YAML `@file` flow node that starts with `?` (`{?a: x}`,
+  `[? a]`) is read as an explicit key, as libyaml reads it; a `?`
+  elsewhere in a flow collection (`{a: ?b}`) stops the lookups, as Pants fails on it
+  (#136).
+- Pants: a JSON, YAML or TOML boolean that `[GLOBAL] verify_config` or
+  `[GLOBAL] pantsrc` reads from an `@file` (`"@v.json:check"`) is now
+  the value: `true` keeps Pants' config check on, where jvmup used to take
+  any value that is not a string as turning it off. A number, list or
+  dict there stops the lookups, as Pants fails on it ("Expected value of
+  type bool") (#152).
+- Pants: `PANTS_GLOBAL_PANTSRC` and `PANTS_GLOBAL_PANTSRC_FILES` are read,
+  and win over `PANTS_PANTSRC` and `PANTS_PANTSRC_FILES`, as in Pants. A
+  `pantsrc` that is neither true nor false (`"yes"`, `" false "`) stops the
+  lookups, as Pants fails on it; jvmup used to read the rc files (#152).
+- Pants: a YAML `@file` map key that is a list or a map (`[[a]: x]`,
+  `{?[a]: x}`, `? [a]`) stops the lookups, as Pants fails on it; jvmup
+  used to skip the file as YAML it does not read. An explicit key in a
+  block map (`? key`, then `: value`, also `- ? key`) is read, for bleep,
+  the Kotlin Toolchain and Mill's header too (#152).
+- Pants: a tab in a YAML `@file` is read as Pants' libyaml reads it. A
+  tab right after a block `-`, `?` or explicit `:` (`-\tx`, `- \tx`,
+  `? \tx`), and a tab in a line of blanks or a comment line that no plain
+  scalar goes on over (a tab-only line between map entries, after a quoted
+  value or after a comment), now stop the lookups, as Pants fails on them;
+  jvmup used to read them. A tab before a line of a plain scalar, also in
+  a flow collection, is a blank only at a column deeper than the block
+  the scalar is in (`k: [a`, then a tab and `b]`, stops the lookups)
+  (#166).
+- yamlite (Pants, Mill, bleep, Kotlin Toolchain): a list or map that
+  starts on the `---` line (`--- - x`, `--- a: b`, `--- ? a`) is not
+  valid YAML, as in libyaml, snakeyaml-engine and Pants; jvmup used to
+  read it. For Pants it now stops the lookups (#166).
+
+### Fixed
+
+- Integration tests: a test cleanup that removes a large left-over cache no
+  longer holds up registrations in parallel test processes. The cleanup
+  (a sweep, or the child at the end of a test process) now claims the
+  record it removes from, and the lock on the whole records folder is gone.
+  A registration writes its entry first and then waits only for a cleanup
+  that may remove its own path (#116).
+- Integration tests: a cleanup that is stuck, such as in a suspended test
+  run, holds up such a registration for two minutes at most, and only once
+  per test process. Later registrations report it as an error without
+  waiting (#116).
+- Integration tests: the cleanup child at the end of a test process no
+  longer removes a path that another running test process has registered
+  too. The path is removed by the last of them to end. A record that keeps
+  such a path stays until a later run (#116).
+- Integration tests: records now live in `jvmup-at-exit-<uid>` in the user
+  cache folder (`~/Library/Caches`, `~/.cache`, `%LocalAppData%`), not in
+  the temp folder. Test processes started with different temp folders now
+  see each other's records (#116).
+- Integration tests: the checks of which paths are still in use, made by
+  the sweep and by the cleanup child at exit, now also compare paths
+  through a match that is a link to a folder elsewhere. On Windows, the
+  cleanup child keeps the user profile the test process started with
+  (#116).
+- The `internal/testcache` package builds for `GOOS=js` (#116).
+- Integration tests: a registration no longer waits for a cleanup that is
+  removing another pattern in the same folder, when the two patterns cannot
+  match the same name (such as `a` and `b`). Patterns with wildcards on
+  both sides still wait, as they may overlap (#133).
+- Integration tests: when two test processes that share a path end within
+  about two seconds of each other, neither record is left behind. The child
+  that kept the path checks it again for up to two seconds. Before, its
+  record stayed, listing a path already gone, until a later run's sweep
+  (#133).
+- Integration tests: records that older versions of these tests kept in
+  `jvmup-at-exit-<uid>` in the temp folder are no longer left behind. Once
+  their test processes have ended, the cleanup child moves them into the
+  user cache folder and removes what they list there, under claims that
+  every registration sees. A path that a record still held in either
+  folder lists stays. The old folder itself is left in place (#133).
+- Integration tests on Windows: the cleanup child no longer falls back to
+  removing without the check of live records when it cannot hold its record
+  at start-up. A look at whether a record is held no longer keeps readers
+  from opening it or counts them as holders (#133).
+- Test cleanup: removing a path left by an ended test process, or a test process's own paths at its end, now takes the lock file of the old records folder in the temp folder. Test binaries from the #102 era take that lock while they register a path, so one that registers a path while it is being removed waits until the removal ends instead of losing the path. The old folder is made (empty) when it is missing, so that the lock can be taken. The earliest versions (#72 era) take no lock and stay unprotected (#146).
+- Test cleanup: when a test process's cleanup keeps a fixed path because another running test process also lists it, and that process runs on for more than two seconds, the record is no longer left for a sweep a minute or more later. The record is handed over, listing only the kept path. The next cleanup to end removes the path and the record once no running test process lists it (#146).
+- Test cleanup: when the removal of a killed test process's paths keeps some of them, because a running test process also lists them, the record is now handed over and lists only the kept paths. Before, it still listed every path. A later removal could then delete a path that had already been removed and that something had since made again. The next cleanup to end finishes the record once no running test process lists the kept paths, without waiting a minute. A test process's cleanup that finds its record narrowed this way removes only what the record still lists (#156).
+- Test cleanup: a registered path whose removal fails, such as a file another process still holds open on Windows, is no longer forgotten. Before, a cleanup that then removed or handed over the record dropped the path, and nothing tried it again. Now the path is kept like a path still in use: the test process's own cleanup tries it again for two seconds, and the record is then handed over listing it, so the next cleanup to end tries again. This has two costs. When a removal fails after the tests have run, the test process exits up to two seconds later. A path that can never be removed, such as a read-only folder, keeps one record for each test process that registered it, with no age limit, and every later cleanup tries it again. Delete such a path by hand, and the next cleanup removes those records (#165).
+- Test cleanup: a record with two handed-over lists, which a cleanup killed while handing over a record again can leave on Windows, now counts as handed over. The next cleanup to end finishes it at once, instead of the sweep after the one-minute grace period. It uses the newest list and removes the stale one (#165).
+- Bazel: jvmup now finds a lock file's `lockFileVersion` the way Bazel
+  does. It takes the first `"lockFileVersion":` followed by digits anywhere
+  in the file's text, including in a nested object, with no space before the
+  colon. Before, it read only the top-level JSON field, so it could judge
+  the lock file's schema differently from Bazel (#129).
+- Bazel: a `MODULE.bazel.lock` of the running Bazel's own schema that is
+  not valid JSON, such as a merge conflict or a cut-off file, now stops the
+  check with Bazel's "Failed to read and parse the MODULE.bazel.lock file",
+  and every lookup fails with it. A `lockFileVersion` beyond Java's `int`
+  range does the same. Before, jvmup warned and took the root module's
+  `bazel_dep`. The stop applies in every `--lockfile_mode` in which Bazel
+  reads the file: with `--lockfile_mode=off`, Bazel 7.2 to 9.2 still read
+  it, while 7.0, 7.1 and 9.3 or later do not. A lock file of another schema
+  is not parsed, as in Bazel. When jvmup cannot tell the exact Bazel version,
+  it warns and takes the `bazel_dep` (#129).
+- Bazel: with `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do
+  not read `MODULE.bazel.lock`. jvmup no longer applies the lock file's stops
+  to them, and takes the root module's `bazel_dep`. Bazel 9.0 and later still
+  read the file. Also as in Bazel, a byte order mark at the start of the lock
+  file is skipped, and a top-level `lockFileVersion` beyond Java's `int`
+  range stops the check even when the first match is a nested one (#129).
+- Bazel: jvmup now reads `MODULE.bazel.lock` the way Bazel's Gson parser
+  does. Comments (`//`, `#`, `/* */`), unquoted or single-quoted names and
+  strings, `=` or `=>` after a name, `;` between members, and control
+  characters in strings no longer stop the check. Bazel does stop, and so
+  does jvmup, at text after the top-level object, at a top-level value
+  that is not an object, at a `registryFileHashes` that names a URL twice
+  or holds `null`, and at a top-level `lockFileVersion` that Gson cannot
+  read as an `int`, in any of its occurrences. With schema 28 (Bazel 8.8
+  to 9.3), a null module extension or repository, a null `repoRuleId` or
+  a module extension without `generatedRepoSpecs` stops Bazel and jvmup.
+  Messages about such values name their kind, not their text. A lock file with no JSON value (only comments, or
+  `null`) crashes Bazel 7.7, 8.7 and 9.2, and jvmup stops there too.
+  Bazel 8.8 and later treat such a file as another schema (#145).
+- Bazel: with `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8
+  do not read `MODULE.bazel` or `MODULE.bazel.lock`. jvmup now reads only `WORKSPACE` for them,
+  with a warning. When WORKSPACE is off too (`--noenable_workspace`, the
+  default from Bazel 8), the check stops with Bazel's error. Bazel 9
+  ignores the option and still reads `MODULE.bazel`. When jvmup cannot
+  tell the Bazel version, it reads `MODULE.bazel` and warns (#145).
+- Bazel: with `--noenable_bzlmod`, `--lockfile_mode=error` and a Bazel
+  version jvmup cannot tell, jvmup now warns instead of stopping, because
+  Bazel 7 and 8 do not read the lock file then (#145).
+- Bazel: with `--incompatible_use_plus_in_repo_names`, Bazel 7.3.1 to 7.7
+  read the lock file schema after their own (14 instead of 13 for 7.7).
+  jvmup now does the same (#145).
+- Bazel: Bazel 8.8, 8.9 and 9.3 do not use a lock file of their own
+  schema when a repository generated by one of its module extensions has
+  no `repoRuleId`. jvmup now skips such a file too, and stops with
+  `--lockfile_mode=error` (#145).
+- Bazel: the `--lockfile_mode=off` warning for Bazel 7.2 to 9.2 now says
+  that Bazel checks registry files against the lock file but never
+  updates it. jvmup still takes the root module's `bazel_dep` (#145).
+- Bazel: a `registryFileHashes` value in `MODULE.bazel.lock` that is
+  neither 64 hexadecimal digits nor `"not found"` now stops the lookups,
+  as Bazel 7.2 and later crash at it (also with `--lockfile_mode=off`
+  where they read the file). A `source.json` recorded as `"not found"` no
+  longer counts as the selected rules_jvm_external version, and Bazel 7.0
+  and 7.1, which skip the field, no longer stop at it (#157).
+- Bazel: a quoted top-level `lockFileVersion` in the decimal digits of
+  another script, such as `"٢٨"` or `"２８"`, is read as Bazel reads it,
+  not as a lock file Bazel stops at (#157).
+- Bazel: a schema 28 lock file (Bazel 8.8 to 9.3) now stops the lookups
+  where Bazel stops at it: a map in it that names a key twice or holds
+  `null`, a module extension without `bzlTransitiveDigest`, `usagesDigest`
+  or `recordedInputs`, a digest that is not Base64, and a value of the
+  wrong JSON type, such as `recordedInputs` that are no array or
+  `attributes` that are no object (#157).
+- Bazel: user information in a Bazel version jvmup cannot tell, such as
+  `USE_BAZEL_VERSION=user:password@fork/8.9.0`, is no longer printed in
+  warnings (#157).
+- Bazel 7.0 and older: `--enable_workspace` or `--noenable_workspace` in
+  the `.bazelrc` files stops the lookups, as these versions do not know
+  the option (#157).
+- Bazel: a `MODULE.bazel.lock` of the schema of Bazel 7.2 to 8.7 or 9.0 and 9.1 is now checked as that release reads it, not only schema 28: the older recorded inputs (`recordedFileInputs`, `recordedDirentsInputs`, `envVariables`, `recordedRepoMappingEntries`), Bazel 7 repositories (`bzlFile`, `ruleClassName`), `facts` from 8.5, and strings as each release reads them. jvmup stops where Bazel stops ("Failed to read and parse the MODULE.bazel.lock file") (#171).
+- Bazel: jvmup now stops with "Bazel stops: it crashes at a MODULE.bazel.lock whose ..." where Bazel crashes at a lock file key: an extension ID without `%`, whose `.bzl` file is not a canonical label or whose isolation key is not a module key, or a `selectedYankedVersions` key without `@` or with a version Bazel cannot parse. Duplicate keys are compared as Bazel compares them (#171).
+- Bazel: a `lockFileVersion` beyond Java's `int` is now reported as a crash for Bazel 6.4 to 7.1, which do not catch the error, not as a stop (#171).
+- Bazel: jvmup now stops with Bazel's "Unrecognized option" message at the first `.bazelrc` option it reads that the Bazel version does not know. For example, `--incompatible_use_plus_in_repo_names` is known only from Bazel 7.3, `--lockfile_mode` from 6.2, `--enable_bzlmod` from 6.0, `--registry` from 5.0. Such an option no longer turns Bzlmod on or sets the lock file mode (#171).
+- Bazel: Bazel 5 now reads `MODULE.bazel` only with `--experimental_enable_bzlmod` and has no lock file. Bazel 4 and older never read `MODULE.bazel` (#171).
+- Bazel: `always` lines in `.bazelrc` files are now skipped for Bazel before 6.3, 0.x included, as Bazel skips them (#171).
+- Mill 1.0.x: a cross module of two axes (`cr[a,x]`) no longer makes the
+  export fall back to `mvnDeps` only with a "Mill task listing failed"
+  warning. Inside the `{a,b}` selector, such a cross segment is now
+  selected as `cr[__]`, every value of that cross module, which shows the
+  same tasks; Mill split the path at its comma (checked with Mill 1.0.0
+  and 1.0.6; Mill 1.4.1 names these paths `cr.a.x` and is not affected)
+  (#128).
+- Pants: in a TOML file a dotted key (`a.b = ...`) and a quoted key with a
+  dot (`"a.b" = ...`) are two keys, as in Pants: `@f.toml:a.b` reads the
+  dotted one. jvmup used to keep only one of them, so the trail could fail
+  or read the wrong value, and a quoted `"repos.add"` in `pants.toml` was
+  taken as an edit of `repos` (#122).
+- Pants: a CRLF line break inside a TOML multi-line string is read as a
+  line feed, as in Pants. jvmup used to keep the carriage return (#122).
+- Pants: a TOML `[[array]]` of tables is read as an array of tables, as in
+  Pants. jvmup used to read it as one table holding the last table's keys,
+  so `[[coursier]]` set `[coursier]` options and `[[coursier.repos]]` with
+  `add = [...]` added repositories, where Pants fails; and a `%(name)s`
+  placeholder without a value in an earlier table of the array was missed
+  (#122).
+- Pants: a config file (`pants.toml`, an rc file or a `PANTS_CONFIG_FILES`
+  file) whose top level holds a value that is not a table (`x = 1`,
+  `[[x]]`) fails as in Pants ("Expected the config file to contain tables
+  per section"): jvmup fails on `pants.toml` and rc files, and stops the
+  lookups for a `PANTS_CONFIG_FILES` file. The message names the value's
+  type, not the key. jvmup used to read the file (#122).
+- Pants: an `@file` that is not UTF-8 (JSON, plain text, as already YAML
+  and TOML) stops the lookups, as Pants fails on it. jvmup used to read a
+  JSON or text file with the invalid bytes replaced (#122).
+- Pants: a YAML `@file` that libyaml refuses stops the lookups, as Pants
+  fails on it: in a flow collection a `:` inside a plain scalar followed
+  by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`), a key whose `:` is on a
+  later line, and a key whose `:` comes more than 1024 bytes after its
+  start (also across a carriage return, NEL, LS or PS, which libyaml takes
+  as line breaks) (#122).
+- yamlite (Pants, Mill, bleep, Amper): a flow collection over many lines,
+  a plain scalar folded over many lines, and a flow map with many keys
+  are read in linear time. A 1.7 MB flow list over 100,000 lines took
+  about 48 seconds; it now takes well under one (#136).
+- Pants: in a YAML `@file`, a carriage return, NEL, LS and PS are line
+  breaks everywhere, as in libyaml: `[a<NEL>b]` is `a b`, an LS or PS in
+  a folded scalar is kept, and each blank line in a folded scalar is a
+  line feed. A quoted scalar or a flow collection may go on over lines
+  at any indentation, a quoted flow scalar over lines keeps a `#` in it,
+  and a double-quoted scalar may escape its line break. Block scalars
+  keep the LS or PS of a blank line and blank lines before their first
+  line. jvmup used to stop on these or read other values (#136).
+- yamlite (Pants, Mill, bleep, Amper), as libyaml 0.2.5, SnakeYAML 2.5
+  and snakeyaml-engine 3.1.1 read YAML: a `#` right after a token that is
+  not a plain scalar starts a comment (`[a,#c`, `"a"#c`, `[a]#c`); a
+  comment ends a plain scalar, so a line after it (`[a # c` then `b]`, a
+  comment line inside a folded scalar) is not valid YAML; a quote after
+  text in a flow collection is text; a quoted scalar may go on over lines
+  in a block map or list too, with a `#` or a `%` at column 0 in it as
+  text; `|+` keeps the blank lines at its end, and the blanks past a
+  block scalar's indentation on a blank line are text; a document that
+  is a plain scalar or flow collection may go on at column 0, and a
+  scalar below its key over lines indented less than its first; blank
+  lines in a folded plain scalar are line feeds; a list item on a key's
+  line (`'s': - x`) and a plain scalar or key that starts with `,`, `]`,
+  `}` or `%` are not valid YAML. A comment less indented than a
+  block scalar ends it, a list item or explicit key after a tab on a key's
+  line (`a: -\tx`) is not valid YAML, and a comment after the node on the
+  `---` line is read. jvmup used to read other values or stop on valid
+  YAML (#152).
+- yamlite (Mill, bleep, Amper): a flow key whose `:` is on a later line
+  or more than 1024 characters after its start, and a `:` followed by a
+  blank in a later line of a scalar over lines, are not valid YAML, as in
+  snakeyaml-engine; jvmup used to read them (#152).
+- Pants: with libyaml, a `#` right after the `?` of an explicit flow key
+  (`{?#c`) or a block scalar header (`|#c`) starts a comment, a tab where a block scalar's
+  indentation is expected is not valid YAML, a tab before a line of a
+  flow collection is a blank, and a block scalar at the
+  end of the file without a line break ends without one (#152).
+- yamlite (Mill, bleep, Kotlin Toolchain), as snakeyaml-engine 3.2 reads
+  YAML: a tab right after a `-`, `?` or `:` indicator, or after the spaces
+  that indent a value below its key, is a blank (`-\tx` and `-\t x` are
+  list items, `? \tx` an explicit key, `a:` then `  \tx` the value `x`), but not
+  before a list item or a key; a line of blanks with a tab is skipped, but
+  not right after a block scalar; and a tab before a line of a plain
+  scalar, also in a flow collection (`[a`, then two spaces, a tab and
+  `b]`), ends the scalar, so the line after it is not valid YAML (#166).
+- yamlite: a tab between a quoted key and its `:` (`"a"\t: x`), or
+  between the `:` and the value, is a blank, as in libyaml and
+  snakeyaml-engine; such a line was not read as a map entry (#166).
+- Docs: the Kotlin Toolchain section says which YAML parser the toolchain
+  uses (IntelliJ's, which reads some files that are not valid YAML) and
+  that jvmup stops with an error on those; the libyaml 1024-byte key limit
+  is the one Pants applies (#166).
+- YAML (Pants `@file`s, `bleep.yaml`, Amper files, Mill build headers): a
+  `...` line before the document, or with text after it, and a `...` line
+  inside a multi-line quoted scalar or flow collection, are no longer read
+  as text or as an empty document. libyaml and snakeyaml-engine refuse
+  them, so Pants stops on them (checked with Pants 2.33.2) (#180).
+- YAML: `--- ...` is now the scalar `...` rather than an empty document,
+  and a scalar whose first line ends in `:` and goes on below a blank line
+  (`url: a:`, a blank line, `  b`) is no longer read; Pants stops on it
+  (#180).
+- Pants: an `@file` with a map key inside a value (`url: a: b`) now stops
+  the lookups as Pants does ("not valid YAML") instead of being skipped
+  with a warning that jvmup does not read it (#180).
+- YAML: a block scalar may start at the column of its key or `-` (`url:`,
+  then `|-` on the next line), as libyaml, snakeyaml-engine and Pants read
+  it; jvmup used to fail on it (#180).
+- `bleep.yaml`, Amper and Mill YAML, as snakeyaml-engine 3.2 reads it:
+  - no longer read: a line starting with `---` inside a plain scalar
+    (`a`, then `---x`), a `-` or `?` before `,` or `]` in a flow
+    collection (`[?]`, `[a: -]`), a key with an anchor or tag
+    (`&a x: y`, which was read as the key `&a x`; a line that holds only
+    an anchor, alias or tag where a key is expected is not valid YAML, as
+    before), and a block scalar
+    whose first lines are blank lines deeper than the next line;
+  - now read: a scalar after an explicit key that has ended, as its value
+    (`? 'a'` then `  b`, `? a # c` then `  b`, `? 'a' b`, `? 'a' 'b #c'`),
+    and a flow explicit key (`[? a]`, `{? a: b}`) (#180).
+- Pants: a flow collection used as a block map key (`- [a]: x`) now stops
+  with "has a map key that is not a string", as other non-string keys do
+  (#180).
+
 ## 0.51.1 — 2026-12-23
 
 ### Fixed
