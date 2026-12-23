@@ -64,8 +64,19 @@ var tempBases = func() []string {
 }
 
 // cacheProperties are the JVM properties that choose a cache the tests pin:
-// coursier's, and the Maven local repository sbt may use.
-var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dcoursier.archive.cache=", "-Dmaven.repo.local="}
+// coursier's, the Maven local repository sbt may use, and sbt's boot, Ivy
+// and global folders.
+var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dcoursier.archive.cache=", "-Dmaven.repo.local=",
+	"-Dsbt.boot.directory=", "-Dsbt.ivy.home=", "-Dsbt.global.base="}
+
+// sbtFolders are the folders of the tests' coursier home that pinSbt gives
+// sbt: its boot folder (the launcher's sbt and Scala, and sbt.boot.lock),
+// its Ivy home (.sbt.ivy.lock, the local repository, Ivy's cache) and its
+// global base (global settings and plugins), by default ~/.sbt/boot,
+// ~/.ivy2 and ~/.sbt/1.0 (or 2) under the JVM's user.home (#155).
+var sbtFolders = []struct{ property, dir string }{
+	{"sbt.boot.directory", "sbt-boot"}, {"sbt.ivy.home", "ivy2"}, {"sbt.global.base", "sbt-global"},
+}
 
 // daemonProperties start a Gradle daemon, which outlives the tests.
 var daemonProperties = []string{"-Dorg.gradle.daemon="}
@@ -273,7 +284,8 @@ func choose(root string) (home string, release func(), err error) {
 	home = filepath.Join(root, "coursier")
 	cache := filepath.Join(home, "cache")
 	if root != "" && !strings.ContainsAny(root, " \t") && os.MkdirAll(root, 0o755) == nil &&
-		!linked(root, filepath.Join(cache, "http")) && !linked(root, filepath.Join(cache, "https")) && !linked(root, filepath.Join(home, "m2")) {
+		!linked(root, filepath.Join(cache, "http")) && !linked(root, filepath.Join(cache, "https")) && !linked(root, filepath.Join(home, "m2")) &&
+		!slices.ContainsFunc(sbtFolders, func(f struct{ property, dir string }) bool { return linked(root, filepath.Join(home, f.dir)) }) {
 		if f, err := lock(filepath.Join(root, "lock")); err == nil {
 			// Entries of an earlier run that was killed: the next run's
 			// servers may get the same ports.
@@ -351,7 +363,8 @@ func pinMaven(dir string, getenv func(string) string, setenv func(string, string
 }
 
 // pinSbt puts -Dsbt.coursier.home, -Dcoursier.cache and -Dmaven.repo.local
-// in SBT_OPTS: sbt
+// in SBT_OPTS, and sbt's boot, Ivy and global folders (sbtFolders), so that
+// sbt touches nothing in the developer's ~/.sbt and ~/.ivy2: sbt
 // takes them over COURSIER_CACHE, also from an SBT_ETC_FILE or sbtopts file,
 // and SBT_OPTS over those (sbt 1.11 and 2.1). On Windows, sbt.bat reads
 // conf/sbtconfig.txt of SBT_HOME, else of its own folder, (proxies, say) only
@@ -373,8 +386,11 @@ func pinSbt(home, goos string, getenv func(string) string, setenv func(string, s
 	}
 	// sbt's mavenLocal resolver, where a build adds one, reads
 	// maven.repo.local.
-	setenv("SBT_OPTS", strings.TrimSpace(opts+" -Dsbt.coursier.home="+home+" -Dcoursier.cache="+filepath.Join(home, "cache")+
-		" -Dmaven.repo.local="+filepath.Join(home, "m2")))
+	pins := " -Dsbt.coursier.home=" + home + " -Dcoursier.cache=" + filepath.Join(home, "cache") + " -Dmaven.repo.local=" + filepath.Join(home, "m2")
+	for _, f := range sbtFolders {
+		pins += " -D" + f.property + "=" + filepath.Join(home, f.dir)
+	}
+	setenv("SBT_OPTS", strings.TrimSpace(opts+pins))
 }
 
 // sbtConfig returns the options of an sbtconfig.txt file, joined as sbt.bat

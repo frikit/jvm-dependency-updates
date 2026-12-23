@@ -31,6 +31,7 @@ type pomDoc struct {
 	// scala3-library_3 (or its Scala.js variant) of org.scala-lang.
 	scalaLibraries []struct{ artifact, version string }
 	properties     map[string]string
+	profiles       []pomProfile
 }
 
 type pomKey struct {
@@ -186,6 +187,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 				Value   string `xml:",chardata"`
 			} `xml:",any"`
 		} `xml:"properties"`
+		Profiles []xmlProfile `xml:"profiles>profile"`
 	}
 	dec := xml.NewDecoder(r)
 	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
@@ -207,6 +209,9 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 	}
 	for _, e := range doc.Properties.Entries {
 		p.properties[e.XMLName.Local] = strings.TrimSpace(e.Value)
+	}
+	for _, x := range doc.Profiles {
+		p.profiles = append(p.profiles, x.profile())
 	}
 	for _, d := range doc.Dependencies {
 		artifact := strings.TrimSpace(d.Artifact)
@@ -231,8 +236,9 @@ var pomProperty = regexp.MustCompile(`\$\{([^{}]+)\}`)
 // its parent POMs (resolve), which are looked for in parentRepos, the
 // build's repositories in order (repo first when they lack it). It returns
 // "" when the POM is absent, declares no prerequisite (prerequisites are
-// not inherited) or the value cannot be resolved or is not a version; an
-// error only when a POM could not be read.
+// not inherited) or the value cannot be resolved or is not a version, and
+// in a Maven build when Maven refuses the POM for its parent's packaging
+// (mavenRejects); an error only when a POM could not be read.
 func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, group, artifact, version string, parentRepos ...model.Repository) (string, error) {
 	if repo.Ivy() {
 		return "", nil
@@ -240,6 +246,9 @@ func (c *Client) MavenPrerequisite(ctx context.Context, repo model.Repository, g
 	doc, err := c.pom(ctx, repo, group, artifact, version)
 	if doc == nil || err != nil || doc.prerequisite == "" {
 		return "", err
+	}
+	if c.opts.Tool == "maven" && c.mavenRejects(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc) {
+		return "", nil
 	}
 	value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, version}, doc, doc.prerequisite)
 	if value == "" {
@@ -264,15 +273,22 @@ type ScalaLibraries struct {
 // built with there. Properties are resolved as for MavenPrerequisite; a
 // range counts as its lower bound. A field is "" when the POM is absent,
 // names no such dependency or its version cannot be resolved or is not a
-// version; an error only when a POM could not be read.
+// version. In a Maven build both are "" when Maven refuses the POM for its
+// parent's packaging (mavenRejects): Maven then uses the library without
+// its dependencies ("The POM ... is invalid, transitive dependencies (if
+// any) will not be available", checked with Maven 3.9.16, 3.10.3 and
+// 4.0.0-rc-7, #155). An error only when a POM could not be read.
 func (c *Client) ScalaLibrary(ctx context.Context, repo model.Repository, group, artifact, ver string, parentRepos ...model.Repository) (ScalaLibraries, error) {
 	var found ScalaLibraries
 	if repo.Ivy() {
 		return found, nil
 	}
 	doc, err := c.pom(ctx, repo, group, artifact, ver)
-	if doc == nil || err != nil {
+	if doc == nil || err != nil || len(doc.scalaLibraries) == 0 {
 		return found, err
+	}
+	if c.opts.Tool == "maven" && c.mavenRejects(ctx, pomAt{repo, parentRepos, group, artifact, ver}, doc) {
+		return found, nil
 	}
 	for _, lib := range doc.scalaLibraries {
 		value, err := c.resolve(ctx, pomAt{repo, parentRepos, group, artifact, ver}, doc, lib.version)
@@ -354,15 +370,25 @@ const (
 	coursierPOMRules
 	// gradlePOMRules are Gradle's, checked with Gradle 9.9.4.
 	gradlePOMRules
+	// ivyPOMRules are those of sbt's Ivy (useCoursier := false), checked
+	// with sbt 1.9.9.
+	ivyPOMRules
 )
 
 // pomRules returns the rules of the tool that reads POMs from repo: an
-// sbt repository read by Ivy (useCoursier := false) and a Bazel
-// repository of the maven or gradle resolver keep Maven's.
+// sbt repository read by Ivy (useCoursier := false) has Ivy's; a Bazel
+// repository of the gradle resolver Gradle's, as rules_jvm_external runs
+// Gradle (8.13 in 6.9) for it; one of the maven resolver keeps Maven's, as
+// that resolver reads POMs with Maven's model builder (3.9.10 in
+// rules_jvm_external 6.9, read in its source; the system properties are
+// those of the resolver's JVM, which jvmup does not know), and so does
+// another repository read by Ivy (Ant's).
 func (c *Client) pomRules(repo model.Repository) pomRules {
 	switch {
 	case c.opts.Tool == "gradle":
 		return gradlePOMRules
+	case c.opts.Tool == "sbt" && repo.ReadByIvy():
+		return ivyPOMRules
 	case !coursierTools[c.opts.Tool] || repo.ReadByIvy():
 		return mavenPOMRules
 	case c.opts.Tool == "bazel":
@@ -373,7 +399,11 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 		if resolver == "" && c.settings.bazel != nil {
 			resolver = c.settings.bazel.resolver
 		}
-		if resolver != "coursier" {
+		switch resolver {
+		case "gradle":
+			return gradlePOMRules
+		case "coursier":
+		default:
 			return mavenPOMRules
 		}
 	}
@@ -398,12 +428,15 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 //   - in a Maven build, the system properties of Maven's JVM that jvmup
 //     knows, as far as Maven 3.10 and 4 use them in a dependency's POM
 //     (mavenPOMProperties);
+//   - in a build with Maven before 3.10, the environment variables
+//     (mavenPOMEnv);
 //   - the unprefixed groupId, artifactId, version, packaging and
 //     parent.groupId, .artifactId and .version.
 //
-// A -D option whose value jvmup does not take (safePOMProperty) leaves the
-// reference unresolved where Maven would take it: in Maven 3.8.5 and 3.8.6
-// before the properties, in Maven before 3.10 before the unprefixed names.
+// A -D option whose value jvmup does not take (safePOMProperty), or an
+// environment variable, leaves the reference unresolved where Maven would
+// take it: in Maven 3.8.5 and 3.8.6 before the properties, in Maven before
+// 3.10 before the unprefixed names.
 //
 // coursier and Gradle fill the requested POM's own coordinates first, over
 // any property of the same name: groupId, artifactId and version, also
@@ -413,43 +446,83 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 // only when the POM has a parent; Gradle fills them with the POM's own
 // coordinates when it has none.
 //
+// sbt's Ivy fills parent.groupId and parent.version, also with project.,
+// first (the POM's own coordinates when it has no parent), then the
+// properties of the POM and its parents, then groupId, artifactId and
+// version, also with project. and pom.; no other name, no profile and
+// never a system property or an environment variable (checked with sbt
+// 1.9.9, useCoursier := false, #155).
+//
 // Parents are read however many levels up, from the first repository
 // that has them (parentPOM). It returns "" when a reference
 // cannot be resolved or the value grows past maxResolved, with the error
 // of a parent POM that could not be read and was found nowhere else.
 func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value string) (string, error) {
-	// chain holds the POM and the parents read so far; ended is set once
-	// there are no more.
+	return c.resolveIn(ctx, at, doc, value, false)
+}
+
+// resolveIn is resolve; ownOnly limits it to the POM itself, without its
+// parents.
+func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value string, ownOnly bool) (string, error) {
+	rules := c.pomRules(at.repo)
+	// chain holds the POM and the parents read so far, ids their
+	// coordinates; ended is set once there are no more.
 	chain := []*pomDoc{doc}
-	seen := map[[3]string]bool{{at.group, at.artifact, at.version}: true}
+	ids := [][3]string{{at.group, at.artifact, at.version}}
+	seen := map[[3]string]bool{ids[0]: true}
 	var readErr error
-	ended := false
-	property := func(name string) (string, bool) {
+	ended := ownOnly
+	// overlays are the properties the active profiles of chain[i] set, and
+	// those its undecided profiles may set (profileProperties).
+	type overlay struct {
+		values  map[string]string
+		unknown map[string]bool
+	}
+	var overlays []*overlay
+	// property returns the value of the property name of the POM or its
+	// parents, a child's winning, with ok; blocked when a profile jvmup
+	// cannot decide may set it, which leaves the reference unresolved.
+	property := func(name string) (v string, ok, blocked bool) {
 		for i := 0; ; i++ {
 			if i == len(chain) {
 				if ended {
-					return "", false
+					return "", false, false
 				}
 				p := chain[i-1].parent
+				switch rules {
+				case gradlePOMRules:
+					p = c.gradleParent(ctx, pomAt{repo: at.repo, group: ids[i-1][0], artifact: ids[i-1][1], version: ids[i-1][2]}, chain[i-1], chain[:i-1])
+				case ivyPOMRules:
+					p = ivyParent(chain[i-1])
+				}
 				id := [3]string{p.group, p.artifact, p.version}
 				if i > maxParents || p.artifact == "" || seen[id] {
 					ended = true
-					return "", false
+					return "", false, false
 				}
 				seen[id] = true
 				parent, err := c.parentPOM(ctx, at, p.group, p.artifact, p.version)
 				if parent == nil || err != nil {
 					readErr, ended = err, true
-					return "", false
+					return "", false, false
 				}
-				chain = append(chain, parent)
+				chain, ids = append(chain, parent), append(ids, id)
+			}
+			for len(overlays) <= i {
+				values, unknown := c.profileProperties(chain[len(overlays)], ids[len(overlays)], rules)
+				overlays = append(overlays, &overlay{values, unknown})
+			}
+			if overlays[i].unknown[name] {
+				return "", false, true
+			}
+			if v, ok := overlays[i].values[name]; ok {
+				return v, true, false
 			}
 			if v, ok := chain[i].properties[name]; ok {
-				return v, true
+				return v, true, false
 			}
 		}
 	}
-	rules := c.pomRules(at.repo)
 	packaging := doc.packaging
 	if packaging == "" {
 		packaging = "jar"
@@ -497,6 +570,29 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 		}
 		return ""
 	}
+	if rules == ivyPOMRules {
+		// The parent's coordinates as Ivy reads the parent (ivyParent);
+		// none when it cannot fill them.
+		parent := ivyParent(doc)
+		if doc.parent.artifact == "" {
+			parent.group, parent.version = at.group, at.version
+		}
+		first := map[string]string{"parent.groupId": parent.group, "project.parent.groupId": parent.group,
+			"parent.version": parent.version, "project.parent.version": parent.version}
+		last := map[string]string{"groupId": at.group, "project.groupId": at.group, "pom.groupId": at.group,
+			"artifactId": at.artifact, "project.artifactId": at.artifact, "pom.artifactId": at.artifact,
+			"version": at.version, "project.version": at.version, "pom.version": at.version}
+		return c.substitute(value, func(name string) (string, bool) {
+			if v := first[name]; v != "" {
+				return v, true
+			}
+			if v, ok, _ := property(name); ok {
+				return v, true
+			}
+			v := last[name]
+			return v, v != ""
+		}, &readErr)
+	}
 	if rules != mavenPOMRules {
 		// The tool's own values first; no system property.
 		builtin := func(name string) string {
@@ -509,7 +605,8 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 			if v := builtin(name); v != "" {
 				return v, true
 			}
-			return property(name)
+			v, ok, _ := property(name)
+			return v, ok
 		}, &readErr)
 	}
 	// The version rules below are Maven's: the version of another tool
@@ -539,7 +636,7 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 				return v, true
 			}
 		}
-		if v, ok := property(name); ok || readErr != nil {
+		if v, ok, blocked := property(name); ok || blocked || readErr != nil {
 			return v, ok
 		}
 		if v := prefixed(name); v != "" {
@@ -548,7 +645,9 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 		if v, ok := system[name]; ok {
 			return v, true
 		}
-		if shadowsFields && c.settings.pomDefines[name] {
+		// Maven before 3.10 also looks up env.<name> among the system
+		// properties, which a -Denv.version=... option sets.
+		if shadowsFields && (c.settings.pomDefines[name] || c.settings.pomDefines["env."+name] || c.settings.pomEnv[name]) {
 			return "", false
 		}
 		if v := field(name); v != "" {
@@ -589,6 +688,73 @@ func (c *Client) substitute(value string, lookup func(name string) (string, bool
 		return "", *readErr
 	}
 	return value, nil
+}
+
+// gradleParent is the parent of doc, the POM at at, as Gradle reads it:
+// placeholders in its coordinates are filled from the POM itself, its own
+// coordinates and properties, as Gradle fills the POM's (Maven and coursier
+// ask for the parent as written; checked with Maven 3.8.8 to 4.0.0-rc-7,
+// coursier 2.1.24 and Gradle 9.9.4, #155). A coordinate that cannot be
+// filled leaves no parent: Gradle then fails on the POM.
+//
+// below are the POMs whose parent chain led to doc, the requested one
+// first: Gradle reads a parent with the <properties> of those below it,
+// which win over its own, the nearest one winning
+// (GradlePomModuleDescriptorParser and PomReader of Gradle 8.13 and 9.0).
+func (c *Client) gradleParent(ctx context.Context, at pomAt, doc *pomDoc, below []*pomDoc) (parent struct{ group, artifact, version string }) {
+	if len(below) > 0 {
+		props := maps.Clone(doc.properties)
+		if props == nil {
+			props = map[string]string{}
+		}
+		for _, d := range below {
+			maps.Copy(props, d.properties)
+		}
+		merged := *doc
+		merged.properties = props
+		doc = &merged
+	}
+	fill := func(v string) (string, bool) {
+		if !strings.Contains(v, "${") {
+			return v, true
+		}
+		r, _ := c.resolveIn(ctx, at, doc, v, true)
+		return r, r != ""
+	}
+	g, okG := fill(doc.parent.group)
+	a, okA := fill(doc.parent.artifact)
+	v, okV := fill(doc.parent.version)
+	if !okG || !okA || !okV {
+		return parent
+	}
+	parent.group, parent.artifact, parent.version = g, a, v
+	return parent
+}
+
+// ivyParent is the parent of doc as sbt's Ivy reads it: placeholders in its
+// coordinates are filled from the POM's own properties, none of its
+// coordinates (checked with sbt 1.9.9, #155). A coordinate that cannot be
+// filled leaves no parent: Ivy then fails on the POM.
+func ivyParent(doc *pomDoc) (parent struct{ group, artifact, version string }) {
+	var unresolved error
+	fill := func(v string) (string, bool) {
+		if !strings.Contains(v, "${") {
+			return v, true
+		}
+		r, _ := (&Client{}).substitute(v, func(name string) (string, bool) {
+			v, ok := doc.properties[name]
+			return v, ok
+		}, &unresolved)
+		return r, r != ""
+	}
+	g, okG := fill(doc.parent.group)
+	a, okA := fill(doc.parent.artifact)
+	v, okV := fill(doc.parent.version)
+	if !okG || !okA || !okV {
+		return parent
+	}
+	parent.group, parent.artifact, parent.version = g, a, v
+	return parent
 }
 
 // parentPOM reads the parent POM group:artifact:version of the POM at at
@@ -652,9 +818,12 @@ func safePOMProperty(name string) bool {
 
 // jvmKeeps reports whether the JVM keeps its own value of a system property
 // jvmup knows over a -D option it starts with (checked with JDK 21 and 25).
+// java.vendor.version is kept only by a JDK that has one; jvmup takes no -D
+// value for it either way.
 func jvmKeeps(name string) bool {
 	switch name {
-	case "java.version", "java.vendor", "java.specification.version", "java.vm.specification.version", "java.class.version":
+	case "java.version", "java.vendor", "java.specification.version", "java.vm.specification.version", "java.class.version",
+		"java.runtime.version", "java.vm.version", "java.vendor.version":
 		return true
 	}
 	return false
@@ -663,12 +832,11 @@ func jvmKeeps(name string) bool {
 // mavenPOMProperties are the system properties a Maven build's JVM has,
 // as far as jvmup knows them, that Maven fills a dependency POM's
 // placeholders from (safePOMProperty): those of the JVM that ran (opts.Build,
-// from mvn -v), then the -D options of JAVA_TOOL_OPTIONS, .mvn/jvm.config
-// and MAVEN_OPTS, then those of .mvn/maven.config and MAVEN_ARGS, which
-// Maven makes system properties too (a later one winning). The JVM keeps
-// its own java.version, java.vendor and the specification and class
-// versions over a -D option it starts with (jvmKeeps). nil when the build
-// is not a Maven build.
+// from mvn -v), then the -D options the JVM starts with (mavenStartProperties),
+// then those of .mvn/maven.config and MAVEN_ARGS, which Maven makes system
+// properties too (a later one winning). The JVM keeps its own java.version,
+// java.vendor and the specification and class versions over a -D option it
+// starts with (jvmKeeps). nil when the build is not a Maven build.
 func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Tool != "maven" {
 		return nil
@@ -677,7 +845,7 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 	if opts.Build != nil {
 		maps.Copy(props, opts.Build.MavenSystemProperties)
 	}
-	for k, p := range mavenJVMProperties(opts.ProjectDir, env) {
+	for k, p := range mavenStartProperties(opts.ProjectDir, env) {
 		if !jvmKeeps(k) {
 			props[k] = p.value
 		}
@@ -688,32 +856,51 @@ func mavenPOMProperties(opts Options, env mavenEnv) map[string]string {
 }
 
 // mavenPOMDefines returns the names of the -D options of a Maven build:
-// defined those of its JVM options (JAVA_TOOL_OPTIONS, .mvn/jvm.config,
-// MAVEN_OPTS, and JDK_JAVA_OPTIONS and _JAVA_OPTIONS, which the java
-// launcher and HotSpot add), .mvn/maven.config and MAVEN_ARGS, user those
-// of the last two, which Maven keeps as user properties. Maven 3.8.5 and 3.8.6 let a
-// user property win over a dependency POM's property of that name
-// (MNG-7563), and Maven before 3.10 lets any -D option win over the
-// unprefixed ${version} and its like (checked with 3.8.5, 3.8.6, 3.8.7,
-// 3.9.16, 3.10.3 and 4.0.0-rc-7). Only the names are kept: resolve leaves
-// such a reference unresolved when jvmup does not take the value. nil
-// when the build is not a Maven build.
+// defined those its JVM starts with (mavenStartProperties), .mvn/maven.config
+// and MAVEN_ARGS, user those of the last two, which Maven keeps as user
+// properties. Maven 3.8.5 and 3.8.6 let a user property win over a
+// dependency POM's property of that name (MNG-7563), and Maven before 3.10
+// lets any -D option win over the unprefixed ${version} and its like
+// (checked with 3.8.5, 3.8.6, 3.8.7, 3.9.16, 3.10.3 and 4.0.0-rc-7). Only
+// the names are kept: resolve leaves such a reference unresolved when jvmup
+// does not take the value. nil when the build is not a Maven build.
 func mavenPOMDefines(opts Options, env mavenEnv) (defined, user map[string]bool) {
 	if opts.Tool != "maven" {
 		return nil, nil
 	}
 	defined, user = map[string]bool{}, map[string]bool{}
-	jvm := mavenJVMProperties(opts.ProjectDir, env)
-	for _, name := range []string{"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
-		addJVMProperties(jvm, jvmArgs(env.getenv(name)), name)
-	}
-	for k := range jvm {
+	for k := range mavenStartProperties(opts.ProjectDir, env) {
 		defined[k] = true
 	}
 	for k := range defines(mavenProfileArgs(opts.ProjectDir, env)) {
 		defined[k], user[k] = true, true
 	}
 	return defined, user
+}
+
+// pomFields are the unprefixed names Maven fills from the requested POM
+// itself, after the properties and system properties.
+var pomFields = []string{"groupId", "artifactId", "version", "packaging", "parent.groupId", "parent.artifactId", "parent.version"}
+
+// mavenPOMEnv returns the names of pomFields that are environment variables
+// of a Maven build. Maven before 3.10 fills an unprefixed placeholder from
+// the environment variable of that name after the system properties, so
+// such a variable wins over the POM's own ${version} (checked with Maven
+// 3.8.8 and 3.9.16; 3.10.3 and 4.0.0-rc-7 take no environment variable,
+// #155). Only the names are kept, never the values. On Windows Maven
+// keeps the names in upper case, which none of these is: nil, as when the
+// build is not a Maven build.
+func mavenPOMEnv(opts Options, env mavenEnv) map[string]bool {
+	if opts.Tool != "maven" || env.goos == "windows" {
+		return nil
+	}
+	names := map[string]bool{}
+	for _, name := range pomFields {
+		if env.getenv(name) != "" {
+			names[name] = true
+		}
+	}
+	return names
 }
 
 // versionSyntax is what a Maven or Scala version looks like: 3.9.0,

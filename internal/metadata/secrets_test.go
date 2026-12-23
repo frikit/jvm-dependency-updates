@@ -250,6 +250,46 @@ func TestRegisterSecretsOfBaseFolder(t *testing.T) {
 	}
 }
 
+// In a module of a reactor the password-like -D options of the root's
+// .mvn/jvm.config and .mvn/maven.config, which Maven reads, are masked too
+// (#155).
+func TestRegisterReactorRootSecrets(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	isolateMaven(t)
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("MAVEN_BASEDIR", "")
+	home, root := t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".mvn/jvm.config":   "-Dhttp.proxyPassword=rootJvmPw1",
+		".mvn/maven.config": "-Dhttps.proxyPassword=rootCfgPw1\n",
+		"module/pom.xml":    "<project/>",
+	})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("rootJvmPw1 rootCfgPw1"); got != "*** ***" {
+		t.Errorf("%q", got)
+	}
+
+	// Maven 4 ignores MAVEN_BASEDIR: the reactor root's files are scanned,
+	// also before the version is known. A value with a space is one
+	// argument from Maven 3.9, and --define takes the next line.
+	other := t.TempDir()
+	writeFiles(t, other, map[string]string{".mvn/maven.config": "-Dcorp.password=otherPw1\n"})
+	t.Setenv("MAVEN_BASEDIR", other)
+	writeFiles(t, root, map[string]string{".mvn/maven.config": "-Dcorp.password=first second\n--define\nnexus.token=tokenPw1\n"})
+	for _, v := range []string{"4.0.0-rc-7", ""} {
+		redact.ForgetSecrets()
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: v})
+		want := "*** *** otherPw1"
+		if v == "" {
+			want = "*** *** ***" // MAVEN_BASEDIR's too, for Maven 3
+		}
+		if got := redact.Text("first second tokenPw1 otherPw1"); got != want {
+			t.Errorf("%q: %q", v, got)
+		}
+	}
+}
+
 // Under the eval of Maven 4.0.0-rc-4 and rc-5, a -D option of MAVEN_ARGS
 // takes the value of a variable the rc files set without exporting it:
 // that value is masked too (#132).

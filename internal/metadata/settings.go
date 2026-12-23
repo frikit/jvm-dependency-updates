@@ -285,6 +285,14 @@ type settings struct {
 	// .mvn/maven.config and MAVEN_ARGS, pomUserDefines those of the last
 	// two (Maven's user properties), whatever their values (mavenPOMDefines).
 	pomDefines, pomUserDefines map[string]bool
+	// pomEnv names the environment variables of a Maven build that Maven
+	// before 3.10 fills an unprefixed ${version} and its like from
+	// (mavenPOMEnv).
+	pomEnv map[string]bool
+	// pomGetenv is the environment of a Maven build, for env.* in a
+	// dependency POM's profile activation; nil on Windows, where Maven
+	// keeps the names in upper case, and for other builds.
+	pomGetenv func(string) string
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -679,6 +687,10 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
+		s.pomEnv = mavenPOMEnv(opts, mavenEnv)
+		if mavenEnv.goos != "windows" {
+			s.pomGetenv = mavenEnv.getenv
+		}
 		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
 		// An rc file jvmup cannot follow may set any credential scope:

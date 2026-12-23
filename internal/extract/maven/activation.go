@@ -4,8 +4,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 )
 
 // activation is a profile's <activation>. A nil field is absent; Maven
@@ -145,99 +146,10 @@ func (c activationContext) jdk(jdk string) (bool, string) {
 		return !strings.HasPrefix(v, rest), ""
 	}
 	if strings.HasPrefix(jdk, "[") || strings.HasPrefix(jdk, "(") {
-		in, _ := inJDKRange(v, jdk)
+		in, _ := metadata.MavenJDKInRange(v, jdk)
 		return in, ""
 	}
 	return strings.HasPrefix(v, jdk), ""
-}
-
-type rangeValue struct {
-	value  string
-	closed bool
-}
-
-var (
-	jdkFilter1 = regexp.MustCompile(`[^\d._-]`)
-	jdkFilter2 = regexp.MustCompile(`[._-]`)
-)
-
-// inJDKRange is JdkVersionProfileActivator.isInRange: the first three
-// numbers of the version against the bounds; an error where Java's
-// Integer.parseInt fails.
-func inJDKRange(v, spec string) (bool, error) {
-	var ranges []rangeValue
-	tokens := strings.Split(spec, ",")
-	// Java's String.split drops trailing empty strings.
-	for len(tokens) > 0 && tokens[len(tokens)-1] == "" {
-		tokens = tokens[:len(tokens)-1]
-	}
-	for _, t := range tokens {
-		switch {
-		case strings.HasPrefix(t, "["):
-			ranges = append(ranges, rangeValue{strings.TrimSpace(strings.ReplaceAll(t, "[", "")), true})
-		case strings.HasPrefix(t, "("):
-			ranges = append(ranges, rangeValue{strings.TrimSpace(strings.ReplaceAll(t, "(", "")), false})
-		case strings.HasSuffix(t, "]"):
-			ranges = append(ranges, rangeValue{strings.TrimSpace(strings.ReplaceAll(t, "]", "")), true})
-		case strings.HasSuffix(t, ")"):
-			ranges = append(ranges, rangeValue{strings.TrimSpace(strings.ReplaceAll(t, ")", "")), false})
-		case t == "":
-			ranges = append(ranges, rangeValue{"", false})
-		}
-	}
-	if len(ranges) < 2 {
-		ranges = append(ranges, rangeValue{"99999999", false})
-	}
-	left, err := relation(v, ranges[0], true)
-	switch {
-	case err != nil:
-		return false, err
-	case left == 0:
-		return true, nil
-	case left < 0:
-		return false, nil
-	}
-	right, err := relation(v, ranges[1], false)
-	return right <= 0, err
-}
-
-func relation(v string, r rangeValue, isLeft bool) (int, error) {
-	if r.value == "" {
-		if isLeft {
-			return 1, nil
-		}
-		return -1, nil
-	}
-	vt := jdkFilter2.Split(jdkFilter1.ReplaceAllString(v, ""), -1)
-	rt := strings.Split(r.value, ".")
-	for len(vt) < 3 {
-		vt = append(vt, "0")
-	}
-	for len(rt) < 3 {
-		rt = append(rt, "0")
-	}
-	for i := range 3 {
-		x, err := strconv.ParseInt(vt[i], 10, 32)
-		if err != nil {
-			return 0, err
-		}
-		y, err := strconv.ParseInt(rt[i], 10, 32)
-		if err != nil {
-			return 0, err
-		}
-		if x < y {
-			return -1, nil
-		} else if x > y {
-			return 1, nil
-		}
-	}
-	if !r.closed {
-		if isLeft {
-			return -1, nil
-		}
-		return 1, nil
-	}
-	return 0, nil
 }
 
 // os is OperatingSystemProfileActivator: family, name, arch and version,
@@ -269,7 +181,7 @@ func (c activationContext) os(a *activation) (bool, string) {
 			return false, why
 		}
 		family, reverse := negated(c.expand(*o.Family))
-		if isFamily(family, name, c.s.pathSep) == reverse {
+		if metadata.MavenOSFamily(family, name, c.s.pathSep) == reverse {
 			return false, ""
 		}
 	}
@@ -316,34 +228,6 @@ func (c activationContext) os(a *activation) (bool, string) {
 		}
 	}
 	return true, ""
-}
-
-// isFamily is Maven's Os.isFamily (org.apache.maven.utils.Os in 3.10.3).
-func isFamily(family, name, pathSep string) bool {
-	windows := strings.Contains(name, "windows")
-	is9x := windows && (strings.Contains(name, "95") || strings.Contains(name, "98") || strings.Contains(name, "me") || strings.Contains(name, "ce"))
-	switch family {
-	case "windows":
-		return windows
-	case "win9x":
-		return is9x
-	case "winnt":
-		return windows && !is9x
-	case "os/2", "netware", "openvms", "os/400":
-		return strings.Contains(name, family)
-	case "dos":
-		return pathSep == ";" && !strings.Contains(name, "netware") && !windows
-	case "mac":
-		return strings.Contains(name, "mac") || strings.Contains(name, "darwin")
-	case "tandem":
-		return strings.Contains(name, "nonstop_kernel")
-	case "unix":
-		return pathSep == ":" && !strings.Contains(name, "openvms") &&
-			(!isFamily("mac", name, pathSep) || strings.HasSuffix(name, "x"))
-	case "z/os":
-		return strings.Contains(name, "z/os") || strings.Contains(name, "os/390")
-	}
-	return strings.Contains(name, family)
 }
 
 // property is PropertyProfileActivator: the user properties, then the

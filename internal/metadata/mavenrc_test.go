@@ -312,7 +312,7 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 		t.Errorf("bin/mvn's rc files: %+v", rc)
 	}
 	rc := mavenrc{config: true}
-	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG, MAVEN_DEBUG_OPTS or JAVA_HOME") {
+	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG, MAVEN_DEBUG_OPTS, JAVA_HOME or MAVEN_BASEDIR") {
 		t.Errorf("warnings %q", rc.warnings)
 	}
 }
@@ -350,4 +350,23 @@ func TestJARWrapperRCAndCommand(t *testing.T) {
 			}
 		}
 	})
+}
+
+// MAVEN_BASEDIR set in ~/.mavenrc names the folder whose .mvn Maven 3
+// reads, over the process environment's (#155).
+func TestMavenrcBaseDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc is read on Unix")
+	}
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	dir, home, fromRC, fromEnv := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_BASEDIR=" + fromRC + "\n"})
+	base := func(k string) string { return map[string]string{"HOME": home, "MAVEN_BASEDIR": fromEnv}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
+	env.version = "3.9.16"
+	if got := env.baseDir(dir); got != fromRC {
+		t.Errorf("got %q, want %q", got, fromRC)
+	}
 }

@@ -611,6 +611,13 @@ func projectSecrets(dir, base string) {
 			redact.JVMOptions(string(data))
 			if f.file == ".mvn/maven.config" {
 				propertySecrets(mavenConfigArgs(path, ""))
+				// -D and --define with the value in the next argument too,
+				// as each Maven splits the file (#155).
+				for _, v := range []string{"3.8.8", "3.9.0", ""} {
+					for name, val := range defines(mavenConfigArgs(path, v)) {
+						redact.Property(name, val)
+					}
+				}
 			}
 		}
 	}

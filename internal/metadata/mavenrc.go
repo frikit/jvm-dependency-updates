@@ -479,15 +479,16 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 // names are the variables of the rc files that jvmup reads, and whose
 // skipped lines get a warning: MAVEN_OPTS, MAVEN_ARGS, MAVEN_DEBUG_OPTS
 // (#177) and JAVA_HOME, and for a JAR-based Maven wrapper MAVEN_CONFIG in
-// place of MAVEN_ARGS.
+// place of MAVEN_ARGS; and MAVEN_BASEDIR, which names the folder whose .mvn
+// Maven 3 reads (mavenEnv.baseDir) (#155).
 func (rc *mavenrc) names() []string {
 	if rc.read != nil {
 		return rc.read
 	}
 	if rc.config {
-		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "MAVEN_DEBUG_OPTS", "JAVA_HOME"}
+		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "MAVEN_DEBUG_OPTS", "JAVA_HOME", "MAVEN_BASEDIR"}
 	}
-	return []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", "JAVA_HOME"}
+	return []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", "JAVA_HOME", "MAVEN_BASEDIR"}
 }
 
 func (rc *mavenrc) mentions(line string) bool {
@@ -1532,7 +1533,7 @@ func mavenrcShellOf(getenv func(string) string, lookup func(string) (string, boo
 
 // MavenGetenv is the value of the environment variable name as the
 // Maven that runs the build in dir (l; forBuild) runs with it:
-// MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
+// MAVEN_OPTS, MAVEN_ARGS, JAVA_HOME and MAVEN_BASEDIR as its rc files leave them
 // (readMavenrc), others from the environment.
 func MavenGetenv(dir string, l MavenLauncher, name string) string {
 	return defaultMavenEnv.forBuild(dir, l).getenv(name)

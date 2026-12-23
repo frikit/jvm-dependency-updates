@@ -147,36 +147,6 @@ func TestActivationExternalAndUnknown(t *testing.T) {
 	}
 }
 
-func TestIsFamily(t *testing.T) {
-	for _, tc := range []struct {
-		family, name, sep string
-		want              bool
-	}{
-		{"windows", "windows 11", ";", true},
-		{"winnt", "windows 11", ";", true},
-		{"win9x", "windows 98", ";", true},
-		{"win9x", "windows 11", ";", false},
-		{"dos", "windows 11", ";", false},
-		{"dos", "freedos", ";", true},
-		{"unix", "linux", ":", true},
-		{"unix", "mac os x", ":", true},
-		{"unix", "darwin", ":", false},
-		{"mac", "darwin", ":", true},
-		{"unix", "openvms", ":", false},
-		{"openvms", "openvms", ":", true},
-		{"tandem", "nonstop_kernel", ":", true},
-		{"z/os", "os/390", ":", true},
-		{"os/400", "os/400", ":", true},
-		{"netware", "netware", ";", true},
-		{"os/2", "os/2", ";", true},
-		{"linux", "linux", ":", true},
-	} {
-		if got := isFamily(tc.family, tc.name, tc.sep); got != tc.want {
-			t.Errorf("%s on %q: %v", tc.family, tc.name, got)
-		}
-	}
-}
-
 // Profile selection: -P activates and deactivates; profiles active by
 // default stay off when another profile of the same POM is active, but
 // not because of a settings profile.

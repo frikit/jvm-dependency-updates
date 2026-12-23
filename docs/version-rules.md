@@ -96,7 +96,8 @@ order:
 4. in a Maven build, these system properties of the JVM Maven runs in,
    which Maven 3.10 and 4 use in a dependency's POM: `java.version`,
    `java.vendor`, `java.home`, `java.specification.version`,
-   `java.vm.specification.version`, `java.class.version`, `os.name`,
+   `java.vm.specification.version`, `java.class.version`,
+   `java.runtime.version`, `java.vm.version`, `java.vendor.version`, `os.name`,
    `os.version`, `os.arch`, `maven.version`, `maven.home`,
    `file.separator`, `path.separator`, `line.separator`, `revision`,
    `changelist` and `sha1`. Their values are those `mvn -v` shows exactly
@@ -105,15 +106,21 @@ order:
    specification and class versions follow from a Java version of 9 or
    later: 21 is `21` and `65.0`), or, when the Maven wrapper names the
    version and `mvn -v` did not run, that version and the Java version of
-   `JAVA_HOME`'s `release` file (no `java.vendor` then); then the `-D`
-   options of `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`,
-   `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning (the JVM
-   keeps its own `java.version`, `java.vendor` and specification and class
-   versions over a `-D` option it starts with);
+   `JAVA_HOME`'s `release` file (no `java.vendor` then). The runtime, VM
+   and vendor versions come from the `release` file of the JDK `mvn -v`
+   showed (`JAVA_RUNTIME_VERSION`, `JVM_VERSION`, `IMPLEMENTOR_VERSION`),
+   when its `JAVA_VERSION` is that Java version. Then come the `-D` options
+   of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (Java 9 and later),
+   `.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config` and
+   `MAVEN_ARGS`, a later one winning, as the JVM and Maven apply them (the
+   JVM keeps its own `java.version`, `java.vendor`, runtime, VM, vendor,
+   specification and class versions over a `-D` option it starts with);
 5. the unprefixed `groupId`, `artifactId`, `version`, `packaging` and
    `parent.groupId`, `.artifactId` and `.version`. With Maven before 3.10,
-   a `-D` option of the same name (`-Dversion=...`) wins over these, so
-   such a placeholder stays unresolved.
+   a `-D` option or an environment variable of the same name
+   (`-Dversion=...`, `version=... mvn`) wins over these, so such a
+   placeholder stays unresolved (an environment variable not on Windows,
+   where Maven keeps their names in upper case).
 
 So, as in Maven, a property of the same name wins over an unprefixed
 `${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
@@ -124,8 +131,15 @@ name (CI-friendly versions). Other system properties, other `-D` options
 and environment variables (`${user.home}`, `${maven.password}`,
 `${env.HOME}`, `${HOME}`, other `java.*` names) are not resolved, although
 Maven resolves some of them (Maven 3.9 and older all of them): a POM could
-otherwise put a secret from your environment into the report. `-D`
-options typed on the `mvn` command line are not seen.
+otherwise put a secret from your environment into the report.
+
+`jvmup` runs Maven itself, so `-D` options typed on your own `mvn` command
+line (also with [the Maven plugin](../plugins/README.md)'s `updates` goal)
+are not seen: put them in `.mvn/maven.config`, or in `MAVEN_ARGS` with Maven
+3.9 and later. `.mvn/maven.config` and `.mvn/jvm.config` are those of the
+folder Maven takes as the project's base, the nearest one up from the build
+with a `.mvn` folder, as for a module of a larger build
+([how `.mvn/maven.config` is read](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
 
 **coursier** (sbt, Mill, scala-cli, Bleep, Pants and Bazel's coursier
 resolver; checked with coursier 2.1.24, and in its source from 2.0.16 to
@@ -138,9 +152,31 @@ its parents, a child's winning; never a system property. Neither knows
 `pom.parent.*`, the unprefixed `packaging` or `pom.packaging`. coursier
 fills the parent's names only when the POM has a parent; Gradle fills them
 with the POM's own coordinates when it has none. So `${version}` is the
-version even when the POM has a `version` property. An sbt repository read
-by Ivy (`useCoursier := false`) and Bazel's `maven` and `gradle` resolvers
-keep Maven's rules, which `jvmup` has not checked against them.
+version even when the POM has a `version` property. Bazel's `gradle`
+resolver runs Gradle (8.13 in rules_jvm_external 6.9), so it has Gradle's
+rules.
+
+**sbt's Ivy** (an sbt repository read with `useCoursier := false`; checked
+with sbt 1.9.9) fills `parent.groupId` and `parent.version` first, also with
+`project.` (the POM's own group and version when it has no parent), then the
+properties of the POM and its parents, then `groupId`, `artifactId` and
+`version`, also with `project.` and `pom.`. It knows no other name: not
+`parent.artifactId`, the packaging or `pom.parent.*`, and no system property
+or environment variable.
+
+Bazel's `maven` resolver reads POMs with Maven's own model builder (3.9.10
+in rules_jvm_external 6.9) and keeps Maven's rules, without a system
+property: `jvmup` does not know those of the resolver's JVM. So do Ant's
+Ivy and the build tools whose rules `jvmup` has not checked.
+
+A parent's coordinates are requested as the POM writes them in Maven and
+coursier, `${...}` included. Gradle fills a placeholder there from the
+POM's own coordinates and properties (a grandparent's coordinates from
+the properties of the POMs below it too, the nearest winning), and sbt's
+Ivy from the POM's own properties; a placeholder they cannot fill leaves
+the POM without a parent,
+as those tools then fail on it (checked with Maven 3.8.8 to 4.0.0-rc-7,
+coursier 2.1.24, Gradle 9.9.4 and sbt 1.9.9).
 
 Parent POMs are read however many levels up (up to 32; a parent that comes
 round again ends the chain), from the first repository of the module that
@@ -164,7 +200,43 @@ Maven refuses such a POM ("Invalid packaging for parent POM") and does not
 relocate it. Maven 3 checks every parent up the chain, Maven 4 only the
 POM's own parent (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
 4.0.0-rc-7). A parent that cannot be read or found leaves the relocation
-shown. coursier and Gradle accept such parents.
+shown. coursier and Gradle accept such parents. Such a POM gives no
+[Maven prerequisite](#maven-version-of-plugin-updates) and no
+[Scala library](#scala-version-of-library-updates) in a Maven build either.
+
+### Profiles in a dependency's POM
+
+The `<properties>` of a POM's `<profiles>` count when the build tool
+activates the profile there; a later active profile wins over an earlier
+one, and an active profile of a parent POM sets that parent's properties
+(checked with Maven 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-7, coursier 2.1.24,
+Gradle 9.9.4 and sbt 1.9.9). The conditions of one `<activation>` must all
+hold.
+
+* **Maven**: `<activeByDefault>` when no other profile of that POM is
+  active; `<jdk>` against the build's Java version (a prefix such as `21`,
+  a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
+  runs there too); `<property>` against the system properties above and
+  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (from Maven 3.9,
+  `packaging` is the POM's packaging, `jar` when it declares none), and with
+  Maven 4 also against the POM's own and inherited properties. A `<file>` condition
+  never holds with Maven 3.10 and later; with older versions it is not
+  decided.
+* **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
+  and `<os>` against the Java version and system `jvmup` cannot know for
+  coursier, so not decided; `<property>` against the POM's coordinates
+  (`project.version` and the like) and its own and inherited properties,
+  never a system property. A `<file>` condition never holds.
+* **Gradle**: a profile whose `<property>` name starts with `!`, which is
+  always active, and, when there is none, those with `<activeByDefault>`
+  (one with both counts as active by default only). Gradle ignores the
+  other conditions.
+* **sbt's Ivy** applies no profile.
+
+When `jvmup` cannot decide whether a profile is active (a property it does
+not know, a `<jdk>` or `<os>` for coursier, a Maven version it does not
+know, Bazel's `maven` resolver and the other tools above), a placeholder
+that profile could set stays unresolved.
 
 A field the relocation omits, or one with a placeholder that cannot be
 resolved or that grows past 4096 bytes, keeps the original value. A
