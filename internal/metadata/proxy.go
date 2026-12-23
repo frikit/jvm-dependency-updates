@@ -1694,14 +1694,10 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 	if javaHome == "" {
 		return
 	}
-	// Java 8 keeps the file in lib.
 	file := filepath.Join(javaHome, "conf", "net.properties")
 	data, err := os.ReadFile(file)
 	if err != nil {
-		file = filepath.Join(javaHome, "lib", "net.properties")
-		if data, err = os.ReadFile(file); err != nil {
-			return
-		}
+		return
 	}
 	values := parseProperties(javaprops.Latin1(data))
 	for _, k := range netPropertyKeys {
