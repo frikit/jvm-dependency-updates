@@ -18,6 +18,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
@@ -948,7 +949,7 @@ func TestIntegrationIncludedBuildMovedRoot(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	base, userHome := t.TempDir(), t.TempDir()
+	base, userHome := t.TempDir(), extracttest.GradleHome(t)
 	writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\nincludeBuild('../lib')\n")
 	writeFile(t, filepath.Join(base, "app", "build.gradle"), "")
 	writeFile(t, filepath.Join(base, "lib", "settings.gradle"), "rootProject.name = 'lib'\nrootProject.projectDir = file('core')\n")

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
@@ -32,15 +33,8 @@ func TestIntegrationWrapperWithUserDaemon(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	root, err := os.MkdirTemp("", "jvmup-gradle-daemon-")
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Best effort: on Windows a daemon that did not stop holds its files.
-	t.Cleanup(func() { os.RemoveAll(root) })
-	if err := testcache.RemoveAtExit(root, "."); err != nil {
-		t.Logf("%s is left if the test process ends early: %v", root, err)
-	}
+	root := extracttest.TempDir(t, "jvmup-gradle-daemon-")
 	userHome, dir := filepath.Join(root, "home"), filepath.Join(root, "project")
 	t.Setenv("GRADLE_USER_HOME", userHome)
 	// JVM options of the developer's that would point Gradle at another
