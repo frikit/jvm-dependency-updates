@@ -4,6 +4,7 @@ import (
 	"errors"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -96,4 +97,40 @@ func TestUnmaskedSecretWarningVersionFromEffectivePOM(t *testing.T) {
 			}
 		})
 	}
+}
+
+// With -v (opts.Log), the warnings come before Maven's output on stderr,
+// not after it with the report (#177).
+func TestUnmaskedSecretWarningBeforeMavenOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the eval is the Unix script's")
+	}
+	root, command, _ := fakeMavenBuild(t, nil)
+	t.Setenv("JVMUP_FAKE_VERSION", "4.0.0-rc-5")
+	t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+	t.Setenv("JVMUP_FAKE_FAIL", "[ERROR] maven output\n")
+	t.Setenv("MAVEN_ARGS", "-Drepo.password=$(printf dummy-177) -B")
+	t.Setenv("MAVEN_OPTS", "")
+	t.Setenv("MAVEN_DEBUG_OPTS", "")
+	var log strings.Builder
+	var warned []string
+	_, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, Log: &log, Warned: func(w string) { warned = append(warned, w) }})
+	var partial *extract.PartialError
+	if !errors.As(err, &partial) || !slices.Contains(partial.Project.Warnings, firstWarning(log.String())) || !slices.Equal(warned, []string{firstWarning(log.String())}) {
+		t.Fatalf("err %v, warned %q, log %s", err, warned, log.String())
+	}
+	warning, output := strings.Index(log.String(), "jvmup: warning: the mvn script of Maven 4.0.0-rc-5 runs MAVEN_ARGS through eval"), strings.Index(log.String(), "[ERROR] maven output")
+	if warning < 0 || output < 0 || warning > output || strings.Contains(log.String(), "dummy-177") {
+		t.Errorf("%s", log.String())
+	}
+}
+
+// firstWarning is the text of the first "jvmup: warning:" line of log.
+func firstWarning(log string) string {
+	for _, line := range strings.Split(log, "\n") {
+		if w, ok := strings.CutPrefix(line, "jvmup: warning: "); ok {
+			return w
+		}
+	}
+	return ""
 }

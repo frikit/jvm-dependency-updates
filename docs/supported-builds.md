@@ -361,8 +361,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   repository, with its own parents, properties, profiles and nested
   imports, as Maven imports it: a POM's own dependency management wins,
   then the first BOM that manages the dependency. The local repository is
-  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS` or
-  `MAVEN_OPTS`), else `<localRepository>` in `settings.xml`, else
+  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS`,
+  `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`), else `<localRepository>` in `settings.xml`, else
   `~/.m2/repository`.
 * **Properties.** `${...}` is expanded as Maven expands it, from 0.10.2:
   `project.*` and `basedir`; the user properties, which win over the POM's
@@ -370,7 +370,7 @@ jvmup reads the POM files itself. It never downloads anything for this.
   over `maven.config`), so CI-friendly `${revision}`, `${sha1}` and
   `${changelist}` work, then the properties of active `settings.xml`
   profiles; the POMs' properties and their parents'; the system properties
-  (`-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, `user.home`,
+  (`-D` from `.mvn/jvm.config`, `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS`, `user.home`,
   `java.version`, `maven.version`); and `env.*`. A POM from the local
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.

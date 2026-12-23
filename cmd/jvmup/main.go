@@ -170,6 +170,9 @@ type config struct {
 	include, exclude                 listFlag
 	concurrency                      int
 	timeout                          time.Duration
+	// warned are the warnings the exporter already printed with -v
+	// (extract.Options.Warned).
+	warned map[string]bool
 }
 
 func main() {
@@ -329,7 +332,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "jvmup:", e)
 		}
 		for _, w := range p.Warnings {
-			fmt.Fprintln(stderr, "jvmup: warning:", w)
+			if !c.warned[w] {
+				fmt.Fprintln(stderr, "jvmup: warning:", w)
+			}
 		}
 	}
 	if sub == "export" {
@@ -480,6 +485,12 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		// userinfo, or a JVM startup line a password.
 		log = redact.NewWriter(stderr)
 		opts.Log = log
+		opts.Warned = func(w string) {
+			if c.warned == nil {
+				c.warned = map[string]bool{}
+			}
+			c.warned[w] = true
+		}
 	}
 	if c.progress {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)

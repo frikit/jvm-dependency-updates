@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
@@ -54,6 +55,51 @@ func TestKnownSecretsLeaveNoOutput(t *testing.T) {
 		for _, s := range []string{pass, url.QueryEscape(pass), url.PathEscape(pass), basic, opt} {
 			if strings.Contains(all, s) {
 				t.Errorf("%q: %q in the output\n%s%s", args, s, r.stdout, r.stderr)
+			}
+		}
+	}
+}
+
+// With -v, a warning that jvmup cannot mask a value comes on stderr before
+// Maven's output, which it is about, and once: export and the JSON report,
+// which print the model's warnings on stderr at the end, leave it out there,
+// and so does the error when there is no model, as the POM reader cannot
+// read a broken POM either (#177).
+func TestUnmaskedSecretWarningOnceBeforeMavenOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake mvn is a shell script")
+	}
+	e2eHome(t, nil)
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("MAVEN_OPTS", "")
+	t.Setenv("MAVEN_DEBUG_OPTS", "")
+	t.Setenv("MAVEN_ARGS", "-Drepo.password=$(printf dummy-177) -B")
+	dir := t.TempDir()
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version></project>`
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	mvn := filepath.Join(home, "bin", "mvn")
+	script := "#!/bin/sh\ncase \" $* \" in *\" -v \"*) printf 'Apache Maven 4.0.0-rc-5\\nMaven home: " + home + "\\n'; exit 0;; esac\n" +
+		"echo '[ERROR] maven output'\nexit 1\n"
+	if err := os.MkdirAll(filepath.Dir(mvn), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mvn, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const warning = "warning: the mvn script of Maven 4.0.0-rc-5 runs MAVEN_ARGS through eval"
+	broken := t.TempDir()
+	if err := os.WriteFile(filepath.Join(broken, "pom.xml"), []byte("<project><modelVersion>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, build := range []string{dir, broken} {
+		for _, args := range [][]string{{"export", "-v"}, {"check", "-v"}, {"check", "-v", "--format", "json"}, {"export"}} {
+			r := cli(t, append(args, "--command", mvn, build)...)
+			first, output := strings.Index(r.stderr, warning), strings.Index(r.stderr, "[ERROR] maven output")
+			if strings.Count(r.stderr, warning) != 1 || slices.Contains(args, "-v") && (output < 0 || first > output) || strings.Contains(r.stdout+r.stderr, "dummy-177") {
+				t.Errorf("%q, broken POM %v: exit %d\n%s", args, build == broken, r.code, r.stderr)
 			}
 		}
 	}

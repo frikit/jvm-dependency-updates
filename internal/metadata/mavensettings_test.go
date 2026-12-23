@@ -556,7 +556,7 @@ func TestEvalArgsFields(t *testing.T) {
 			got = append(got, a.value)
 		}
 		if !slices.Equal(got, tc.want) || bad.text != "" {
-			t.Errorf("%s: %q (bad %q), want %q", tc.in, got, bad, tc.want)
+			t.Errorf("%s: %q (bad %+v), want %q", tc.in, got, bad, tc.want)
 		}
 	}
 }

@@ -69,6 +69,15 @@ func TestReadAntrc(t *testing.T) {
 		t.Errorf("warnings %q", warnings)
 	}
 
+	// jvmup follows a sourced file only in Maven's rc files, whose scripts
+	// it checked: here the line is one it cannot follow (#177).
+	writeFile(t, filepath.Join(home, ".antrc"), ". ~/.more\n")
+	writeFile(t, filepath.Join(home, ".more"), "ANT_OPTS=-Dmore=1\n")
+	sourced, warnings := AntGetenv(func(n string) string { return map[string]string{"HOME": home, "ANT_HOME": "/opt/ant"}[n] }, "linux")
+	if strings.Contains(sourced("ANT_OPTS"), "-Dmore=1") || len(warnings) != 1 || !strings.Contains(warnings[0], "~/.antrc line 1") {
+		t.Errorf("ANT_OPTS %q, warnings %q", sourced("ANT_OPTS"), warnings)
+	}
+
 	// Windows: antrc_pre.bat in %HOME%, %HOMEDRIVE%%HOMEPATH% and
 	// %USERPROFILE%, a folder named twice read once.
 	profile := filepath.Join(dir, "profile")

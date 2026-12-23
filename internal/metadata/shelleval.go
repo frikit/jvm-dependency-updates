@@ -60,7 +60,12 @@ func (st *evalState) lookup(name string) (string, bool, bool) {
 // evalStop is the first ${...} of MAVEN_ARGS on which the shell stops, the
 // script then exiting before Maven starts: text is the ${...} alone (the
 // word around it may hold a password), reason what the shell reports.
-type evalStop struct{ text, reason string }
+// doubtful is set when it stops on a variable that an rc file may have set
+// in a way jvmup does not read (evalState.doubtful), so that it may not.
+type evalStop struct {
+	text, reason string
+	doubtful     bool
+}
 
 // evalArgs splits s as the shell parses a command line (evalWord): at
 // unquoted white space, quotes and backslashes removed, a leading ~
@@ -425,7 +430,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 	case name == "" && inner == "!":
 		return value("")
 	case name == "" && badSubstitution(inner):
-		return nil, evalBad, evalStop{text, "bad substitution"}
+		return nil, evalBad, evalStop{text: text, reason: "bad substitution"}
 	case name == "":
 		return unknown()
 	}
@@ -442,7 +447,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 	case rest[0] == '#' || rest[0] == '%':
 		op = rest[:1]
 	case badSubstitution(inner):
-		return nil, evalBad, evalStop{text, "bad substitution"}
+		return nil, evalBad, evalStop{text: text, reason: "bad substitution"}
 	default:
 		return unknown()
 	}
@@ -486,7 +491,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 			if colon {
 				reason = "parameter null or not set"
 			}
-			return nil, evalBad, evalStop{text, reason}
+			return nil, evalBad, evalStop{text, reason, st.doubts > doubts}
 		}
 	default:
 		// The pattern's own quotes count, also in double quotes.
