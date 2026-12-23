@@ -1,10 +1,15 @@
 package maven
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // The Maven that --command names reads its own system rc files, not those
@@ -110,17 +115,47 @@ func TestCommandLinkToInstallation(t *testing.T) {
 	}
 }
 
-// The lookups learn the Java version mvn -v reported, as Java 8 ignores
-// JDK_JAVA_OPTIONS (#110).
-func TestBuildConfigJavaVersion(t *testing.T) {
-	root := t.TempDir()
-	rt := &mavenRuntime{version: "3.9.16", javaVersion: "1.8.0_514", javaHome: filepath.Join(root, "jdk", "jre")}
-	if b := buildConfig(nil, rt, root, "mvn"); b == nil || b.MavenJavaVersion != "1.8.0_514" || b.ProxyProperties["java.home"] != rt.javaHome {
-		t.Errorf("build config %+v", b)
+// A build whose Maven runs on a Java before 17 is read as any other, with
+// one project warning, by the version mvn -v said, also when Maven fails,
+// or, for a wrapper that names the Maven version, by the release file of
+// JAVA_HOME (#203).
+func TestOldJavaWarning(t *testing.T) {
+	warnings := func(p *model.Project) int {
+		n := 0
+		for _, w := range p.Warnings {
+			if strings.Contains(w, "jvmup supports Java 17 and later") {
+				n++
+			}
+		}
+		return n
 	}
-	t.Setenv("JAVA_HOME", "")
-	t.Setenv("MAVEN_SKIP_RC", "1")
-	if b := buildConfig(nil, nil, root, "mvn"); b != nil && b.MavenJavaVersion != "" {
-		t.Errorf("without mvn -v: %q", b.MavenJavaVersion)
+	for v, want := range map[string]int{"1.8.0_514": 1, "11.0.25": 1, "16": 1, "17.0.2": 0, "17-ea": 0, "21.0.13.1": 0, "25+36": 0, "": 0, "x": 0} {
+		for _, fail := range []string{"", "[ERROR] failed\n"} {
+			root, command, _ := fakeMavenBuild(t, nil)
+			t.Setenv("JVMUP_FAKE_VERSION", "3.9.16")
+			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
+			t.Setenv("JVMUP_FAKE_HOME", "/opt/maven\nJava version: "+v+", vendor: Example, runtime: /jdk")
+			t.Setenv("JVMUP_FAKE_FAIL", fail)
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			var partial *extract.PartialError
+			if errors.As(err, &partial) == (fail == "") {
+				t.Fatalf("Java %q, failure %q: %v", v, fail, err)
+			}
+			if partial != nil {
+				p = partial.Project
+			}
+			if n := warnings(p); n != want || p.Build.MavenJavaVersion != v {
+				t.Errorf("Java %q, failure %q: %d warnings, want %d; build config of Java %q; %q", v, fail, n, want, p.Build.MavenJavaVersion, p.Warnings)
+			}
+		}
+	}
+
+	root, jdk := t.TempDir(), t.TempDir()
+	writeTree(t, jdk, map[string]string{"release": "JAVA_VERSION=\"1.8.0_514\"\n"})
+	t.Setenv("JAVA_HOME", jdk)
+	b := buildConfig(nil, nil, root, "./mvnw")
+	wrapperRuntime(b, nil, root, "3.9.16", "./mvnw")
+	if w := oldJavaWarning(b); len(w) != 1 || !strings.Contains(w[0], "Java 1.8.0_514;") {
+		t.Errorf("wrapper: %q", w)
 	}
 }

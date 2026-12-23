@@ -342,8 +342,7 @@ func TestMavenPOMDefines(t *testing.T) {
 // The -D options of JDK_JAVA_OPTIONS and _JAVA_OPTIONS are values too, in
 // the JVM's order: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, .mvn/jvm.config and
 // MAVEN_OPTS, _JAVA_OPTIONS, then .mvn/maven.config and MAVEN_ARGS
-// (checked with Maven 3.10.3 on JDK 21, #155). Java 8's launcher does not
-// read JDK_JAVA_OPTIONS.
+// (checked with Maven 3.10.3 on JDK 21, #155).
 func TestMavenPOMPropertiesJVMOptions(t *testing.T) {
 	dir := t.TempDir()
 	for _, tc := range []struct {
@@ -357,10 +356,9 @@ func TestMavenPOMPropertiesJVMOptions(t *testing.T) {
 		{"MAVEN_OPTS over JDK_JAVA_OPTIONS", map[string]string{"JDK_JAVA_OPTIONS": "-Dos.arch=jdk", "MAVEN_OPTS": "-Dos.arch=opts"}, "", "opts"},
 		{"_JAVA_OPTIONS over MAVEN_OPTS", map[string]string{"_JAVA_OPTIONS": "-Dos.arch=under", "MAVEN_OPTS": "-Dos.arch=opts"}, "", "under"},
 		{"MAVEN_ARGS over _JAVA_OPTIONS", map[string]string{"_JAVA_OPTIONS": "-Dos.arch=under", "MAVEN_ARGS": "-Dos.arch=args"}, "", "args"},
-		{"Java 8 reads no JDK_JAVA_OPTIONS", map[string]string{"JAVA_TOOL_OPTIONS": "-Dos.arch=tool", "JDK_JAVA_OPTIONS": "-Dos.arch=jdk"}, "1.8.0_472", "tool"},
 		{"the JVM keeps java.version", map[string]string{"_JAVA_OPTIONS": "-Djava.version=99", "JDK_JAVA_OPTIONS": "-Djava.version=98"}, "", ""},
 	} {
-		env := mavenEnv{goos: "linux", version: "3.10.3", java: tc.java, getenv: func(k string) string { return tc.vars[k] }}
+		env := mavenEnv{goos: "linux", version: "3.10.3", getenv: func(k string) string { return tc.vars[k] }}
 		opts := Options{Tool: "maven", ProjectDir: dir}
 		if tc.java != "" {
 			opts.Build = &model.BuildConfig{MavenSystemProperties: model.JVMProperties{"java.version": tc.java}}

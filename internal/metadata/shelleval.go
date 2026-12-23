@@ -41,6 +41,9 @@ type evalState struct {
 	doubtful    func(name string) bool
 	doubtfulSet map[string]bool
 	doubts      int
+	// strict leaves an operator's word that sh and dash read differently
+	// unread (evalOperand).
+	strict bool
 }
 
 func (st *evalState) lookup(name string) (string, bool, bool) {
@@ -538,8 +541,15 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 // evalOperand expands the word of a ${NAME op word}, quoted when the
 // expansion is in double quotes: a leading ~ is HOME, out of double quotes
 // quotes and backslashes quote what they hold, in them a single quote
-// stays, and $ expansions are replaced.
+// stays, and $ expansions are replaced. With st.strict, a word with \}
+// in it, one in double quotes with a quote in it, and one that starts with a
+// ~ but not with ~/ are evalUnknown: macOS's sh keeps the backslash of
+// "${V:=a\}b}" and reads past the } of "${V:='}'}", dash does neither
+// (#216).
 func evalOperand(word string, st *evalState, quoted bool) ([]piece, int, evalStop) {
+	if st.strict && (quoted && strings.ContainsAny(word, `'"`) || strings.Contains(word, `\}`) || strings.HasPrefix(word, "~") && !strings.HasPrefix(word, "~/")) {
+		return nil, evalUnknown, evalStop{}
+	}
 	var out []piece
 	i := 0
 	if !quoted && strings.HasPrefix(word, "~") {

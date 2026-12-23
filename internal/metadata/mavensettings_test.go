@@ -514,6 +514,41 @@ func TestWrapperUnlistedFolderWarns(t *testing.T) {
 	}
 }
 
+// A warning that hides the name of the wrapper's distribution folder names
+// the folder it is in: the one of distributionPath, and the dists folder
+// also when the query holds a backslash, which splits no name here (#187).
+func TestWrapperUnlistedFolderHidden(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder the user cannot list")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("MAVEN_USER_HOME", "")
+	t.Setenv("MAVEN_ARGS", "")
+	const url = "distributionUrl=https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/"
+	for _, tc := range []struct{ name, props, in string }{
+		{"distributionPath", url + "Zq9secret\ndistributionBase=PROJECT\ndistributionPath=cache/d\n", "{project}/cache/d"},
+		{"backslash", url + `Zq9secret\\b.x` + "\n", "{home}/.m2/wrapper/dists"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, home := t.TempDir(), t.TempDir()
+			in := strings.NewReplacer("{project}", dir, "{home}", home).Replace(tc.in)
+			writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": tc.props})
+			if err := os.MkdirAll(in, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Chmod(in, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { os.Chmod(in, 0o755) })
+			s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+			got := strings.Join(s.warnings, "\n")
+			if err != nil || !strings.Contains(got, "distribution folder in "+in+" cannot be listed") || strings.Contains(got, "Zq9") {
+				t.Errorf("warnings %q, %v; want the folder %s", got, err, in)
+			}
+		})
+	}
+}
+
 // wrapperBuild writes a repository with a Maven wrapper at its root and a
 // module without one, the wrapper's distribution (3.9.9, in the folder its
 // hash names) in home's wrapper cache, and an installation inst whose
@@ -830,8 +865,7 @@ func TestMavenBaseDir(t *testing.T) {
 }
 
 // The system properties Maven's JVM starts with come from JAVA_TOOL_OPTIONS
-// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS; Java 8
-// ignores JDK_JAVA_OPTIONS (#125).
+// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS (#125).
 func TestReadMavenInvocationJVMOptions(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dboth=jvm"})
@@ -840,11 +874,6 @@ func TestReadMavenInvocationJVMOptions(t *testing.T) {
 	want := map[string]string{"tool": "1", "both": "jvm", "jdk": "jdk", "opts": "maven"}
 	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
-	}
-	env.java = "1.8.0_402"
-	want["jdk"] = "tool"
-	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
-		t.Errorf("Java 8: got %q, want %q", got, want)
 	}
 }
 

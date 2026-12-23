@@ -244,7 +244,7 @@ corp.pass-on-redirect=false
 
 * `host` is a bare host (`repo.example.com`, any port), a host and port
   (`repo.example.com:8443`), or an origin with a scheme
-  (`http://nexus.internal:8081`, that scheme and port only). Coursier
+  (`http://nexus.example.com:8081`, that scheme and port only). Coursier
   before 2.1.27 (Mill before 1.4.0, scala-cli before 1.20.0, bleep,
   rules_jvm_external, Pants unless `[coursier].version` is 2.1.27)
   compares the host, as written, with the URL's host on any port: an
@@ -324,7 +324,7 @@ themselves, one per line, `host[(realm)] user:password`:
 
 ```sh
 export COURSIER_CREDENTIALS="repo.example.com reader:secret
-http://nexus.internal:8081(Sonatype Nexus Repository Manager) reader:secret"
+http://nexus.example.com:8081(Sonatype Nexus Repository Manager) reader:secret"
 ```
 
 Inline entries follow the same `https-only` default unless the host starts
@@ -543,7 +543,13 @@ so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block. In the batch files jvmup reads only what it is
+outside any block. The command `:` with `${NAME:=word}` or `${NAME=word}`
+in its arguments, in double quotes or not (`: ${MAVEN_OPTS:=-Xmx1g}`),
+counts as such a line, and assigns when the shell would: when `NAME` is not
+set, or for `:=` empty (one exported empty counts as not set for `=` too;
+observed with macOS's `sh` and `dash`). A word the two shells read
+differently (`\}` in it, or a quote in one that is itself in double quotes)
+is not read. In the batch files jvmup reads only what it is
 certain of: blank lines, `rem`, `::`, `@echo off`, a plain
 `set NAME=value` or `set "NAME=value"` whose value expands `%NAME%` only
 (no `%NAME:~0,4%`, `%1`, `!NAME!` or `^`), outside any parenthesised
@@ -592,7 +598,7 @@ Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it or an
 earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
-`set`, `read`, `declare` and the like, assigns inside a condition, loop or
+`set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
@@ -647,12 +653,18 @@ never names a file you did not name: without `-s`, Maven reads
 `MAVEN_ARGS`: on Windows with double quotes (`-s "C:\My Settings\settings.xml"`),
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
-removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
-4.0.0-rc-4 and rc-5), and a JAR-based
-wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
-quotes, so there a path cannot contain one (checked with the scripts of
-Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
+removed, nothing else being special; jvmup splits it the same way.
+
+The following instead split at every space and keep the quotes, so there a
+path cannot contain one (checked with the scripts of Maven 3.9.16, 3.10.0,
+3.10.1, 3.10.3 and 4.0.0-rc-7):
+
+* the Unix `mvn` script of Maven before 3.10.1;
+* that of Maven 4.0.0-rc-7 and earlier, except rc-4 and rc-5, which run
+  `MAVEN_ARGS` through `eval` (below);
+* a JAR-based wrapper's `mvnw`, for `MAVEN_CONFIG`.
+
+Maven 3 then joins
 the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
@@ -776,81 +788,106 @@ which read `MAVEN_ARGS` as the shell leaves it; Maven before 3.9 ignores
 3.10.3, rc-4, rc-5 and rc-7 under macOS's `sh` and `dash` running a `java`
 that printed its arguments).
 
-**A value only the shell knows is not masked.** A password-like `-D` option
-(in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `.mvn/jvm.config`)
-whose value the `eval` makes with what jvmup does not evaluate, such as a
-command substitution (`-Drepo.password=$(security find-generic-password -w
--s repo)`), a positional parameter, a variable that such a word assigns, or
-one that an rc file sets in a way jvmup does not read (also
-`MAVEN_ARGS="-Drepo.password=$P"`, which the rc file expands itself),
-reaches Maven with a value jvmup does not know. jvmup masks the text as
-written, not that value, so Maven's output, or a build that prints the
-property, may show it. jvmup warns for each such option, naming the option
-and the variable, never the word; an option whose name jvmup cannot
-evaluate gets the warning too, and so does a word that may expand to
-options of its own: an unquoted command substitution or variable, which
-the shell splits at white space (`-Dname=$(cat opts)`), `"$@"`, or a
-quoted one with nothing before it (`"$(cat args)"`). To have the value
-masked, put it in a variable jvmup reads (exported before jvmup runs, or
-set by a plain assignment in the rc files) and name that variable in the
-option (`-Drepo.password=$REPO_PASSWORD`). Of a variable that a line which
-may set any variable (`eval`, a function call, a sourced file jvmup does
-not read) may have changed, jvmup masks the value it reads, and the
-warning names that line, as only the shell knows whether it changes it.
-Of a `.mvn/jvm.config` jvmup does not follow, it masks the value of such an
-option, cut at `#`, when it holds only letters, digits and `-_.,:/@%+=^`,
-and warns for any other: set that option in `MAVEN_OPTS` instead. A script
-that stops before Maven starts prints nothing of it, so then there is no
-such warning, unless the text it stops on is in a variable that a line of
-the rc files jvmup does not read may set (an `if` block, `eval`): the script
-then may not stop (with `CI` set, rc-5 ran `MAVEN_OPTS='-Dx=${a.b}'` replaced
-in such a block), the warnings stay, and the one about the stop says it
-may happen.
+**A value only the shell knows is not masked.** A password-like `-D`
+option (in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or
+`.mvn/jvm.config`) whose value the `eval` makes with what jvmup does not
+evaluate, such as a command substitution (`-Drepo.password=$(security
+find-generic-password -w -s repo)`), a positional parameter, a variable
+that such a word assigns, or one that an rc file sets in a way jvmup does
+not read (also `MAVEN_ARGS="-Drepo.password=$P"`, which the rc file
+expands itself), reaches Maven with a value jvmup does not know. jvmup
+masks the text as written, not that value, so Maven's output, or a build
+that prints the property, may show it.
+
+What jvmup masks, besides the text as written:
+
+* Of a variable that a line which may set any variable (`eval`, a function
+  call, a sourced file jvmup does not read) may have changed, jvmup masks
+  the value it reads, and the warning names that line, as only the shell
+  knows whether it changes it.
+* Of a `.mvn/jvm.config` jvmup does not follow, it masks the value of such
+  an option, cut at `#`, when it holds only letters, digits and
+  `-_.,:/@%+=^`, and warns for any other: set that option in `MAVEN_OPTS`
+  instead.
+* To have the value masked, put it in a variable jvmup reads (exported
+  before jvmup runs, or set by a plain assignment in the rc files) and
+  name that variable in the option (`-Drepo.password=$REPO_PASSWORD`).
+
+When it warns:
+
+* jvmup warns for each such option, naming the option and the variable,
+  never the word; an option whose name jvmup cannot evaluate gets the
+  warning too, and so does a word that may expand to options of its own:
+  an unquoted command substitution or variable, which the shell splits at
+  white space (`-Dname=$(cat opts)`), `"$@"`, or a quoted one with nothing
+  before it (`"$(cat args)"`).
+* A script that stops before Maven starts prints nothing of it, so then
+  there is no such warning, unless the text it stops on is in a variable
+  that a line of the rc files jvmup does not read may set (an `if` block,
+  `eval`): the script then may not stop (with `CI` set, rc-5 ran
+  `MAVEN_OPTS='-Dx=${a.b}'` replaced in such a block), the warnings stay,
+  and the one about the stop says it may happen.
 
 The rc files have the same gap for every Maven, as they are sourced by the
 shell that starts it: a line jvmup does not read that may set
 `MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
-JAR-based wrapper) from a command substitution (`MAVEN_OPTS="-Dx.password=$(pass x)"`),
-`read`, a variable jvmup does not know, `eval` or a sourced file it does
-not read, or that sets a password-like `-D` option to a value that is not
-plain text inside a condition, gets a warning naming the file and line
-(the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave
-`java` the value of `$(...)` in such a line). jvmup reads the value such a
-line gives the variable as one shell word, with the variables it reads
-expanded (`$P` also inside `'...'` in double quotes, which the shell
-expands) to the values they have where that line runs, not those a later
-line gives them (`PW=a`, `if ...; then MAVEN_OPTS="-Drepo.password=$PW"; fi`,
-`PW=b` gives `a`, as the scripts of 3.9.9, rc-5 and rc-7 under `sh` and
-`dash` did); in a loop or a function body, which may run after a later
-line, a variable the rc files set or may set is not known there, and
-finds its password-like options in every form: `-Dname=value`,
-`-D name=value`, `--define name=value` and `--define=name=value`, also
-from a variable that holds one (`CRED=-Drepo.password=...` and then
-`MAVEN_OPTS="$MAVEN_OPTS $CRED"`). It masks each value it can read, the
-whole word (`a;b` in quotes too), with the variables' values where the
-line runs, at the end of the files, and every value a line it reads gave
-them before or after (a function that sets `MAVEN_OPTS` from `$PW` and is
-called after a later `PW=...`): masking more than Maven gets does no harm.
-It warns when it cannot read it (a
-variable such a line may set) or when the `eval` of rc-4 to rc-7 would read
-it again and it is not plain text (there `-Drepo.password="a;b"` gives `a`,
-and runs `b`).
+JAR-based wrapper) from a command substitution
+(`MAVEN_OPTS="-Dx.password=$(pass x)"`), `read`, `printf -v`, a variable jvmup does not
+know, `eval` or a sourced
+file it does not read, through a name it does not read
+(`export $N=...`, `export "MAVEN_OPTS=..."`, `export $(cat .env)`; the same
+for `readonly`, `declare`, `typeset`, `local` and `read`), or that sets a
+password-like `-D` option to a value that is not plain text inside a
+condition, gets a warning naming the file and line (the scripts of Maven
+3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave `java` the value of
+`$(...)` in such a line).
+
+What jvmup reads and masks of such a line:
+
+* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`,
+  or the word of `${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
+  with the variables it reads expanded (`$P` also inside `'...'` in double
+  quotes, which the shell expands) to the values they have where that line
+  runs, not those a later line gives them (`PW=a`, `if ...; then
+  MAVEN_OPTS="-Drepo.password=$PW"; fi`, `PW=b` gives `a`, as the scripts
+  of 3.9.9, rc-5 and rc-7 under `sh` and `dash` did).
+* In a loop or a function body, which may run after a later line, a
+  variable the rc files set or may set is not known there. jvmup finds the
+  password-like options of such a value in every form: `-Dname=value`, `-D
+  name=value`, `--define name=value` and `--define=name=value`, also from
+  a variable that holds one (`CRED=-Drepo.password=...` and then
+  `MAVEN_OPTS="$MAVEN_OPTS $CRED"`).
+* It masks each value it can read, the whole word (`a;b` in quotes too),
+  with the variables' values where the line runs, at the end of the files,
+  and every value a line it reads gave them before or after (a function
+  that sets `MAVEN_OPTS` from `$PW` and is called after a later `PW=...`):
+  masking more than Maven gets does no harm.
+
+jvmup warns when it cannot read the value (a variable such a line may
+set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
+plain text (there `-Drepo.password="a;b"` gives `a`, and runs `b`).
 
 The Windows batch rc files get warnings too, and when in doubt jvmup
-warns: a file with any line jvmup is not certain of (see above: an `if`,
-`for`, `call`, `goto`, `exit`, `set /p`, `set /a`, `endlocal & set`, a
-`%NAME:~0,4%` or `%NAME:a=b%`, a `^` continuation, a line with more than
-one command) gets one warning, naming that line, for each of
-`MAVEN_OPTS`, `MAVEN_ARGS` and `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
-JAR-based wrapper's `mvnw.cmd`) that no later line sets with a plain
-`set`. jvmup then masks every password-like `-D` value written anywhere
-in the file: as written, without its quotes and `^`, and with `%NAME%`
-replaced by each value the file or the environment gives the variable. A
-file of only the lines it is certain of gets no warning, and its values
-are masked as they end up. These rules come from
-the batch language and the text of `mvn.cmd` of Maven 3.9.9, 4.0.0-rc-5
-and rc-7 (which put `%MAVEN_OPTS%` on `java`'s command line); they were not
-run on Windows.
+warns. A file is unsure when it has any line jvmup is not certain of (see
+above), such as:
+
+* an `if`, `for`, `call`, `goto` or `exit`;
+* `set /p`, `set /a` or `endlocal & set`;
+* a `%NAME:~0,4%` or `%NAME:a=b%`;
+* a `^` continuation;
+* a line with more than one command.
+
+Such a file gets one warning, naming that line, for each of `MAVEN_OPTS`,
+`MAVEN_ARGS` and `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a JAR-based
+wrapper's `mvnw.cmd`) that no later line sets with a plain `set`. jvmup
+then masks every password-like `-D` value written anywhere in the file: as
+written, without its quotes and `^`, and with `%NAME%` replaced by each
+value the file or the environment gives the variable.
+
+A file of only the lines it is certain of gets no warning, and its values
+are masked as they end up. These rules come from the batch language and
+the text of `mvn.cmd` of Maven 3.9.9, 4.0.0-rc-5 and rc-7 (which put
+`%MAVEN_OPTS%` on `java`'s command line); they were not run on Windows.
 
 With `-v`, these warnings are printed on stderr before Maven's output,
 when the Maven version is known before Maven runs (the wrapper's, or what
@@ -1457,8 +1494,8 @@ Your build files are not changed.
   goes without it, and it is sent when the repository answers with a 4xx
   other than 408 and 429; with a realm, only when that answer is a Basic
   challenge for exactly that realm. (When the realm differs, coursier
-  asks once more, again without them, and keeps that answer; jvmup does
-  not repeat the request, as the answer is the same.) Mill 1.0.0 and 1.4.1 send them the
+  asks once more, again without them, and keeps that answer; so does
+  jvmup.) Mill 1.0.0 and 1.4.1 send them the
   same way (checked against a local server), except that Mill before
   1.3.0 (coursier before 2.1.26) also sends an optional one after a 408
   or 429; so does jvmup for those versions, and for every tool whose
@@ -1638,10 +1675,12 @@ own, and jvmup sends it the same way: see
   2.6.0). A `305 Use Proxy` is answered as the
   JDK answers it, and counts as a redirect: the same request goes once
   more, to the host and port of its `Location` (80 or 443 without one; a
-  relative `Location` names the repository), over http as it would go to
-  the repository, over https through a `CONNECT` tunnel, and without the
-  credentials Ivy answered a challenge with or the repository's own
-  headers; the redirect after it goes as any request does. A `Location`
+  relative `Location` names the repository), over http with the request
+  line it had before (the path, or the whole URL when a configured HTTP
+  proxy got that), over https through a `CONNECT` tunnel, and without the
+  credentials Ivy answered a challenge with, the proxy's credentials or
+  the repository's own headers; the redirect after it goes as any request
+  does. A `Location`
   on another scheme, or none, leaves the 305 as the answer (observed with
   JDK 21 and 25, and with Ant 1.10.15 and Ivy 2.5.3). When the
   repository offers Digest as well as Basic, the JDK answers with Digest,
@@ -1919,7 +1958,7 @@ own, and jvmup sends it the same way: see
   only when that answer is a Basic challenge for exactly that realm (case
   counts); otherwise the error says which realm the repository asked for.
   (coursier asks once more without them, now that it knows the realm, and
-  keeps that answer; jvmup does not repeat the request.)
+  keeps that answer; so does jvmup.)
   An `optional` that is not `true` or `false`, or a `realm` that is not a
   string, makes bleep reject `config.yaml`; jvmup skips that entry with a
   warning.
@@ -2067,7 +2106,9 @@ jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
 `.mvn/jvm.config`,
 `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
-winning, and, below all of these, from the properties of the
+winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
+`.mvn/jvm.config` wins over `MAVEN_OPTS`), and, below all of these, from
+the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
 `-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
 default that `-P` does not turn off (the settings files, or Maven's
@@ -2097,71 +2138,80 @@ A 401 or 403 says what happened, never the secret:
 Credentials are only sent over the connection to that repository. On a
 redirect to another host, port or scheme they are dropped, headers from
 `<httpHeaders>` included, as Maven 3.10.3 drops those (Maven 3.8, through
-Wagon, sends them on to the other host; jvmup does not follow that). A coursier entry
-with `pass-on-redirect=true` is passed on (to HTTPS, or to HTTP when
-`https-only=false`), and a coursier entry that matches the new host is used
-there, as coursier does. For a tool that resolves with coursier (Mill,
-scala-cli, bleep, Pants, Bazel's coursier resolver) and for sbt with its
-own credentials, jvmup follows the redirects one at a time and picks the
-credentials at each, as coursier does: at a redirect, the first entry for
-the new location without a realm takes the place of what was sent,
-held back until that location asks (an entry for the same host is picked
-again and waits too); at a challenge, the entry in hand goes, or else the
-one for that location and its realm. So in a chain from host A, which
-asks for its entry and redirects, to host B, which asks for its own, each
-gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
-2.1.3 against a local server, also for a chain back to A), and so do
-the scalafmt lookups of sbt-scalafmt before 2.6, with coursier's own
-entries ([scalafmt](supported-builds.md#scalafmt)). Like
-coursier, jvmup does not follow a redirect from `https://` to `http://`
-for these tools: the lookup fails. Nor does it follow one whose
+Wagon, sends them on to the other host; jvmup does not follow that). A
+coursier entry with `pass-on-redirect=true` is passed on (to HTTPS, or to
+HTTP when `https-only=false`), and a coursier entry that matches the new
+host is used there, as coursier does.
+
+For a tool that resolves with coursier (Mill, scala-cli, bleep, Pants,
+Bazel's coursier resolver) and for sbt with its own credentials, jvmup
+follows the redirects one at a time and picks the credentials at each, as
+coursier does: at a redirect, the first entry for the new location without
+a realm takes the place of what was sent, held back until that location
+asks (an entry for the same host is picked again and waits too); at a
+challenge, the entry in hand goes, or else the one for that location and
+its realm. So in a chain from host A, which asks for its entry and
+redirects, to host B, which asks for its own, each gets its own (checked
+with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and 2.1.3 against a local
+server, also for a chain back to A), and so do the scalafmt lookups of
+sbt-scalafmt before 2.6, with coursier's own entries
+([scalafmt](supported-builds.md#scalafmt)).
+
+Like coursier, jvmup does not follow a redirect from `https://` to
+`http://` for these tools: the lookup fails. Nor does it follow one whose
 `Location` writes its scheme in upper case (`HTTPS://`), or any redirect
 from a repository written so (`HTTP://repo.example/`): coursier compares
 both, as written, with `http://` and `https://` (every version from 2.1.0
 to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
 server), and takes the 3xx as the answer. jvmup reports that 3xx with the
 reason (`metadata request returned HTTP 302 (redirect not followed:
-coursier follows none from https to http)`). coursier reads a `Location`
-with `java.net.URI`, and so does jvmup for these tools: one it cannot
-parse (a space, `|`, `"`, `<`, `>` or `[` in the path, a malformed
-percent escape, a byte from 0x80 to 0xA0) fails the lookup (`failed to
-parse the Location header of a redirect`), as does one whose port is not
-a number or whose authority has more than one `@` (Java finds no host
-there); one that does not start with `http://` or `https://` once
-resolved (`http:/path`) is not followed, and the 3xx is the answer; and
-bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
-for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
-`%C3%83%C2%A9`; observed with scala-cli 1.20.0 against a local server).
-It reads the last of several `Location` fields, and resolves a relative
-one as `java.net.URI` does, not as RFC 3986 says: from
-`/g/a/maven-metadata.xml`, `?t=x` goes to `/g/a/?t=x`, an empty `Location`
-to `/g/a/`, and a path that starts with `/` keeps its `.` and `..`
-segments (`/x/../a`), as does a `..` beyond the root (`/../a`); so does
-jvmup for these tools (observed with scala-cli 1.20.0 against a local
-server).
-coursier never sends the
-userinfo of a `Location` (`https://token@repo.example/...`), not even
-after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
-these tools. Maven and Gradle (Apache HttpClient) send it only when a
-request to the scheme, host and port that `Location` names went without
-credentials and got a 401 that asks for Basic authentication: the user
-and password percent-decoded, a user alone as `user:null`, in the charset
-the tool sends Basic authentication in, a password without a user as
-`:password`; a 401 that asks for another scheme, or none, gets nothing
-(HttpClient reads only the first scheme of each `WWW-Authenticate` field,
-so `Negotiate, Basic realm="r"` in one field asks for none) (observed with Maven 3.8.8 and 3.10.3 and
-Gradle 9.9.4 against a local server), and so does jvmup. The repository's
-credentials, once sent, go on with a redirect to the same host and port,
-and that userinfo then waits; to another host they do not go, and the
-userinfo answers that host's 401, and so on along a chain of such
-redirects. jvmup does the same for Leiningen, the Clojure CLI, JBang and Kotlin
-scripts, the Maven Resolver Ant Tasks and the gradle resolver of
-rules_jvm_external, over the same client (not measured). Ivy, over the JDK
-or Apache HttpClient, and the JDK's clients never send it, not even after
-a 401 (observed with Ivy 2.6.0 and the HttpClient and HttpURLConnection
-of the JDK 21), and neither does jvmup for these, for JeKa and the maven
-resolver of rules_jvm_external (the JDK's HttpClient), and for the tools
-not measured (bld, Amper, Please and Buck2). Within one build, what that userinfo gave stays, and
+coursier follows none from https to http)`).
+
+coursier reads a `Location` with `java.net.URI`, and so does jvmup for
+these tools: one it cannot parse (a space, `|`, `"`, `<`, `>` or `[` in the
+path, a malformed percent escape, a byte from 0x80 to 0xA0) fails the
+lookup (`failed to parse the Location header of a redirect`), as does one
+whose port is not a number or whose authority has more than one `@` (Java
+finds no host there); one that does not start with `http://` or `https://`
+once resolved (`http:/path`) is not followed, and the 3xx is the answer;
+and bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
+for percent-encoded as UTF-8 (`é` written as UTF-8 goes as `%C3%83%C2%A9`;
+observed with scala-cli 1.20.0 against a local server). It reads the last
+of several `Location` fields, and resolves a relative one as `java.net.URI`
+does, not as RFC 3986 says: from `/g/a/maven-metadata.xml`, `?t=x` goes to
+`/g/a/?t=x`, an empty `Location` to `/g/a/`, and a path that starts with
+`/` keeps its `.` and `..` segments (`/x/../a`), as does a `..` beyond the
+root (`/../a`); so does jvmup for these tools (observed with scala-cli
+1.20.0 against a local server).
+
+The userinfo of a `Location` (`https://token@repo.example/...`):
+
+* coursier never sends the userinfo of a `Location`, not even after a 401
+  (observed with scala-cli 1.20.0), and neither does jvmup for these tools.
+* Maven and Gradle (Apache HttpClient) send it only when a request to the
+  scheme, host and port that `Location` names went without credentials (for
+  Maven also with the repository's own, see below) and got a 401 that asks
+  for Basic authentication: the user and password
+  percent-decoded, a user alone as `user:null`, in the charset the tool
+  sends Basic authentication in, a password without a user as `:password`;
+  a 401 that asks for another scheme, or none, gets nothing (HttpClient
+  reads only the first scheme of each `WWW-Authenticate` field, so
+  `Negotiate, Basic realm="r"` in one field asks for none) (observed with
+  Maven 3.8.8 and 3.10.3 and Gradle 9.9.4 against a local server), and so
+  does jvmup. The repository's credentials, once sent, go on with a
+  redirect to the same host and port, and that userinfo then waits; to
+  another host they do not go, and the userinfo answers that host's 401,
+  and so on along a chain of such redirects. jvmup does the same for
+  Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver
+  Ant Tasks and the gradle resolver of rules_jvm_external, over the same
+  client (not measured).
+* Ivy, over the JDK or Apache HttpClient, and the JDK's clients never send
+  it, not even after a 401 (observed with Ivy 2.6.0 and the HttpClient and
+  HttpURLConnection of the JDK 21), and neither does jvmup for these, for
+  JeKa and the maven resolver of rules_jvm_external (the JDK's HttpClient),
+  and for the tools not measured (bld, Amper, Please and Buck2).
+
+Within one build, what that userinfo gave stays, and
 jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
 and Gradle 9.9.4 against a local server):
 
@@ -2180,14 +2230,23 @@ and Gradle 9.9.4 against a local server):
   redirect to that host without userinfo; a later `Location`'s userinfo
   for that host goes with the first request (observed with Maven 3.9.11
   and 3.10.3). In the lookup where they were accepted after the
-  repository's 401, they stay on such a redirect. jvmup sends them with
-  the first request, and cannot tell whether the repository would have
-  asked: they fill its cache only with `preemptiveAuth`, so a repository
-  that never asks for them fills no cache (as in Maven), and one that
-  asks for them gets them, not a later `Location`'s userinfo, on a
-  redirect to the same host (Maven sends that userinfo there). A 401 to
-  them forgets the host. An `Authorization` header the repository
-  configures stays on every such request.
+  repository's 401, they stay on such a redirect, and the userinfo
+  answers a 401 to them there (observed with Maven 3.8.8 too, over
+  Wagon). jvmup does the same for a server's username and password, with
+  one difference: Maven 3.10 forgets the host when the repository refuses
+  that userinfo for the file's checksum, which jvmup does not ask for, so
+  for 3.10 jvmup always lets them go first on such a redirect. A 401 to
+  them forgets the host.
+* When the redirect of a repository that asked for nothing gets a 401 at
+  the repository's own scheme, host and port, Maven 3.8 and 3.9 answer it
+  with the `Location`'s userinfo, Maven 3.10 with the repository's own
+  credentials, if it has any, and none sends the other ones after a second
+  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2 and 3.10.3); so does
+  jvmup. `JVMUP_REPO_<ID>_*`, which Maven does not know, go with the first
+  request: they fill the cache only with `preemptiveAuth`, and stay on a
+  redirect to the same host, whose userinfo then does not go. An
+  `Authorization` header the repository configures stays on every such
+  request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
@@ -2657,7 +2716,14 @@ they are). It reads them before the build tool runs:
   `settings.xml` server or proxy with an empty `<password>`, an inline
   coursier `host user:`, an empty `.password` in `credentials.properties`,
   scala-cli's `"password": "value:"`, a `~/.netrc` `login` without a
-  `password`), the user, which is then a token;
+  `password`), the user, which is then a token. When that user is an
+  ordinary word (`jenkins`, `corp-deployer`: lower-case letters only, in
+  parts joined by `.`, `-` or `_`) and no other secret has the same value,
+  it stays in the coordinates and versions of the report and the exported
+  model (`io.jenkins.plugins:workflow-api`), and is masked everywhere else:
+  in URLs, messages, the build tool's output, module names and repository
+  names. A user with a digit or an upper-case letter may be a token, and is
+  masked in coordinates too;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that
@@ -2720,36 +2786,47 @@ environment variables (`sys.env("CORP_PW")`, `sys.env.get(...)`,
 (`.mill-jvm-opts`, `.config/mill-jvm-opts` or the build header, each read,
 with `${VAR}`, `$VAR`, `$$`, `PWD`, `WORKSPACE` and `PWD_URI` put in as
 Mill 1.4.1's launcher does; a value with `\` or `$` is taken both as Java's
-`appendReplacement` makes it, as Mill passes it, and as it is; when the
-version of the Mill that runs is unknown, the value is masked with any
-version in place of `$MILL_VERSION` (up to 64 characters: digits, a dot
-and a digit, then letters, digits, `.`, `-` and `_`, as every Mill version
-on Maven Central is, so that a word between the parts is not one; not in
-base64; an absolute path that exists with such a version in place, such as
-a folder of the Mill that runs, is not masked at all; the folder's name is
-compared without case, so `mill-$MILL_VERSION` that a file system ignoring
-case, as macOS and Windows do by default, finds as `Mill-1.4.1` is such a
-path), when the text around it is 6 characters
-or more in all, and the text on each side of it on its own when that is 6
-characters or more), `_JAVA_OPTIONS` or a
-`systemProp.` set them)
+`appendReplacement` makes it, as Mill passes it, and as it is),
+`_JAVA_OPTIONS` or a `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
 `val token: String by project`, and a bare name in a Groovy build script
 such as `password = corpPassword`, from the `gradle.properties` of each
 build and of the Gradle user home, `ORG_GRADLE_PROJECT_<name>` and
-`-Dorg.gradle.project.<name>`; the
-project's own `version`, `group`, `description`, `status` and `buildDir`
-are left out, and so is a version number that a Groovy script names bare,
-such as `kotlin_version=2.0.21`: numbers joined by dots, and, when the
-property's name says it is a version (a word `version` or `ver`:
-`guavaVersion`, `VERSION_JUNIT`), also with short qualifiers such as
-`-RC1`, `.RELEASE` or `-jre` (under another name `2.5-Winter2024` is
-masked), unless the property's name holds `password`, `token` or the
-like; so is a bare-named value that is the name of a project's folder of
-the build (one with a build or settings script), such as a project name
-(`rootProject.name = appName`), which masked would hide every path to that
-folder). The build definition is, for sbt, the `.sbt` files of the
+`-Dorg.gradle.project.<name>`.
+
+Some Gradle properties that a build script names are not masked:
+
+* the project's own `version`, `group`, `description`, `status` and
+  `buildDir`;
+* a version number that a Groovy script names bare, such as
+  `kotlin_version=2.0.21`: numbers joined by dots, and, when the
+  property's name says it is a version (a word `version` or `ver`:
+  `guavaVersion`, `VERSION_JUNIT`), also with short qualifiers such as
+  `-RC1`, `.RELEASE` or `-jre` (under another name `2.5-Winter2024` is
+  masked);
+* a bare-named value that is the name of a project's folder of the build
+  (one with a build or settings script), such as a project name
+  (`rootProject.name = appName`), which masked would hide every path to
+  that folder.
+
+The last two exceptions do not apply to a property whose name holds
+`password`, `token` or the like: its value is masked.
+
+**`$MILL_VERSION` in Mill's JVM options.** When the version of the Mill
+that runs is unknown, a value of `mill-jvm-opts` or `mill-opts` is masked
+with any version in place of `$MILL_VERSION` (up to 64 characters: digits,
+a dot and a digit, then letters, digits, `.`, `-` and `_`, as every Mill
+version on Maven Central is, so that a word between the parts is not one;
+not in base64; an absolute path that exists with such a version in place,
+such as a folder of the Mill that runs, is not masked at all; the folder's
+name is compared without case, so `mill-$MILL_VERSION` that a file system
+ignoring case, as macOS and Windows do by default, finds as `Mill-1.4.1`
+is such a path). This applies when the text around `$MILL_VERSION` is 6
+characters or more in all; the text on each side of it is also masked on
+its own when that is 6 characters or more.
+
+The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
 the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
 `sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
@@ -2959,8 +3036,15 @@ variables their own way, or not at all, and jvmup does the same (see
 name, such as `-Dhttp.proxyHost=user:password@proxy.example.com`, or whose
 URL has a `/`, `?` or `#` in its user or password, is not used: the lookups
 that need it fail with a message that names the setting and leaves out its
-value, whatever sets it. Otherwise jvmup uses the proxy the build tool would
-use:
+value, whatever sets it. Bazel's proxy variables differ, as
+rules_jvm_external splits them its own way (see [Bazel](#bazel)): there a
+`/`, `?` or `#` keeps the proxy unused only when the host taken from the
+variable is not the one after the last `@`, or the port taken from it is a
+number that is not the one written there, such as digits of a password before
+a `/`. Else the proxy is used, at the default port (80 or 443) when what is
+taken as the port is no number.
+
+With a proxy it can use, jvmup takes the one the build tool would:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -3035,9 +3119,8 @@ use:
   `settings.xml` that drops Maven's default HTTP blocker mirror).
 
   The proxy properties and the transport settings are read from
-  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher of
-  JDK 9 and later puts before its command line; see
-  [Java 8](#maven-on-java-8)), `.mvn/jvm.config`, `MAVEN_OPTS`,
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher
+  puts before its command line), `.mvn/jvm.config`, `MAVEN_OPTS`,
   `MAVEN_DEBUG_OPTS` (which every launcher puts after them on `java`'s
   command line: the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-alpha-13
   and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `_JAVA_OPTIONS`
@@ -3419,23 +3502,27 @@ Proxy credentials:
   the other scheme or a legacy `proxyHost`, and `https.` ones win over
   `http.` ones there (checked with Gradle 9.9.4 through a logging proxy).
 * They go with the bytes the tool sends (`Proxy-Authorization`), on a
-  CONNECT tunnel too: Gradle (9.9.4) US-ASCII, every non-ASCII character
-  `?`; Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
-  `credentialEncoding` of [Maven's resolver options](#non-ascii-characters-on-the-wire);
-  Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII; Mill
-  (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and UTF-8
-  once the proxy's 407 challenge asks for `charset="UTF-8"` (of several
-  Basic challenges, the last one, as `HttpURLConnection` keeps it). The JDK
-  answers each 407 in that 407's charset and keeps it for the next
-  requests: after a 407 for UTF-8, a later 407 that names no charset is
-  answered in ISO-8859-1 again (observed with JDK 21 and 25,
-  `HttpURLConnection` and `HttpClient`, through a logging proxy). For Mill,
-  scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
-  once more only when that 407's charset changes their bytes, never the
-  same bytes twice in a row, where the tools repeat them while the proxy
-  keeps refusing. Gradle and Maven ignore the charset. Credentials in
-  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8;
-  Leiningen's `http_proxy` is read as Leiningen reads it (above).
+  CONNECT tunnel too:
+  * Gradle (9.9.4) US-ASCII, every non-ASCII character `?`;
+  * Maven 3.9 and later (3.9.11, 3.10.3) ISO-8859-1, or the
+    `credentialEncoding` of [Maven's resolver
+    options](#non-ascii-characters-on-the-wire);
+  * Maven 3.8 (3.8.8) and Maven with the Wagon transport US-ASCII;
+  * Mill (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and
+    UTF-8 once the proxy's 407 challenge asks for `charset="UTF-8"` (of
+    several Basic challenges, the last one, as `HttpURLConnection` keeps
+    it). The JDK answers each 407 in that 407's charset and keeps it for
+    the next requests: after a 407 for UTF-8, a later 407 that names no
+    charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
+    `HttpURLConnection` and `HttpClient`, through a logging proxy). For
+    Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to credentials
+    it sent once more only when that 407's charset changes their bytes,
+    never the same bytes twice in a row, where the tools repeat them while
+    the proxy keeps refusing.
+
+  Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or
+  `HTTP_PROXY` are jvmup's own and go as UTF-8; Leiningen's `http_proxy`
+  is read as Leiningen reads it (above).
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
@@ -3564,8 +3651,9 @@ Proxy credentials:
   JDK 21 and 25 and over HttpClient 4.5.14 through a logging proxy; sbt's
   Ivy reads the same properties, by its bytecode). jvmup does the same for
   the repositories Ivy reads, and a 407 says why nothing was sent.
-* sbt's coursier and the other tools send no proxy credentials, and
-  neither does jvmup.
+* sbt's coursier sends none of these properties' credentials, and neither
+  does jvmup. Of Maven, only 3.10's native transport sends them (see
+  [Proxies](#proxies)). Tools not named in this list send none.
 * No tool sends `java.net.socks.username` and `java.net.socks.password`:
   the JDK does not read them, although its documentation says it does. A
   SOCKS5 proxy that asks for a user name and password gets your user name
@@ -3781,159 +3869,179 @@ jvmup reads the rules_jvm_external version from `bazel_dep` and
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
 takes the latest when it cannot tell. `jvmup export` records it as
 `rulesJvmExternal`, so `check --model` follows the same version (a model
-written without it takes the latest). Bazel picks a later version than
-the root module's `bazel_dep` when another module asks for one; jvmup
-takes the version Bazel selected from `MODULE.bazel.lock` (added in
-0.17.0) when the root
-module has that `bazel_dep` (other modules pull rules_jvm_external in
-too, so the lock file of a `WORKSPACE` build names one it does not use)
-and a lock file (the root's dependency in `moduleDepGraph` for Bazel 7.0 and 7.1,
-else the version whose `source.json` the lock file records; checked
-against `bazel mod graph` with Bazel 7.1.2, 7.7.3, 8.9.0 and 9.3.3). An
-override wins over it, and a locked version older than the `bazel_dep`
-is out of date: jvmup warns and takes the `bazel_dep`. So is a Bazel 7.0
-or 7.1 `moduleDepGraph` whose `moduleFileHash` or `localOverrideHashes`
-no longer match the SHA-256 of `MODULE.bazel` or of a
-`local_path_override` module's `MODULE.bazel`, or whose `flags` differ
-from the resolution options of the `.bazelrc` files (`--registry`,
-`--override_module`, `--allow_yanked_versions`, `--ignore_dev_dependency`,
-`--check_direct_dependencies`, `--check_bazel_compatibility`) and
-`BZLMOD_ALLOW_YANKED_VERSIONS` (Bazel 7.0.2 and 7.1.2 then resolve again;
-checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
-"no longer up-to-date"; boolean options take Bazel's values, `true`, `t`,
-`yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
-7.1 stop at such a lock file, also when an override sets the
-rules_jvm_external version, and so does every lookup, with Bazel's
-message; with `--lockfile_mode=off` jvmup does not use the lock file.
-Bazel 6 reads the lock file only with `--enable_bzlmod` and
-`--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
-6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
-messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
-read any schema, which jvmup does not model: it warns and takes the
-`bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
-ignores even a broken one).
-Each Bazel release reads only the lock file schema of its own
-(`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
-not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. With `--incompatible_use_plus_in_repo_names` in
-the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
-(14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
-7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
-own schema for another when a repository its module extensions generate
-has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
-8.9.0, 9.2.0 and 9.3.3). jvmup checks a file of the schema of Bazel 7.2
-to 9.3 as that release reads it (for a track, its newest release;
-checked with 7.2.1, 7.7.3, 8.0.0, 8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). They stop at a file
-with a null module extension or repository, or a module extension
-without `generatedRepoSpecs`, and at a top-level `lockFileVersion` that
-is not an `int` in any of its occurrences. They also stop at a map in it
-(`moduleExtensions`, an extension's eval factors, `generatedRepoSpecs`,
-`selectedYankedVersions`, and where the release reads them `facts`
-from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2, and
-`recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in 7.2
-to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl` is
-`//:a.bzl`, and from 7.3 a version's build metadata does not count)
-unless its first value was `null`, or holds `null` (other than in
-`envVariables`), at a module extension without `bzlTransitiveDigest`,
-`usagesDigest`, `recordedInputs` (from 8.8 and 9.0) or the three maps
-above (7.2 to 8.7), at a digest that is not Base64, at a 7.x repository
-without `ruleClassName` or `attributes`, at a null `repoRuleId` (8.0 and
-later) or one whose `.bzl` file is no label, and at a value of the wrong
-JSON type: a map, extension or repository that is no object, a string
-that is an object or array (or `null` or a boolean, from 8.8 and 9.0), a
-`recordedInputs` that is no array, a `recordedRepoMappingEntries` that is
-no array of a row, column and value (or names a row and column twice),
-`moduleExtensionMetadata`, `attributes` or a `facts` value that are no
-object, a `factsVersions` value that is no `int`. Bazel crashes (an
-internal error, which it does not catch) at a key it cannot read: an
-extension ID in `moduleExtensions`, `facts` or `factsVersions` without
-`%`, whose `.bzl` file is no canonical label (with a `~` in its
-repository name from 8.0, a `+` in 7.2) or whose isolation key is no
-module and usage, and a module in `selectedYankedVersions` without `@` or
-with a version Bazel cannot parse; jvmup stops with that. Bazel before
-7.6, and 8.0 and 8.1, stop instead at a version number beyond Java's
-`int`, which later releases read up to an unsigned `long`. jvmup does not
-check the syntax of recorded inputs or attribute values, a non-ASCII
-character in a label (which Bazel before 9 refuses in part), nor a map
-written as an array of pairs, which Gson also reads; nor does it check
-schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6. Bazel takes `lockFileVersion` from the file's
-text, as jvmup does: the first `"lockFileVersion":`
-followed by digits anywhere in the file, also in a nested object, with
-no space before the colon; without one it is -1. It parses the JSON only
-when that is its own schema, and stops at a file it cannot parse then,
-such as a merge conflict or a cut-off file, or at a `lockFileVersion`
-beyond Java's `int` range (the first match, or the top-level field),
-in every `--lockfile_mode` in which it reads
-the file: jvmup stops with it, and so does every lookup. Bazel 6.4 to
-7.1 crash at a first match beyond the `int` range instead (checked with
-6.5.0, 7.0.2 and 7.1.2). With
-`--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
-file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
-7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its
-`registryFileHashes` as with `update`, and stop at a wrong hash, but
-never update it (checked with 7.7.3 and 8.9.0 and a local HTTP
-registry), so jvmup does not take the rules_jvm_external version it
-records. With `--noenable_bzlmod` in the
-`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
-(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3); when jvmup cannot
-tell the Bazel version, `--lockfile_mode=error` then gives a warning, not
-a stop.
+written without it takes the latest).
+
+Bazel picks a later version than the root module's `bazel_dep` when another
+module asks for one; jvmup takes the version Bazel selected from
+`MODULE.bazel.lock` (added in 0.17.0) when the root module has that
+`bazel_dep` (other modules pull rules_jvm_external in too, so the lock file
+of a `WORKSPACE` build names one it does not use) and a lock file (the
+root's dependency in `moduleDepGraph` for Bazel 7.0 and 7.1, else the
+version whose `source.json` the lock file records; checked against `bazel
+mod graph` with Bazel 7.1.2, 7.7.3, 8.9.0 and 9.3.3). An override wins over
+it, and a locked version older than the `bazel_dep` is out of date: jvmup
+warns and takes the `bazel_dep`.
+
+* Bazel 7.0 and 7.1: jvmup also takes as out of date a `moduleDepGraph`
+  whose `moduleFileHash` or `localOverrideHashes` no longer match the
+  SHA-256 of `MODULE.bazel` or of a `local_path_override` module's
+  `MODULE.bazel`, or whose `flags` differ from the resolution options of
+  the `.bazelrc` files (`--registry`, `--override_module`,
+  `--allow_yanked_versions`, `--ignore_dev_dependency`,
+  `--check_direct_dependencies`, `--check_bazel_compatibility`) and
+  `BZLMOD_ALLOW_YANKED_VERSIONS` (Bazel 7.0.2 and 7.1.2 then resolve again;
+  checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
+  "no longer up-to-date"; boolean options take Bazel's values, `true`, `t`,
+  `yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0
+  and 7.1 stop at such a lock file, also when an override sets the
+  rules_jvm_external version, and so does every lookup, with Bazel's
+  message; with `--lockfile_mode=off` jvmup does not use the lock file.
+* Bazel 6 reads the lock file only with `--enable_bzlmod` and
+  `--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
+  6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
+  messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
+  read any schema, which jvmup does not model: it warns and takes the
+  `bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
+  ignores even a broken one).
+* Each Bazel release reads only the lock file schema of its own
+  (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
+  not use another, and with `--lockfile_mode=error` it stops at one, as
+  every lookup does then. With `--incompatible_use_plus_in_repo_names` in
+  the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
+  (14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
+  7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
+  own schema for another when a repository its module extensions generate
+  has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
+  8.9.0, 9.2.0 and 9.3.3).
+
+jvmup checks a file of the schema of Bazel 7.2 to 9.3 as that release reads
+it (for a track, its newest release; checked with 7.2.1, 7.7.3, 8.0.0,
+8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). Those releases stop at:
+
+* a null module extension or repository, or a module extension without
+  `generatedRepoSpecs`;
+* a top-level `lockFileVersion` that is not an `int` in any of its
+  occurrences;
+* a map in it (`moduleExtensions`, an extension's eval factors,
+  `generatedRepoSpecs`, `selectedYankedVersions`, and where the release
+  reads them `facts` from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2,
+  and `recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in
+  7.2 to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl`
+  is `//:a.bzl`, and from 7.3 a version's build metadata does not count)
+  unless its first value was `null`, or holds `null` (other than in
+  `envVariables`);
+* a module extension without `bzlTransitiveDigest`, `usagesDigest`,
+  `recordedInputs` (from 8.8 and 9.0) or the three maps above (7.2 to 8.7);
+* a digest that is not Base64;
+* a 7.x repository without `ruleClassName` or `attributes`;
+* a null `repoRuleId` (8.0 and later) or one whose `.bzl` file is no label;
+  and
+* a value of the wrong JSON type: a map, extension or repository that is no
+  object, a string that is an object or array (or `null` or a boolean, from
+  8.8 and 9.0), a `recordedInputs` that is no array, a
+  `recordedRepoMappingEntries` that is no array of a row, column and value
+  (or names a row and column twice), `moduleExtensionMetadata`,
+  `attributes` or a `facts` value that are no object, a `factsVersions`
+  value that is no `int`.
+
+Bazel crashes (an internal error, which it does not catch) at a key it
+cannot read: an extension ID in `moduleExtensions`, `facts` or
+`factsVersions` without `%`, whose `.bzl` file is no canonical label (with
+a `~` in its repository name from 8.0, a `+` in 7.2) or whose isolation key
+is no module and usage, and a module in `selectedYankedVersions` without
+`@` or with a version Bazel cannot parse; jvmup stops with that.
+
+Bazel before 7.6, and 8.0 and 8.1, stop instead at a version number beyond
+Java's `int`, which later releases read up to an unsigned `long`. jvmup
+does not check the syntax of recorded inputs or attribute values, a
+non-ASCII character in a label (which Bazel before 9 refuses in part), nor
+a map written as an array of pairs, which Gson also reads; nor does it
+check schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6.
+
+Bazel takes `lockFileVersion` from the file's text, as jvmup does: the
+first `"lockFileVersion":` followed by digits anywhere in the file, also in
+a nested object, with no space before the colon; without one it is -1. It
+parses the JSON only when that is its own schema, and stops at a file it
+cannot parse then, such as a merge conflict or a cut-off file, or at a
+`lockFileVersion` beyond Java's `int` range (the first match, or the
+top-level field), in every `--lockfile_mode` in which it reads the file:
+jvmup stops with it, and so does every lookup. Bazel 6.4 to 7.1 crash at a
+first match beyond the `int` range instead (checked with 6.5.0, 7.0.2 and
+7.1.2).
+
+With `--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
+file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1, 7.7.3,
+8.9.0, 9.2.0 and 9.3.3). They check registry files against its
+`registryFileHashes` as with `update`, and stop at a wrong hash, but never
+update it (checked with 7.7.3 and 8.9.0 and a local HTTP registry), so
+jvmup does not take the rules_jvm_external version it records.
+
+With `--noenable_bzlmod` in the `.bazelrc` files Bazel 7 and 8 do not read
+it, while 9.0 and later do (checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and
+9.3.3); when jvmup cannot tell the Bazel version, `--lockfile_mode=error`
+then gives a warning, not a stop.
+
 jvmup parses the file as Bazel's Gson parser does (checked with Bazel
-7.7.3, 8.9.0 and 9.3.3): a byte order mark at the start, comments (`//`,
-`#`, `/* */`), unquoted or single-quoted names and strings, `=` or `=>`
-after a name, `;` between members or elements, a missing array element
-and control characters in strings pass. Bazel stops at anything but
-whitespace after the top-level object, at a top-level value that is no
-object, at a `registryFileHashes` that names a URL twice or holds `null`,
-and at a top-level `lockFileVersion` that Gson does not read as an `int`
-(a quoted `" 28 "` it does read, and so are the decimal digits of other
-scripts, such as `"٢٨"` or `"２８"`, but not those beyond the Basic
-Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3 and 9.3.3). Bazel
-7.2 and later crash at a `registryFileHashes` value that is neither 64
-hexadecimal digits, in any case, nor `"not found"`, also with
-`--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
-the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup stops
-with that, and a `source.json` recorded as `"not found"` names no
-selected version. A file with no JSON value, only comments
-or `null`, crashes the releases without the check above in every mode in
-which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
-jvmup stops with that. Other values of the wrong type in the fields jvmup
-reads make jvmup warn that it cannot read the file and take the
-`bazel_dep`.
-jvmup knows the schema of each release from 6.0
-to 9.3; with `--lockfile_mode=error` and no exact version in
-`.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
-Without an exact version and without `--lockfile_mode=error`, jvmup
-takes the `bazel_dep`, with a warning, for a lock file that no Bazel the
-selector can mean reads: one without `lockFileVersion`, or, for a
-Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
-release of Bazel N that jvmup knows, and for `latest` or no version at
-all, than the newest release jvmup knows (`bazelbuild/` before a version
-is Bazel's own, as for Bazelisk); and for a lock file it cannot parse,
-which Bazel stops at when the schema is its own. For
-another it keeps the lock file's
-version and, when that is above the `bazel_dep`, warns that it cannot
-tell whether Bazel reads the lock file.
+7.7.3, 8.9.0 and 9.3.3).
+
+* A byte order mark at the start, comments (`//`, `#`, `/* */`), unquoted
+  or single-quoted names and strings, `=` or `=>` after a name, `;` between
+  members or elements, a missing array element and control characters in
+  strings pass.
+* Bazel stops at anything but whitespace after the top-level object, at a
+  top-level value that is no object, at a `registryFileHashes` that names a
+  URL twice or holds `null`, and at a top-level `lockFileVersion` that Gson
+  does not read as an `int` (a quoted `" 28 "` it does read, and so are the
+  decimal digits of other scripts, such as `"٢٨"` or `"２８"`, but not those
+  beyond the Basic Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3
+  and 9.3.3).
+* Bazel 7.2 and later crash at a `registryFileHashes` value that is neither
+  64 hexadecimal digits, in any case, nor `"not found"`, also with
+  `--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
+  the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup
+  stops with that, and a `source.json` recorded as `"not found"` names no
+  selected version.
+* A file with no JSON value, only comments or `null`, crashes the releases
+  without the check above in every mode in which they read it (checked with
+  7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0): jvmup stops with that.
+* Other values of the wrong type in the fields jvmup reads make jvmup warn
+  that it cannot read the file and take the `bazel_dep`.
+
+jvmup knows the schema of each release from 6.0 to 9.3; with
+`--lockfile_mode=error` and no exact version in `.bazelversion` or
+`USE_BAZEL_VERSION`, every lookup fails (from 0.17.0). Without an exact
+version and without `--lockfile_mode=error`, jvmup takes the `bazel_dep`,
+with a warning, for a lock file that no Bazel the selector can mean reads:
+one without `lockFileVersion`, or, for a Bazelisk track `N.x` or `N.*`, one
+of an older schema than the newest release of Bazel N that jvmup knows, and
+for `latest` or no version at all, than the newest release jvmup knows
+(`bazelbuild/` before a version is Bazel's own, as for Bazelisk); and for a
+lock file it cannot parse, which Bazel stops at when the schema is its own.
+For another it keeps the lock file's version and, when that is above the
+`bazel_dep`, warns that it cannot tell whether Bazel reads the lock file.
+
 `jvmup export` records each of these lock file stops in the model as
 `stop`, so `check --model` stops the same way: one report error, and every
 dependency unchecked with it, BOM-managed ones too (a model from an older
 jvmup has none and looks the dependencies up). When Bazelisk stops, `jvmup
-export` still reads the lock file, for a Bazel version it cannot tell:
-with `--lockfile_mode=error`, also when only the `BAZELRC` files the
-latest Bazel reads give it or a `try-import-if-bazel-version` may, the
-model's `stop` says that the version was not known, with Bazelisk's
-reason. `check --model` reports Bazelisk's own
-stop while Bazelisk still stops, and the model's once it does not; export
-the model again then.
+export` still reads the lock file, for a Bazel version it cannot tell: with
+`--lockfile_mode=error`, also when only the `BAZELRC` files the latest
+Bazel reads give it or a `try-import-if-bazel-version` may, the model's
+`stop` says that the version was not known, with Bazelisk's reason. `check
+--model` reports Bazelisk's own stop while Bazelisk still stops, and the
+model's once it does not; export the model again then.
+
 A Bazel 7.2 or later lock file records no module hashes: it shows the
-selection of the last Bazel run (Bazel drops the `source.json` of a
-version it no longer selects when it next resolves; observed with
-8.9.0), so after editing `MODULE.bazel` run `bazel mod deps` before
-jvmup. jvmup keeps the version such a lock file selects; when it is above
-the root module's `bazel_dep`, it warns with both versions, as it cannot
-tell a raise from another module from a stale lock file. Command-line options are not seen. `-Dscala-cli.config` in
-`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS` names the
-scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
+selection of the last Bazel run (Bazel drops the `source.json` of a version
+it no longer selects when it next resolves; observed with 8.9.0), so after
+editing `MODULE.bazel` run `bazel mod deps` before jvmup. jvmup keeps the
+version such a lock file selects; when it is above the root module's
+`bazel_dep`, it warns with both versions, as it cannot tell a raise from
+another module from a stale lock file.
+
+Command-line options are not seen. `-Dscala-cli.config` in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS`
+names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
@@ -4349,18 +4457,23 @@ other resolvers ask again as follows, by the rules_jvm_external version
 of the build (an unknown one is taken as the latest):
 
 * The maven resolver from 7.1 reads through its own `HttpDownloader` on
-  the JDK's `HttpClient`: an HTTP 500, 502, 503 or 504 is asked again
-  without end, and a request that got no answer (a reset, a timeout, a TLS
-  failure) until 4 attempts in all, counted with the HTTP ones; before
-  each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
-  so on) and reads no `Retry-After`. Each attempt starts over at the
-  repository's URL, and below it the JDK sends a request once more at once
-  when its connection was reset, and connects 3 more times when it was
-  refused (twice on each of two connections; once in all when the pin
-  JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`, as for
-  [Maven's JDK transport](#maven)). A refused connection or an
-  unknown host is not tried again by rules_jvm_external itself. jvmup does the same, and stops within
-  its own limit (15 s of waiting). rules_jvm_external then takes any
+  the JDK's `HttpClient`, which asks again:
+  * an HTTP 500, 502, 503 or 504, with no limit on the attempts;
+  * a request that got no answer (a reset, a timeout, a TLS failure) only
+    while fewer than 4 attempts were made in all, those after an HTTP status
+    counted too;
+  * not a refused connection or an unknown host.
+
+  Before each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s
+  and so on) and reads no `Retry-After`. Each attempt starts over at the
+  repository's URL. Below it, the JDK sends a request once more at once when
+  its connection was reset, and connects 3 more times when it was refused
+  (twice on each of two connections; once in all when the pin JVM's
+  `jdk.httpclient.disableRetryConnect` is empty or `true`, as for [Maven's
+  JDK transport](#maven)). jvmup does the same, and stops within its own
+  limit (15 s of waiting).
+
+  rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
   (`HttpDownloaderTransporter.classify` in 7.1 to 7.3): a 403 (it logs
@@ -4515,16 +4628,6 @@ profiles, then `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`
 and `MAVEN_OPTS`, then the `-D` options of `.mvn/maven.config` and
 `MAVEN_ARGS` (Maven 3.9 and later), a later one winning.
 
-<a id="maven-on-java-8"></a>**Maven on Java 8.** The `java` launcher of
-Java 8 ignores `JDK_JAVA_OPTIONS`, so a Maven that runs on Java 8 takes
-none of these options, proxies or the transport from there; jvmup does
-the same (observed with Zulu 8u514 and Maven 3.9.16: a retry count of 0
-in `JDK_JAVA_OPTIONS` leaves 4 requests for a closed connection, in
-`JAVA_TOOL_OPTIONS` 1). jvmup takes the Java version from `mvn -v`, else
-from the `release` file of the JDK in `JAVA_HOME` (as Maven's rc files
-leave it). When neither tells, for example with a Maven wrapper whose
-version is pinned and no `JAVA_HOME`, it takes Java 9 or later.
-
 Wagon reads the system properties `maven.wagon.http.retryHandler.count`
 (3, read as `Integer.getInteger` does: `0x1` and `010` are numbers too) and
 `maven.wagon.http.serviceUnavailableRetryStrategy.class`: `standard`
@@ -4565,8 +4668,7 @@ public constructor without arguments, and a handler
 interfaces, which jvmup reads from the class files. A
 `nonRetryableClasses` entry may also be a class of the JDK Maven runs on,
 which jvmup lists from that JDK's `lib/modules` (the `java.home` of `mvn
--v`, else `JAVA_HOME`), or on Java 8 from the jars of its `lib` and
-`lib/ext` (`rt.jar`, `jce.jar`, `sunjce_provider.jar` and the like). So a
+-v`, else `JAVA_HOME`). So a
 name with a space or a slash, an empty entry, an HttpClient class under
 the other package, a class that is not there (a typo, a missing jar), a
 file that is not a class file (no magic number, or cut short: a
@@ -4590,12 +4692,10 @@ Maven's, or its class file has a constant pool entry jvmup does not
 know), and a JDK class when the JDK is not known or jvmup cannot read its
 classes and the name is in a JDK package (`java.`, `javax.`, `jdk.`,
 `sun.` and the like), are taken as there. Observed with Maven 3.9.16 on
-Zulu 8 (`mvn -X`: "Using transporter"): `javax.net.ssl.SSLException`
-and `com.sun.crypto.provider.SunJCE` (of `lib/ext`) among
-`nonRetryableClasses` keep Wagon, while
-`java.net.http.HttpTimeoutException`, a class of Java 11 and later, and
-a missing class give the native transport; on JDK 21 the first three
-keep Wagon.
+JDK 21 (`mvn -X`: "Using transporter"): `javax.net.ssl.SSLException`,
+`com.sun.crypto.provider.SunJCE` and
+`java.net.http.HttpTimeoutException` among `nonRetryableClasses` keep
+Wagon.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
@@ -4628,21 +4728,24 @@ count of 0 over `https://` may see one request more than Maven.
 **HTTP/2 refused streams.** Over HTTP/2 (`https://` only), Go's client
 sends a request again by itself when the server refuses its stream
 (`RST_STREAM` with `REFUSED_STREAM`) or closes the connection with a
-`GOAWAY` before taking it: up to 8 sends in all, the second at once and
-the later ones after about 1, 2, 4, 8, 16 and 32 s. jvmup counts these sends
-as the tool's, but cannot stop them: Go only gives up such a re-send for
-a request with a body it cannot replay, and then every HTTP/2 `GET`
-carries an empty `DATA` frame after its headers, which none of the tools
-sends (measured with Go 1.27: a server that refuses every stream saw 4
-requests in 4 s, and 1 request with such a body). So a server that
-refuses streams may see more requests from jvmup than from the tool. Of
-the tools jvmup follows, only those that read through the JDK's
+`GOAWAY` before taking it: up to 8 sends in all, the second at once and the
+later ones after about 1, 2, 4, 8, 16 and 32 s. jvmup counts these sends as
+the tool's, but cannot stop them, so a server that refuses streams may see
+more requests from jvmup than from the tool.
+
+Go only gives up such a re-send for a request with a body it cannot replay,
+and then every HTTP/2 `GET` carries an empty `DATA` frame (a part of the
+request body with no bytes in it) after its headers, which none of the
+tools sends (measured with Go 1.27: a server that refuses every stream saw
+4 requests in 4 s, and 1 request with such a body).
+
+Of the tools jvmup follows, only those that read through the JDK's
 `HttpClient` speak HTTP/2 (JeKa, Maven 4's JDK transport and
-rules_jvm_external's maven resolver from 7.1); that client sends a
-refused stream once more, as it does a request whose connection was
-refused (`MultiExchange` in JDK 21). Maven 3 and Gradle (Apache
-HttpClient 4) and coursier (the JDK's `HttpURLConnection`) speak
-HTTP/1.1, where a server has no streams to refuse.
+rules_jvm_external's maven resolver from 7.1); that client sends a refused
+stream once more, as it does a request whose connection was refused
+(`MultiExchange` in JDK 21). Maven 3 and Gradle (Apache HttpClient 4) and
+coursier (the JDK's `HttpURLConnection`) speak HTTP/1.1, where a server has
+no streams to refuse.
 
 #### The transport Maven uses
 

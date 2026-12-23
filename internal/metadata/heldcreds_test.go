@@ -81,6 +81,10 @@ func TestHeldCredentials(t *testing.T) {
 		{"scala-cli 1.19.0: coursier's realm, after its challenge", "scala-cli", "1.19.0", nil, "127.0.0.1(Realm) u:p", 401, []string{"", auth}},
 		// The metadata, then the directory listing, both without.
 		{"scala-cli 1.20.0: coursier's, HTTPS only", "scala-cli", "1.20.0", nil, "127.0.0.1 u:p", 404, []string{"", ""}},
+		// bleep 1.0.0-RC1 has coursier 2.1.26.
+		{"bleep: the realm's challenge", "bleep", "1.0.0-RC1", sbtCred("Realm"), "", 401, []string{"", auth}},
+		{"bleep: another realm's challenge", "bleep", "1.0.0-RC1", sbtCred("Other"), "", 401, []string{"", ""}},
+		{"Mill 1.4.1: another realm's challenge", "mill", "1.4.1", sbtCred("Other"), "", 401, []string{"", ""}},
 		{"Mill 1.0.6: coursier's, after a 408", "mill", "1.0.6", nil, "127.0.0.1 u:p", 408, []string{"", auth}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

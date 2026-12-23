@@ -16,7 +16,6 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
-	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -63,9 +62,6 @@ type mavenEnv struct {
 	// version is the version of the Maven that runs the build, "" if not
 	// known: it decides how .mvn/maven.config is split.
 	version string
-	// java is the version of the Java that Maven runs on, "" if not known
-	// (MavenLauncher.Java): Java 8 ignores JDK_JAVA_OPTIONS.
-	java string
 	// base is the process environment under getenv's rc files, nil when
 	// getenv is not read through them (tests).
 	base func(string) string
@@ -839,11 +835,10 @@ func wrapperScript(dir string, l MavenLauncher, goos string, lookPath func(strin
 const wrapperLauncher = "\x00mvnw"
 
 // MavenLauncher is the Maven that runs a build: Home, its installation
-// (from mvn -v, or of the mvn that --command names), Command, the command
-// the export runs (./mvnw, mvn, or --command's), and Java, the version of
-// the Java it runs on (java.version: "1.8.0_402", "21.0.5"); each "" when
-// not known, as for a model checked later.
-type MavenLauncher struct{ Home, Command, Java string }
+// (from mvn -v, or of the mvn that --command names), and Command, the
+// command the export runs (./mvnw, mvn, or --command's); each "" when not
+// known, as for a model checked later.
+type MavenLauncher struct{ Home, Command string }
 
 // mavenLauncher is the mvn script whose system rc files the Maven that
 // runs the build in dir sources (mavenrcFilesOf): bin/mvn of l.Home when
@@ -915,7 +910,6 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	if e.config {
 		e.script = script
 	}
-	e.java = l.Java
 	// On Windows the rc files are mavenrc_pre.bat and .cmd whatever runs,
 	// which the JAR-based wrapper's mvnw.cmd calls too; it reads
 	// MAVEN_CONFIG from them.
@@ -1010,50 +1004,7 @@ func launcherOf(opts Options) MavenLauncher {
 	if opts.Build == nil {
 		return MavenLauncher{}
 	}
-	return MavenLauncher{Home: opts.Build.MavenHome, Command: opts.Build.MavenCommand, Java: mavenJavaVersion(opts.Build)}
-}
-
-// mavenJavaVersion is the version of the Java the Maven of a build runs
-// on: what mvn -v said (BuildConfig.MavenJavaVersion), else JAVA_VERSION
-// in the release file of its java.home (for Java 8, whose java.home is
-// the jre folder, that of the folder above); "" when not known.
-func mavenJavaVersion(b *model.BuildConfig) string {
-	if b == nil {
-		return ""
-	}
-	if b.MavenJavaVersion != "" {
-		return b.MavenJavaVersion
-	}
-	home := b.ProxyProperties["java.home"]
-	if home == "" {
-		return ""
-	}
-	dirs := []string{home}
-	if filepath.Base(home) == "jre" {
-		dirs = append(dirs, filepath.Dir(home))
-	}
-	for _, dir := range dirs {
-		data, err := os.ReadFile(filepath.Join(dir, "release"))
-		if err != nil {
-			continue
-		}
-		for _, line := range strings.Split(string(data), "\n") {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(line), "JAVA_VERSION="); ok {
-				return strings.Trim(strings.TrimSpace(v), `"`)
-			}
-		}
-	}
-	return ""
-}
-
-// javaReadsJDKOptions reports whether the java launcher of that Java
-// version reads JDK_JAVA_OPTIONS: Java 9 and later do, Java 8 and earlier
-// (java.version 1.x) ignore it (observed with Zulu 8u514 and Maven 3.9.16:
-// -Daether.connector.http.retryHandler.count=0 in JDK_JAVA_OPTIONS changes
-// nothing, in JAVA_TOOL_OPTIONS it does). An unknown version is taken as a
-// current one.
-func javaReadsJDKOptions(javaVersion string) bool {
-	return !strings.HasPrefix(strings.TrimSpace(javaVersion), "1.")
+	return MavenLauncher{Home: opts.Build.MavenHome, Command: opts.Build.MavenCommand}
 }
 
 // mavenBaseOf is the folder whose .mvn the Maven that runs the build opts

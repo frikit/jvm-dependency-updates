@@ -277,7 +277,7 @@ func (c *Client) init() {
 		}
 		return nil
 	}
-	c.useProxy = newUseProxyTransport(t)
+	c.useProxy = newUseProxyTransport(t, c.httpProxied)
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) (err error) {
 		// coursier's requests follow their redirects one hop at a time
@@ -1654,12 +1654,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		answerKey = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + urlPort(u)
 	}
 	keepsAnswer := cred.afterBasic && (w.keepsAnswer || c.opts.Tool == "gradle" && has)
-	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
+	// ownAnswers says that the repository's own credentials answer its 401,
+	// so that a redirect's Location may replace them (wire.locationAfterOwn).
+	ownAnswers := w.locationAfterOwn && cred.afterBasic && !usedUserinfo && !cred.headerAuthorization()
+	_, answered := c.basicAnswered.Load(answerKey)
+	if answered = answered && keepsAnswer; answered {
 		cred.afterBasic = false
 	}
 	locations := c.locationsFor(w, repo)
 	ctx = context.WithValue(ctx, locationKey{}, locations)
-	c.noteOwnSent(w, repo, u, cred, locations)
+	c.noteOwnSent(w, repo, u, cred, locations, answered && ownAnswers)
 	held := cred.held()
 	if held {
 		first := server{}
@@ -1674,7 +1678,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		return nil, "", err
 	}
 	c.noteOwnAnswered(w, repo, u, cred, resp, locations)
-	if keepsAnswer && !held && resp.StatusCode == http.StatusUnauthorized {
+	// A 401 to a Location's userinfo that went in their place on a redirect
+	// is not theirs (Maven 3.9.11 still sends them at once then) (#187).
+	if _, _, replaced := locations.preemptedFor(resp, u); keepsAnswer && !held && !replaced && resp.StatusCode == http.StatusUnauthorized {
 		c.basicAnswered.Delete(answerKey)
 	}
 	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
@@ -1695,28 +1701,17 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// wins over the repository's credentials for that host and port
 	// (observed with Maven 3.10.3 and Gradle 9.9.4), and so on along a
 	// chain of such redirects (#151).
-	if fromLocation, at, ok := locationChallenge(w, resp, u, locations); ok {
-		for hops := 0; ok && hops < maxCoursierHops; hops++ {
-			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
-			resp.Body.Close()
-			if resp, err = c.send(ctx, w, at, fromLocation); err != nil {
-				return nil, "", err
-			}
-			// at answered with a 401, or else accepted them (a redirect on).
-			status := resp.StatusCode
-			if !sameOrigin(effectiveURL(resp, at), at) {
-				status = http.StatusFound
-			}
-			c.noteLocationAuth(w, repo, at, status)
-			u, cred, note = at, fromLocation, ""
-			fromLocation, at, ok = locationChallenge(w, resp, u, locations)
+	if fromLocation, at, ok := locationChallenge(w, resp, u, locations, ownAnswers && !held); ok {
+		if !ownAnswers || !held || w.locationKept != cachedForRepository || !sameOrigin(at, u) {
+			return c.answerLocation(ctx, w, repo, resp, fromLocation, at, locations)
 		}
-		// The answer of a later host, which the Location's userinfo
-		// accepted where it went never reached: not theirs (#161).
-		if last := effectiveURL(resp, u); !sameOrigin(last, u) && resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
-			u, cred, note = last, server{}, ""
-		}
-		return c.answered(ctx, w, repo, u, resp, cred, note)
+		// Maven 3.10 puts the repository's own credentials in HttpClient's
+		// credentials provider when it is first asked for some, in place of
+		// a Location's userinfo for the repository's host and port that came
+		// before: the 401 gets them, below, and that userinfo never goes
+		// (observed with Maven 3.10.2 and 3.10.3; 3.8.8 and 3.9.11 send the
+		// userinfo) (#187).
+		locations.forget(at)
 	}
 	// A Location's userinfo that went at once (preemptLocation): a 401
 	// rejects it, and the answer is theirs whatever it is (#161).
@@ -1919,8 +1914,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				return nil, "", err
 			}
 			u = at
-			if keepsAnswer && resp.StatusCode != http.StatusUnauthorized {
+			// The credentials were accepted and a redirect led on to a 401
+			// that its Location's userinfo answers (#187).
+			fromLocation, to, redirected := locationChallenge(w0, resp, at, locations, ownAnswers)
+			if keepsAnswer && (redirected || resp.StatusCode != http.StatusUnauthorized) {
 				c.basicAnswered.Store(answerKey, true)
+			}
+			if redirected {
+				return c.answerLocation(ctx, w0, repo, resp, fromLocation, to, locations)
 			}
 		}
 	case held:
@@ -1960,6 +1961,34 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 	}
 	return c.answered(ctx, w, repo, u, resp, cred, note)
+}
+
+// answerLocation finishes getOnce for resp, a 401 from at that the userinfo
+// cred of a redirect's Location answers (locationChallenge), and so on along
+// a chain of such redirects.
+func (c *Client) answerLocation(ctx context.Context, w wire, repo model.Repository, resp *http.Response, cred server, at *url.URL, locations *locationCreds) (_ *http.Response, hint string, err error) {
+	u, next, ok := at, cred, true
+	for hops := 0; ok && hops < maxCoursierHops; hops++ {
+		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		resp.Body.Close()
+		if resp, err = c.send(ctx, w, at, next); err != nil {
+			return nil, "", err
+		}
+		// at answered with a 401, or else accepted them (a redirect on).
+		status := resp.StatusCode
+		if !sameOrigin(effectiveURL(resp, at), at) {
+			status = http.StatusFound
+		}
+		c.noteLocationAuth(w, repo, at, status)
+		u, cred = at, next
+		next, at, ok = locationChallenge(w, resp, u, locations, false)
+	}
+	// The answer of a later host, which the Location's userinfo accepted
+	// where it went never reached: not theirs (#161).
+	if last := effectiveURL(resp, u); !sameOrigin(last, u) && resp.Request != nil && resp.Request.Header.Get("Authorization") == "" {
+		u, cred = last, server{}
+	}
+	return c.answered(ctx, w, repo, u, resp, cred, "")
 }
 
 // answered finishes getOnce for the response resp to u, after cred was

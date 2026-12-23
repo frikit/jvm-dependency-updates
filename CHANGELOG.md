@@ -6,6 +6,88 @@ change behaviour.
 
 ## Unreleased
 
+## 0.58.0 — 2026-12-23
+
+### Security
+
+- YAML files of bleep and the Kotlin Toolchain: an error about a file names
+  the line and the problem and never repeats the text of the line. A value
+  such as `password: > S3cretPw`, which is no valid block scalar, was
+  printed whole (`bad block scalar header > S3cretPw`) (#210).
+- Maven: a password that an rc file sets through a default assignment
+  (`: ${MAVEN_OPTS:=-Drepo.password=...}`, `: "${MAVEN_OPTS=...}"`) is now
+  masked. jvmup reads such a line as the shell does, for `MAVEN_OPTS` and for
+  any other variable, also in Ant's and Groovy's rc files. In a line it does
+  not read as a whole (a condition, another command), it masks the values it
+  can read in the `${NAME:=word}` (#216).
+- Maven: an rc-file line that sets a launcher variable through `printf -v`, or
+  through a name jvmup does not read (`export $N=...`,
+  `export "MAVEN_OPTS=..."`, `export $(cat .env)`, and the same with
+  `readonly`, `declare`, `typeset`, `local` and `read`), now gets the warning
+  that jvmup cannot mask a password in it, in `jvmup check` and
+  `jvmup export` (#216).
+- Maven: with only `-s` or `-gs` in `MAVEN_ARGS`, the Maven that jvmup runs no
+  longer takes the default an rc file gives the variable
+  (`: ${MAVEN_ARGS:=...}`), which the user's own Maven does not take. A
+  password in it was shown (#216).
+
+### Changed
+
+- jvmup supports build tools that run on Java 17, 21 and 25, and the rules
+  for older Java are gone. A build whose Maven runs on an older Java is
+  still checked, as if Maven ran on Java 17, and a project warning says so:
+  the options of `JDK_JAVA_OPTIONS`, which Java 8 ignores, then count too
+  (#203).
+- YAML files of bleep and the Kotlin Toolchain: the errors `duplicate key`
+  and `unknown escape` no longer show the key or the escaped character, which
+  may be a part of a password; the line number tells where it is (#210).
+- Maven: an rc file that sets a variable through `printf -v` or a name jvmup
+  does not read (`export $N=...`) outside a function counts as one whose
+  effect jvmup cannot tell, as one with `read` or `eval` does: for Maven 3.10
+  and later jvmup takes `maven.repository.credentialScope=strict` (#216).
+
+### Fixed
+
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`):
+  after a `305 Use Proxy` to a request that went through a configured HTTP
+  proxy, the named host gets the same request line, with the whole URL, as
+  from the JDK. jvmup sent the path only (#211).
+- Maven 3.8, 3.9 and 3.10: a repository that asks for its `settings.xml`
+  credentials and then redirects to a `Location` with userinfo is read as
+  Maven reads it. When the target on the same scheme, host and port
+  answers those credentials with a 401, or the target is on another host
+  or port, that `Location`'s userinfo answers the 401; in Maven 3.9 later
+  lookups send it at once. jvmup sent nothing more and reported the 401.
+  The second case holds for the other tools over Apache HttpClient that
+  wait for the 401 too. The repository's own credentials still go only to
+  its own scheme, host and port (#187).
+- Maven 3.10: when a repository that asks for nothing redirects to its own
+  host and port and gets a 401 there, the `settings.xml` credentials
+  answer it, as in Maven 3.10, and not the `Location`'s userinfo, as in
+  Maven 3.8 and 3.9 (#187).
+- Maven wrapper: on macOS and Linux, the warning about a distribution
+  folder that cannot be listed names the folder it is in also when the
+  query of `distributionUrl` holds a backslash (#187).
+- Docs: corrected stale or wrong passages on proxy credentials, Bazel's proxy
+  variables, repeated requests after a realm challenge, the model's `stop`
+  field, Ivy proxies over https, Maven 4's property order, bld detection and
+  the release jobs; example hosts are `example.com` ones (#198).
+- Docs: long paragraphs, bullets and table cells are split into lists and
+  subsections (#198).
+- A user name without a password (a `settings.xml` server with an empty
+  `<password>`, a `~/.netrc` `login` alone) no longer masks a part of
+  dependency coordinates and versions in the report and in the model
+  `jvmup export` prints: with the user `jenkins`,
+  `io.jenkins.plugins:workflow-api` was shown as
+  `io.***.plugins:workflow-api`. This holds for a user name that is an
+  ordinary word (lower-case letters, in parts joined by `.`, `-` or `_`). One
+  with a digit or an upper-case letter may be a token and stays masked there.
+  In URLs, messages, the build tool's output, module names and repository
+  names the user is masked as before (#213).
+- Bazel: a proxy port written as a hexadecimal number with `#`
+  (`http://u:p@proxy.example:#BEEF`) is no longer refused as a part of the
+  password (#216).
+
 ## 0.57.0 — 2026-12-23
 
 ### Added
@@ -184,7 +266,8 @@ change behaviour.
   rules_jvm_external takes what stands before it for the proxy's port. When
   that is a number, also a hexadecimal one (`0x…`, `#…`), jvmup no longer
   shows it, whatever setting names the proxy's host: it sends no request
-  through that proxy, and the message names the setting only (#158).
+  through that proxy, and the message names the setting only. A number that
+  is also the port written after the `@` is that port, and is used (#158).
 - Password-like values of a `-D` or `--define` in `.mvn/maven.config` whose
   `name=value` is the next argument are masked in the build tool's output
   too, as each Maven version splits the file (#155).
@@ -520,8 +603,9 @@ change behaviour.
   `BasicAuthentication` they still go with the first request. The
   `<name>Username` and `<name>Password` Gradle properties that jvmup reads
   itself follow the same rule. The user and password in a repository URL
-  also wait for that 401, at each lookup. A 401 that also offers Digest
-  authentication, which Gradle prefers, gets nothing, and a 401 that asks
+  also wait for that 401 without a `BasicAuthentication`, at each lookup
+  when the repository has no credentials of its own. A 401 that also offers
+  Digest authentication, which Gradle prefers, gets nothing, and a 401 that asks
   for Digest authentication, or names no scheme, now says why nothing was
   sent (#147).
 - Maven and the other builds that do not resolve with coursier (Leiningen,
@@ -710,10 +794,12 @@ change behaviour.
   fails. To have the value masked, export it in a variable and name that
   variable in `MAVEN_OPTS` or `MAVEN_ARGS` (#164).
 - Maven: jvmup now warns about an rc-file line that sets `MAVEN_OPTS`,
-  `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` in a way jvmup does not read. Examples
-  are a command substitution (`MAVEN_OPTS="-Dx.password=$(...)"`), `read`,
-  a variable jvmup does not know, and `eval`. The warning names the file
-  and line, because jvmup cannot mask a password such a line gives Maven.
+  `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` from a command substitution
+  (`MAVEN_OPTS="-Dx.password=$(...)"`), `read`, a variable jvmup does not
+  know, or `eval`. The warning names the file and line, because jvmup cannot
+  mask a password such a line gives Maven. Default assignments
+  (`: ${MAVEN_OPTS:=...}`), `printf -v` and `export $N=...` are covered
+  since 0.58.0 (#216).
   In a line inside a condition, jvmup reads the value as one shell word,
   with the variables it reads expanded. It finds password-like options in
   every form: `-Dname=value`, `-D name=value`, `--define name=value` and
@@ -1828,8 +1914,8 @@ change behaviour.
 - Gradle: the proxy's credentials (`systemProp.http(s).proxyUser` and
   `proxyPassword`) now wait for the proxy's 407, on CONNECT tunnels too,
   as Gradle 9.9.4 does; a proxy that never asks never sees them. The 407
-  is read as Apache HttpClient 4.5 reads it, and one jvmup does not answer
-  says why. A repository with credentials of its own keeps the proxy's
+  is read as Apache HttpClient 4.5 reads it, and a 407 that jvmup does not
+  answer says why. A repository with credentials of its own keeps the proxy's
   answer for its later requests; one without, or with only a user and
   password in its URL, waits for a new 407 at each request (#105).
 

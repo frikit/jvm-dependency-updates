@@ -65,10 +65,10 @@ func TestParseRuntime(t *testing.T) {
 		t.Errorf("bold: %+v", rt)
 	}
 	// Maven 3.3.9 prints the Java home on a line of its own (#110).
-	old := "Apache Maven 3.3.9 (bb52d8502b132ec0a5a3f4c09453c07478323dc5; 2015-11-10T16:41:47+00:00)\r\nMaven home: /opt/maven\r\nJava version: 1.8.0_402, vendor: Example\r\nJava home: /jdk/8/jre\r\n"
-	if rt := parseRuntime([]byte(old)); rt == nil || rt.javaVersion != "1.8.0_402" || rt.javaHome != "/jdk/8/jre" {
+	old := "Apache Maven 3.3.9 (bb52d8502b132ec0a5a3f4c09453c07478323dc5; 2015-11-10T16:41:47+00:00)\r\nMaven home: /opt/maven\r\nJava version: 21.0.13.1, vendor: Eclipse Adoptium\r\nJava home: /jdk/21\r\n"
+	if rt := parseRuntime([]byte(old)); rt == nil || rt.javaVersion != "21.0.13.1" || rt.javaHome != "/jdk/21" {
 		t.Errorf("Maven 3.3.9: %+v", rt)
-	} else if b := buildConfig(nil, rt, t.TempDir(), "mvn"); b == nil || b.MavenJavaVersion != "1.8.0_402" {
+	} else if b := buildConfig(nil, rt, t.TempDir(), "mvn"); b == nil || b.MavenJavaVersion != "21.0.13.1" {
 		t.Errorf("Maven 3.3.9 build config: %+v", b)
 	}
 	if rt := parseRuntime([]byte("Error: JAVA_HOME is not defined correctly.")); rt != nil {
@@ -177,8 +177,7 @@ func TestNewSession(t *testing.T) {
 }
 
 // JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS set system properties of Maven's
-// JVM, which activate profiles (observed with Maven 3.10.3); the Java that
-// mvn -v reports decides whether JDK_JAVA_OPTIONS counts (#125).
+// JVM, which activate profiles (observed with Maven 3.10.3) (#125).
 func TestNewSessionJVMOptions(t *testing.T) {
 	root, home := t.TempDir(), t.TempDir()
 	t.Setenv("MAVEN_ARGS", "")
@@ -188,12 +187,7 @@ func TestNewSessionJVMOptions(t *testing.T) {
 	env := sessionEnv{home: home, goos: "linux", goarch: "amd64", runtime: parseRuntime([]byte(mvnV))}
 	s := newSession(root, "", env)
 	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "j" {
-		t.Errorf("Java 21: %q, %q", s.system["from.tool"], s.system["from.jdk"])
-	}
-	env.runtime = parseRuntime([]byte(strings.Replace(mvnV, "21.0.13.1", "1.8.0_402", 1)))
-	s = newSession(root, "", env)
-	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "" {
-		t.Errorf("Java 8: %q, %q", s.system["from.tool"], s.system["from.jdk"])
+		t.Errorf("%q, %q", s.system["from.tool"], s.system["from.jdk"])
 	}
 }
 

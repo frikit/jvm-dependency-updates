@@ -361,3 +361,113 @@ func TestMavenrcFunctionBodyMasked(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// : ${NAME:=word} and ${NAME=word} give the variable word when it is not
+// set (or empty, with the colon), as macOS's sh and dash did for each of
+// these lines: jvmup reads them, and masks the password. One the
+// environment holds empty, as here, counts as not set for = too, where the
+// shells keep it: jvmup then reads more than Maven gets (#216).
+func TestMavenrcDefaultAssignments(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	t.Cleanup(redact.ForgetSecrets)
+	for _, tc := range []struct {
+		name, rc, env string
+		// opts is MAVEN_OPTS after the file, secret what is masked in it.
+		opts, secret string
+	}{
+		{name: "the issue's line", rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "without a colon", rc: ": ${MAVEN_OPTS=-Drepo.password=s3cret}\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "in double quotes", rc: ": \"${MAVEN_OPTS:=-Drepo.password=s3cret -Xmx1g}\"\n", opts: "-Drepo.password=s3cret -Xmx1g", secret: "s3cret"},
+		{name: "a space without quotes", rc: ": ${MAVEN_OPTS:=-Xmx1g -Drepo.password=s3cret}\n", opts: "-Xmx1g -Drepo.password=s3cret", secret: "s3cret"},
+		{name: "a quoted word", rc: ": ${MAVEN_OPTS:=\"-Drepo.password=s3cret\"} # note\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "a separator in the word", rc: ": ${MAVEN_OPTS:=-Drepo.password=s3c;ret}\n", opts: "-Drepo.password=s3c;ret", secret: "s3c;ret"},
+		{name: "from variables of the line", rc: ": ${PW:=s3cret} ${PW2:=x} \"${MAVEN_OPTS:=-Drepo.password=$PW}\"; export MAVEN_OPTS\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "a variable of another line", rc: ": ${PW:=s3cret}\nMAVEN_OPTS=\"-Drepo.password=$PW\"\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "a nested default", rc: ": ${MAVEN_OPTS:=${NONE:--Drepo.password=s3cret}}\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		{name: "set before", rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", env: "-Xmx2g", opts: "-Xmx2g"},
+		{name: "set to nothing before", rc: "MAVEN_OPTS=\n: ${MAVEN_OPTS=-Drepo.password=s3cret}\n", opts: ""},
+		{name: "empty before, with the colon", rc: "MAVEN_OPTS=\n: ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", opts: "-Drepo.password=s3cret", secret: "s3cret"},
+		// Not read as the variable's value, as the line may not run: masked.
+		{name: "in a condition", rc: "if [ -n \"$CI\" ]; then : ${MAVEN_OPTS:=-Drepo.password=s3cret}; fi\n", secret: "s3cret"},
+		{name: "a quoted word in a condition", rc: "if true; then : ${MAVEN_OPTS:=\"-Drepo.password=s3cret\"}; fi\n", secret: "s3cret"},
+		{name: "in another command", rc: "[ -n \"${MAVEN_OPTS:=-Drepo.password=s3cret}\" ]\n", secret: "s3cret"},
+		{name: "in an assignment", rc: "export FOO=\"${MAVEN_OPTS:=-Drepo.password=s3cret}\"\n", secret: "s3cret"},
+		{name: "after a line that may set it", rc: "if true; then MAVEN_OPTS=$X; fi\n: ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", secret: "s3cret"},
+		{name: "after exit", rc: "exit 0\n: ${MAVEN_OPTS:=-Drepo.password=s3cret}\n", secret: "s3cret"},
+		{name: "a parenthesis in the word", rc: ": ${MAVEN_OPTS:=-Drepo.password=s3)cret}\n", secret: "s3)cret"},
+		{name: "an element of an array", rc: "MAVEN_OPTS[0]=-Drepo.password=s3cret\n", secret: "s3cret"},
+	} {
+		for _, version := range []string{"3.9.9", "4.0.0-rc-7"} {
+			redact.ForgetSecrets()
+			env, home, project := rcEvalEnv(t, version, tc.rc, nil)
+			t.Setenv("MAVEN_OPTS", tc.env)
+			env = defaultMavenEnv.forBuild(project, MavenLauncher{})
+			env.version = version
+			if got := env.getenv("MAVEN_OPTS"); got != tc.opts {
+				t.Errorf("%s: MAVEN_OPTS %q, want %q", tc.name, got, tc.opts)
+			}
+			RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: version})
+			if got := redact.Text("the value is " + tc.secret); tc.secret != "" && got != "the value is ***" {
+				t.Errorf("%s, %s: %q", tc.name, version, got)
+			}
+			// The eval of rc-7 reads the ; again; an exit before it counts too.
+			if got := env.unmaskedSecrets(project); len(got) != 0 && !(version == "4.0.0-rc-7" && strings.ContainsAny(tc.secret, ";)")) {
+				t.Errorf("%s, %s: %q", tc.name, version, got)
+			}
+		}
+	}
+}
+
+// The forms that set MAVEN_OPTS to what jvmup does not read, or through a
+// name it does not read, get the cannot-mask warning. macOS's sh gave
+// MAVEN_OPTS the value for each of them, dash for all but those of printf
+// and declare (#216).
+func TestMavenUnmaskedSecretsIndirectSets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	const one, all = " may set MAVEN_OPTS in a way jvmup does not read (", " may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read ("
+	for rc, want := range map[string]string{
+		": ${MAVEN_OPTS:=-Drepo.password=$(cat pw)}\n":                  "1" + one + "a command substitution)",
+		": \"${MAVEN_OPTS:=`cat args`}\"\n":                             "1" + one + "a command substitution)",
+		"read PW <pw\n: ${MAVEN_OPTS:=-Drepo.password=$PW}\n":           "2" + one + "a line jvmup does not read)",
+		": ${MAVEN_OPTS:=\\\n-Drepo.password=s3cret}\n":                 "1" + one + "a line jvmup does not read)",
+		"f() { : ${MAVEN_OPTS:=-Drepo.password=$PW}; }\nPW=s3cret\n":    "1" + one + "a line jvmup does not read)",
+		": \"${MAVEN_OPTS:='-Drepo.password=s3}cret'}\"\n":              "1" + one + "a line jvmup does not read)",
+		"X=1; : \"${MAVEN_OPTS:=-Drepo.password=s3\\}cret}\"\n":         "1" + one + "a line jvmup does not read)",
+		"printf -v MAVEN_OPTS '%s' \"-Drepo.password=s3cret\"\n":        "1" + one + "printf -v)",
+		"printf -vMAVEN_OPTS %s -Drepo.password=s3cret\n":               "1" + one + "printf -v)",
+		"if true; then printf -v \"MAVEN_OPTS\" %s \"$X\"; fi\n":        "1" + one + "printf -v)",
+		"N=MAVEN_OPTS; printf -v \"$N\" %s -Drepo.password=s3cret\n":    "1" + all + "printf -v)",
+		"N=MAVEN_OPTS\nexport $N=-Drepo.password=s3cret\n":              "2" + all + "export with a name jvmup does not read)",
+		"N=MAVEN_OPTS; export \"${N}=-Drepo.password=s3cret\"\n":        "1" + all + "export with a name jvmup does not read)",
+		"true && export A=1 `echo MAVEN_OPTS`=-Drepo.password=s3cret\n": "1" + all + "export with a name jvmup does not read)",
+		"export $(cat .env)\n":                                          "1" + all + "export with a name jvmup does not read)",
+		"readonly \"$N=x\"\n":                                           "1" + all + "readonly with a name jvmup does not read)",
+		"declare -x $N=x\n":                                             "1" + all + "declare with a name jvmup does not read)",
+		"read -r -p \"$MSG\" $N\n":                                      "1" + all + "read with a name jvmup does not read)",
+		"export \"MAVEN_OPTS=-Drepo.password=s3cret x\"\n":              "1" + one + "export with a name jvmup does not read)",
+		"export 'MAVEN_OPTS=-Drepo.password=s3cret x'\n":                "1" + one + "export with a name jvmup does not read)",
+		"export MAVEN_\"OPTS=-Drepo.password=s3cret\"\n":                "1" + one + "export with a name jvmup does not read)",
+		// A later line sets it for certain.
+		"export $N=x\nMAVEN_OPTS=-Xmx1g\nMAVEN_ARGS=-B\nMAVEN_DEBUG_OPTS=\n": "",
+		"printf -v MAVEN_OPTS x\nMAVEN_OPTS=-Xmx1g\n":                        "",
+		// None of these sets a launcher variable.
+		"printf -v NOW '%s' x\n":                                        "",
+		"printf '%s' -v MAVEN_OPTS\n":                                   "",
+		"echo \"export $N=x\"\n":                                        "",
+		"echo \"MAVEN_OPTS=$MAVEN_OPTS\"\n":                             "",
+		"export A=\"$N=x\" '$N'\n":                                      "",
+		"[ -n \"$X\" ] && export \"MAVEN_OPTS\"\n":                      "",
+		"[ -n \"$X\" ] && read -p \"$MSG\" -r A && export A=$(cat f)\n": "",
+		"f() { export $N=x; }\n":                                        "",
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", rc, nil)
+		got := env.unmaskedSecrets(project)
+		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], "~/.mavenrc line "+want) || strings.Contains(got[0], "s3cret")) {
+			t.Errorf("%q: %q, want %q", rc, got, want)
+		}
+	}
+}

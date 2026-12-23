@@ -52,11 +52,13 @@ type Project struct {
 	// as native). It decides how the lookups retry. It holds no secret.
 	JekaEngine string `json:"jekaEngine,omitempty"`
 	// Stop says why the build tool stops before it resolves anything, for
-	// a reason the exporter found in the build's files and jvmup check
-	// --model cannot see again from the model (a Bazel lock file that
-	// Bazel refuses with --lockfile_mode=error); "" when there is none.
-	// Every lookup then fails with it, and every dependency is unchecked,
-	// as in the check that exported the model. Not a secret.
+	// a reason the exporter found in the build's files; "" when there is
+	// none. For Bazel: a MODULE.bazel.lock it refuses, cannot parse or
+	// crashes at, Bzlmod and WORKSPACE both turned off, or a .bazelrc
+	// option it does not know. Bazelisk's own stop is not kept here: jvmup
+	// check --model reads it again. Every lookup then fails with it, and
+	// every dependency is unchecked, as in the check that exported the
+	// model. Not a secret.
 	Stop     string   `json:"stop,omitempty"`
 	Warnings []string `json:"warnings,omitempty"`
 	// Errors say the model is partial: the exporter could not read the
@@ -103,8 +105,9 @@ type BuildConfig struct {
 	// Maven whose rc files set MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME.
 	MavenCommand string
 	// MavenJavaVersion is the version of the Java the Maven build ran on,
-	// as mvn -v said it (java.version: "1.8.0_402", "21.0.5"), "" when
-	// not known. Java 8 ignores JDK_JAVA_OPTIONS.
+	// as mvn -v said it (java.version: "21.0.5"), or, when the wrapper
+	// named the Maven version and mvn -v did not run, as JAVA_HOME's
+	// release file does; "" when not known.
 	MavenJavaVersion string
 	// MavenSystemProperties are system properties of the JVM the Maven
 	// build ran in, as far as mvn -v shows them exactly (java.version,

@@ -97,7 +97,7 @@ func TestMavenFlags(t *testing.T) {
 		{name: "maven.config is left to Maven", files: map[string]string{".mvn/maven.config": "-s ci.xml\n"}, env: "<unset>"},
 		{name: "MAVEN_ARGS without settings is left alone", mavenArgs: ptr("-ntp -Pci"), env: "-ntp -Pci"},
 		{name: "-s from MAVEN_ARGS", mavenArgs: ptr("-ntp -s " + fast + " -Pci"), flags: []string{"-s", fast}, env: "-ntp -Pci"},
-		{name: "-gs from MAVEN_ARGS", mavenArgs: ptr("--global-settings=" + fast), flags: []string{"-gs", fast}, env: ""},
+		{name: "-gs from MAVEN_ARGS", mavenArgs: ptr("--global-settings=" + fast), flags: []string{"-gs", fast}, env: " "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, command, runs := fakeMavenBuild(t, tc.files)
@@ -139,6 +139,36 @@ func TestMavenFlags(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// The Maven that jvmup runs finds MAVEN_ARGS empty in an rc file only when
+// the user's own does. Set to only the settings options that jvmup takes out
+// of it, the variable is still set: an rc file's default does not apply, which
+// may hold a password. Not set, with the settings from the rc file, it is
+// still empty where the file tests it (#216).
+func TestMavenArgsEmptyAsForTheUser(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell rc file")
+	}
+	root := t.TempDir()
+	script := filepath.Join(root, "mvn")
+	writeFile(t, script, `#!/bin/sh
+if [ -z "$MAVEN_ARGS" ]; then echo empty; fi
+: ${MAVEN_ARGS:=-Drepo.password=dummy-216}
+for a in $MAVEN_ARGS "$@"; do echo "$a"; done
+`, 0700)
+	const flags = "-q -B -s ci.xml GOAL"
+	for _, tc := range []struct{ env, rest, want string }{
+		{"-s ci.xml", "", flags},
+		{"-s ci.xml -Pci", "-Pci", "-Pci " + flags},
+		{"", "", "empty -Drepo.password=dummy-216 " + flags},
+	} {
+		t.Setenv("MAVEN_ARGS", tc.env)
+		out, err := mavenCmd(t.Context(), root, script, metadata.MavenSettings{Args: []string{"-s", "ci.xml"}, MavenArgs: tc.rest}, "GOAL").Output()
+		if got := strings.Join(strings.Fields(string(out)), " "); err != nil || got != tc.want {
+			t.Errorf("MAVEN_ARGS %q: %q, %v; want %q", tc.env, got, err, tc.want)
+		}
+	}
+}
 
 // Maven's effective settings go into Build, never into the model or the
 // log; the file is 0600 before Maven writes it.

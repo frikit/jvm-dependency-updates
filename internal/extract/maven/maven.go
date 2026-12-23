@@ -135,6 +135,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
 				wrapperRuntime(p.Build, rt, root, known, command)
+				p.Warnings = append(p.Warnings, oldJavaWarning(p.Build)...)
 			}
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
@@ -212,6 +213,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
 		project.Build = buildConfig(data, rt, root, command)
 		wrapperRuntime(project.Build, rt, root, known, command)
+		project.Warnings = append(project.Warnings, oldJavaWarning(project.Build)...)
 	}
 	return &project, nil
 }
@@ -229,8 +231,7 @@ func withWarnings(err error, warnings []string) error {
 // buildConfig is what the lookups take from the Maven that ran: its
 // effective settings (nil if Maven did not give them), the JDK of its JVM,
 // whose conf/net.properties holds proxy defaults (what mvn -v said, else
-// JAVA_HOME, which the mvn script and the wrapper run), and its version
-// (Java 8 ignores JDK_JAVA_OPTIONS), and its
+// JAVA_HOME, which the mvn script and the wrapper run), its version, its
 // installation (mavenHome), and the command (--command) that runs it,
 // whose rc files the lookups read even when neither home is known. nil
 // when none is known.
@@ -246,7 +247,6 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command,
 		MavenSystemProperties: runtimeProperties(rt, runtime.GOOS)}
 	if rt != nil {
-		// What mvn -v said, or $JAVA_HOME/release when it did not run.
 		b.MavenJavaVersion = rt.javaVersion
 	}
 	if javaHome != "" {
@@ -255,17 +255,44 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 	return b
 }
 
-// wrapperRuntime fills b's MavenSystemProperties when mvn -v did not run
-// because the wrapper names the Maven version (known): that version, the
-// Java version of JAVA_HOME's release file, which the wrapper runs, and
-// the OS name and architecture, as fallbackRuntime knows them.
+// wrapperRuntime fills b's MavenJavaVersion and MavenSystemProperties when
+// mvn -v did not run because the wrapper names the Maven version (known):
+// that version, the Java version of JAVA_HOME's release file, which the
+// wrapper runs, and the OS name and architecture, as fallbackRuntime knows
+// them.
 func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command string) {
 	if b == nil || rt != nil || known == "" {
 		return
 	}
 	fb := fallbackRuntime(defaultSessionEnv(root, known, nil, command))
 	fb.version = known
+	b.MavenJavaVersion = fb.javaVersion
 	b.MavenSystemProperties = runtimeProperties(fb, runtime.GOOS)
+}
+
+// oldJavaWarning is the project warning of a build whose Maven ran on a
+// Java before 17, the oldest whose rules jvmup follows; none otherwise.
+func oldJavaWarning(b *model.BuildConfig) []string {
+	if b == nil {
+		return nil
+	}
+	if n := javaFeature(b.MavenJavaVersion); n == 0 || n >= 17 {
+		return nil
+	}
+	return []string{fmt.Sprintf("Maven runs on Java %s; jvmup supports Java 17 and later, and checked the build as if Maven ran on Java 17", b.MavenJavaVersion)}
+}
+
+// javaFeature is the feature release of a java.version: 21 of 21.0.13, 25
+// of 25-ea and 25+36, 1 of 1.8.0_402; 0 when it does not start with one.
+func javaFeature(v string) int {
+	if i := strings.IndexAny(v, ".-+"); i >= 0 {
+		v = v[:i]
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || v[0] == '0' {
+		return 0
+	}
+	return n
 }
 
 // runtimeProperties are the system properties of the JVM Maven ran in, on
@@ -298,10 +325,8 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	// Java 9 and later number the specification and class file versions
 	// after the feature release: 21.0.13 is specification 21, class 65.0
 	// (checked with JDK 21 and 25).
-	feature, _, _ := strings.Cut(rt.javaVersion, ".")
-	feature, _, _ = strings.Cut(feature, "-")
-	feature, _, _ = strings.Cut(feature, "+")
-	if n, err := strconv.Atoi(feature); err == nil && n >= 9 && feature[0] != '0' {
+	if n := javaFeature(rt.javaVersion); n >= 9 {
+		feature := strconv.Itoa(n)
 		props["java.specification.version"] = feature
 		props["java.vm.specification.version"] = feature
 		props["java.class.version"] = strconv.Itoa(44+n) + ".0"
@@ -418,7 +443,18 @@ func mavenCmd(ctx context.Context, root, command string, settings metadata.Maven
 	all := append([]string{"-q", "-B"}, settings.Args...)
 	cmd := extract.Command(ctx, root, command, append(all, args...)...)
 	if len(settings.Args) > 0 {
-		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+settings.MavenArgs)
+		// A space, not an empty value, when nothing is left of a variable
+		// that had one: an rc file's : ${MAVEN_ARGS:=...} would set an empty
+		// one, which it does not in the user's own Maven, and jvmup reads the
+		// file for that Maven. The launchers of Maven 3.9 and 3.10 make no
+		// argument of it (observed). Without a value of the environment's (an
+		// rc file named the settings) it stays empty, as an rc line that
+		// tests it finds it in the user's Maven (#216).
+		rest := settings.MavenArgs
+		if rest == "" && os.Getenv("MAVEN_ARGS") != "" {
+			rest = " "
+		}
+		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+rest)
 	}
 	return cmd
 }

@@ -110,7 +110,7 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"map as explicit key in flow map", "a: {? {x: y} : 1}\n", "line 1: complex keys"},
 		{"two colons in flow list", "a: [x: y: z]\n", "line 1: expected ',' or ']'"},
 		{"list as flow key", "a: {[x]: 1}\n", "line 1: flow map keys must be scalars"},
-		{"duplicate flow key", "a: {x: 1, x: 2}\n", "line 1: duplicate key \"x\""},
+		{"duplicate flow key", "a: {x: 1, x: 2}\n", "line 1: duplicate key"},
 		{"anchor in flow", "a: [&x 1]\n", "line 1: anchors are not supported"},
 		{"alias in flow", "a: [k: *x]\n", "line 1: aliases are not supported"},
 		{"tag in flow", "a: {k: !t x}\n", "line 1: tags are not supported"},
@@ -144,7 +144,7 @@ func TestParseEdgeErrors(t *testing.T) {
 func TestErrorType(t *testing.T) {
 	_, err := Parse([]byte("a: 1\na: 2\n"))
 	e, ok := err.(*Error)
-	if !ok || e.Line != 2 || e.Error() != `line 2: duplicate key "a"` {
+	if !ok || e.Line != 2 || e.Error() != `line 2: duplicate key` {
 		t.Fatalf("got %#v", err)
 	}
 }
@@ -240,6 +240,38 @@ func TestLinearTime(t *testing.T) {
 					t.Fatal("took more than 2 s")
 				}
 			})
+		}
+	}
+}
+
+// No error repeats the text of the file, which may be a password: not the
+// text after a block scalar's indicator, a key, or the character after a
+// backslash (#210).
+func TestErrorsHoldNoText(t *testing.T) {
+	for _, in := range []string{
+		"password: > S3cretPw\n", "password: |S3cretPw\n", "password: >-S3cretPw\n", "- > S3cretPw\n", "--- > S3cretPw\n", "? > S3cretPw\n",
+		"S3cretPw: 1\nS3cretPw: 2\n", "\"S3cretPw\": 1\n? S3cretPw\n", "password: {u, S3cretPw, S3cretPw}\n",
+		"password: \"\\S3cretPw\"\n", "password: [\"\\S3cretPw\"]\n", "\"\\S3cretPw\": 1\n", "password: \"\\xS3cretPw\"\n", "password: \"\\x\"\n",
+		"password: @S3cretPw\n", "password: `S3cretPw\n", "password: %S3cretPw\n", "password: &S3cretPw\n", "password: *S3cretPw\n", "password: !S3cretPw\n",
+		"password: 'S3cretPw\n", "password: \"S3cretPw\n", "password: 'a' S3cretPw\n", "password: {S3cretPw\n", "password: [a] S3cretPw\n", "password: [%S3cretPw]\n",
+		"password: a: S3cretPw\n", "password: a\n S3cretPw: b\n", "S3cretPw\nb\n", "%S3cretPw\n", "...\nS3cretPw\n", "a: 1\n  S3cretPw\n", "[a, ?S3cretPw: {]\n",
+	} {
+		for _, lib := range []bool{false, true} {
+			_, err := ParseWith([]byte(in), Options{LibYAML: lib})
+			if err != nil && (strings.Contains(err.Error(), "S3") || strings.Contains(err.Error(), "cret")) {
+				t.Errorf("%q: %v", in, err)
+			}
+		}
+	}
+	for in, want := range map[string]string{
+		"password: > S3cretPw\n":       "line 1: bad block scalar header",
+		"S3cretPw: 1\nS3cretPw: 2\n":   "line 2: duplicate key",
+		"password: \"\\S3cretPw\"\n":   "line 1: unknown escape",
+		"p: {S3cretPw, S3cretPw}\n":    "line 1: duplicate key",
+		"? S3cretPw\n? \"S3cretPw\"\n": "line 2: duplicate key",
+	} {
+		if _, err := Parse([]byte(in)); err == nil || err.Error() != want {
+			t.Errorf("%q: got %v, want %s", in, err, want)
 		}
 	}
 }

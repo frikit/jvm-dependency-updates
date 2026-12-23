@@ -778,9 +778,8 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 }
 
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
-// and later puts before its command line; not when env says Maven runs
-// on Java 8, javaReadsJDKOptions), then .mvn/jvm.config and MAVEN_OPTS in
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher puts
+// before its command line), then .mvn/jvm.config and MAVEN_OPTS in
 // the order the launcher puts them (addMavenJVMOptions), then
 // _JAVA_OPTIONS, which the JVM reads after its command line (checked with
 // Maven 3.10.3 through a logging proxy) (#142), a later one winning
@@ -815,9 +814,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 func mavenStartProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if javaReadsJDKOptions(env.java) {
-		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
-	}
+	addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
 	env.addMavenJVMOptions(props, dir)
 	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
 	return props
@@ -1407,10 +1404,11 @@ func jdkNonProxyHosts(props map[string]jvmProperty, name string) []string {
 // Pants and rules_jvm_external through coursier's launcher, as far as the
 // JDK lets Basic authentication through (basicDisabled). Ivy (Ant, Groovy
 // Grape, sbt's Ivy) answers with ivyUser or its own entries, for the
-// repositories it reads (settings.routeFor). The JVM itself, sbt's
-// coursier and the other tools send none, to any proxy, and no tool
-// sends java.net.socks.username: the JDK offers a SOCKS5 proxy the user
-// name with no password.
+// repositories it reads (settings.routeFor). Maven 3.10's native
+// transport sends them too, on its own path (mavenJVMProxyAuth). The JVM
+// itself, sbt's coursier and the other tools send none, to any proxy, and
+// no tool sends java.net.socks.username: the JDK offers a SOCKS5 proxy the
+// user name with no password.
 //
 // The JDK takes a host as written: only an unset or empty property is
 // missing, and a host with white space around it cannot be resolved, so
@@ -1697,14 +1695,10 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 	if javaHome == "" {
 		return
 	}
-	// Java 8 keeps the file in lib.
 	file := filepath.Join(javaHome, "conf", "net.properties")
 	data, err := os.ReadFile(file)
 	if err != nil {
-		file = filepath.Join(javaHome, "lib", "net.properties")
-		if data, err = os.ReadFile(file); err != nil {
-			return
-		}
+		return
 	}
 	values := parseProperties(javaprops.Latin1(data))
 	for _, k := range netPropertyKeys {

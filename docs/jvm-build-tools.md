@@ -390,7 +390,7 @@ since scripts have few dependencies.
 * **Status:** active; 0.144.0 (2026-11-30).
 * **Declared in:** comment lines at the start of a line.
   `//DEPS ch.qos.reload4j:reload4j:1.2.19`;
-  `//REPOS mavencentral,acme=https://maven.acme.local/maven`. Any
+  `//REPOS mavencentral,corp=https://repo.example.com/maven`. Any
   `//REPOS` line drops the Maven Central default unless listed.
 * **Repositories:** Maven layout.
 * **Checkers:** `jbang deps@jbangdev <script>`. JBang's docs say Renovate

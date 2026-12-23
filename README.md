@@ -117,23 +117,28 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   (spring-petclinic, jhipster, maven-resolver, a Quarkus app) and Mill 1.0.6
   and 1.4.1 (fansi). Mill below 1.0 is refused with exit 2, as are
   `build.sc` and `build.mill.scala` builds on Mill 1.1 or later.
-* Credentials, mirrors and proxies (`settings.xml` servers, mirrors and
-  proxies, `JVMUP_REPO_*`, `~/.sbt` and coursier credentials and mirrors,
-  Gradle properties, JVM proxy options including SOCKS4 and SOCKS5,
-  coursier's own proxy setup in Mill, scala-cli, Pants and Bazel, the credentials Maven,
-  Gradle and sbt resolve themselves, those Mill resolves (repository URLs
-  and coursier `Authentication`, realm and optional included, in
-  `repositoriesTask` and the meta-build), and those in
-  Leiningen, Ivy, Bazel, Amper, JeKa, bld and bleep configuration) are tested against local HTTP repositories
-  and proxies, through exports of real sbt 1.9 and 2.1, Maven, Gradle and
-  Mill builds. Not used: credentials from `-I` init scripts or `-P` on your
-  own Gradle command line, `-D` options on the `jeka` or `./bld` command
-  line, the tokens bleep gets from `gh`, `gcloud` or `glab` for its
-  `github://`, `artifactregistry://` and `gitlab://` resolvers, Gradle AWS
-  credentials, credentials of sbt before 1.3, passwords in Maven 4's
-  encryption format, scala-cli `config.json` credentials, and (with
-  `--model`) anything but the files and variables jvmup reads; use
-  `JVMUP_REPO_<ID>_*` or `HTTPS_PROXY` (`http_proxy` for Leiningen) for those.
+* Credentials, mirrors and proxies are tested against local HTTP
+  repositories and proxies, through exports of real sbt 1.9 and 2.1, Maven,
+  Gradle and Mill builds. coursier is the dependency resolver that sbt, Mill
+  and scala-cli use. Covered:
+  * `settings.xml` servers, mirrors and proxies, `JVMUP_REPO_*`, `~/.sbt`
+    and coursier credentials and mirrors, and Gradle properties;
+  * JVM proxy options, SOCKS4 and SOCKS5 included, and coursier's own proxy
+    setup in Mill, scala-cli, Pants and Bazel;
+  * the credentials Maven, Gradle and sbt resolve themselves, and those Mill
+    resolves (repository URLs and coursier `Authentication`, realm and
+    optional included, in `repositoriesTask` and the meta-build);
+  * those in Leiningen, Ivy, Bazel, Amper, JeKa, bld and bleep
+    configuration.
+* Some credentials are not used. For these, use `JVMUP_REPO_<ID>_*` or
+  `HTTPS_PROXY` (`http_proxy` for Leiningen):
+  * those from `-I` init scripts or `-P` on your own Gradle command line;
+  * `-D` options on the `jeka` or `./bld` command line;
+  * the tokens bleep gets from `gh`, `gcloud` or `glab` for its `github://`,
+    `artifactregistry://` and `gitlab://` resolvers;
+  * Gradle AWS credentials, credentials of sbt before 1.3, passwords in
+    Maven 4's encryption format and scala-cli `config.json` credentials;
+  * with `--model`, anything but the files and variables jvmup reads.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven
   decides); declarations in inactive profiles are not.
