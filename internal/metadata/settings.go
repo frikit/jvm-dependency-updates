@@ -75,6 +75,13 @@ type server struct {
 	optional bool
 	// unsent is model.Credential's Unsent.
 	unsent bool
+	// fails is model.Credential's Fails: the lookup fails with it, and
+	// nothing is sent.
+	fails string
+	// gradleHeader marks the headers of Gradle's HttpHeaderAuthentication,
+	// which Gradle sends twice in the request that answers a proxy's 407
+	// (routing.roundTrip).
+	gradleHeader bool
 	// ivy marks Ivy's <credentials> (model.Credential's Ivy): held back
 	// until a 401 whose Basic challenge names a realm that one of the
 	// host's entries has (settings.ivyFor).
@@ -261,9 +268,9 @@ type settings struct {
 	// coursierHeld: the tool's coursier sends coursier's credentials only
 	// after a 4xx (CacheUrl's autoCredentials), not with the first request.
 	coursierHeld bool
-	// sbtCoursier are coursier's credentials an sbt build has, which sbt
-	// does not send: only for the hint of a 401 or 403.
-	sbtCoursier []coursierCredential
+	// unusedCoursier are coursier's credentials, which an sbt or Gradle
+	// build does not send: only for the hint of a 401 or 403.
+	unusedCoursier []coursierCredential
 	// sbtAuto are sbt's credentials (sbtHostCredential) as sbt's coursier
 	// holds them: coursier DirectCredentials for HTTP and HTTPS, held back
 	// until a repository asks and picked by URL and realm at each hop
@@ -512,12 +519,12 @@ func readSettings(opts Options) (s settings, err error) {
 		// a local repository), so jvmup does not either; a 401 names them
 		// (authHint).
 		// Their notes go to scalafmt-dynamic's 401s only.
-		s.sbtCoursier, s.coursier, s.scalafmtNotes, s.notes = s.coursier, nil, s.notes, nil
+		s.unusedCoursier, s.coursier, s.scalafmtNotes, s.notes = s.coursier, nil, s.notes, nil
 		// scalafmt-dynamic's coursier (2.1.24) reads an inline host of
 		// letters, digits, dots and hyphens only: one line with a scheme
 		// or a port makes it ignore the whole value (checked with
 		// sbt-scalafmt 2.5.6) (#80).
-		kept, _, note := oldInline(s.sbtCoursier)
+		kept, _, note := oldInline(s.unusedCoursier)
 		if note != "" {
 			s.scalafmtNotes = append(s.scalafmtNotes, note)
 		}
@@ -539,6 +546,13 @@ func readSettings(opts Options) (s settings, err error) {
 				s.sbtAuto = append(s.sbtAuto, cc)
 			}
 		}
+	}
+	if opts.Tool == "gradle" {
+		// Gradle reads none of coursier's credentials (observed with Gradle
+		// 8.5 and 9.9.4: with COURSIER_CREDENTIALS naming the repository's
+		// host, its 401 went unanswered), so jvmup does not send them either;
+		// a 401 names them (authHint).
+		s.unusedCoursier, s.coursier, s.notes = s.coursier, nil, nil
 	}
 	// rules_jvm_external's coursier reads coursier's mirror files (checked
 	// with 4.5, 5.3 and 6.7, which run coursier 2.0.16, 2.1.2 and 2.1.24)
@@ -1173,7 +1187,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	if hasUser || hasPass {
 		// The variables win over a build's Authorization header, and are
 		// sent with the first request.
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost = "", false, false, false, false, false
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
 		c.extraAuthorization = ""
@@ -1203,14 +1217,15 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 // repository of sbt-scalafmt's scalafmt-dynamic gets only those.
 // An entry keyed to a repository ID goes only to the repository of that
 // ID and scope (model.Repository's Scope), and of that URL when it names
-// one. Entries without a username or a header are ignored, unless Unsent.
+// one. Entries without a username or a header are ignored, unless Unsent
+// or Fails.
 func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, ivyOnly bool) (server, bool) {
 	id, scope, ivy, client := repo.ID, repo.Scope, repo.ReadByIvy(), repo.Client
 	var byHost *model.Credential
 	for i, bc := range s.build {
 		// The user information of a URL goes as the tool sends it
 		// (urlUserinfo), never as the build's credentials.
-		if bc.Empty() && !bc.Unsent || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
+		if bc.Empty() && !bc.Unsent && bc.Fails == "" || bc.FromURL != "" || bc.Ivy && !ivy || ivyOnly && !bc.Ivy {
 			continue
 		}
 		// sbt's own are picked at each request, by URL and realm, by its
@@ -1232,8 +1247,18 @@ func (s *settings) buildCredential(repo model.Repository, u *url.URL, declared, 
 		if bc.RepositoryID != "" {
 			// An ID-keyed entry that names a host is only sent there.
 			sameURL := bc.RepositoryURL == "" || strings.TrimRight(bc.RepositoryURL, "/") == strings.TrimRight(strings.TrimSpace(repo.URL), "/")
+			// One declaration of the repository with credentials in its URL
+			// and one without are two (model.Credential's
+			// RepositoryURLCredentials): Gradle's credentials go to the one
+			// they were resolved for.
+			urlCreds := repo.URLUserinfo || repo.QueryCredentials != ""
+			if bc.RepositoryURL != "" && (bc.RepositoryURLCredentials && !urlCreds || s.tool == "gradle" && bc.RepositoryURLCredentials != urlCreds) {
+				sameURL = false
+			}
 			if declared && id != "" && bc.RepositoryID == id && bc.RepositoryScope == scope && sameURL && (bc.Host == "" || sameHost) {
-				return fromBuild(bc), true
+				c := fromBuild(bc)
+				c.gradleHeader = s.tool == "gradle" && len(c.headers) > 0
+				return c, true
 			}
 			continue
 		}
@@ -1309,7 +1334,7 @@ func (s *settings) fromURL(r model.Repository) (model.Credential, bool) {
 func fromBuild(bc model.Credential) server {
 	return server{Username: bc.Username, Password: bc.Password, headers: bc.Headers, extraAuthorization: bc.ExtraAuthorization,
 		source: bc.Source, realm: bc.Realm, optional: bc.Optional, ivy: bc.Ivy,
-		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent}
+		coursierRedirects: bc.CoursierRedirects, passOnRedirect: bc.PassOnRedirect, httpsOnly: bc.HTTPSOnly, unsent: bc.Unsent, fails: bc.Fails}
 }
 
 // ivyFor returns the Ivy entry for host (on any port) whose realm is
@@ -1627,7 +1652,7 @@ func (s *settings) authHintFor(status int, repo model.Repository, u *url.URL, se
 	parts = append(parts, hint)
 	// An entry that coursier 2.1.27 would send there: one with a scheme or
 	// a port, or for the host in another case.
-	kept, _, _ := oldInline(s.sbtCoursier)
+	kept, _, _ := oldInline(s.unusedCoursier)
 	for _, cc := range kept {
 		if !cc.httpsOnlySet {
 			cc.httpsOnly = false
@@ -1671,12 +1696,6 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 			hint += ", or set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		}
 		parts = append(parts, hint)
-		for _, cc := range s.sbtCoursier {
-			if u != nil && cc.matches(u) {
-				parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: sbt does not send coursier's credentials")
-				break
-			}
-		}
 	} else if id != "" {
 		hint := "no credentials found; set " + envPrefix(id) + "USERNAME and " + envPrefix(id) + "PASSWORD"
 		if s.gradle != nil && gradleIdentity(id) {
@@ -1691,6 +1710,16 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 			}
 		}
 		parts = append(parts, hint)
+	}
+	for _, cc := range s.unusedCoursier {
+		if u != nil && cc.matches(u) {
+			why := "sbt does not send coursier's credentials"
+			if s.tool == "gradle" {
+				why = "Gradle does not read coursier's credentials"
+			}
+			parts = append(parts, "the entry for "+u.Host+" in "+cc.source+" is not used: "+why)
+			break
+		}
 	}
 	if len(parts) == 0 {
 		return ""

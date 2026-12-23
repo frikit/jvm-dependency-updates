@@ -585,13 +585,14 @@ func projectSecrets(dir string) {
 
 // registerHeldSecrets takes coursier's credentials and those a Bazel build
 // reads from ~/.netrc, also when jvmup withholds them (readSettings): the
-// build tool may still send them, and print them.
+// build tool may still send them, and print them. Those an sbt or Gradle
+// build does not use are taken too: build code may still read them.
 func (s *settings) registerHeldSecrets() {
 	// Also the entries the tool does not send: sbt's coursier entries, and
 	// an inline value its coursier ignores (#104).
 	// A user without a password too (host user: inline, an empty
 	// .password, scala-cli's "value:"): a token given as the user (#135).
-	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.sbtCoursier, s.ignoredCoursier) {
+	for _, c := range slices.Concat(s.coursier, s.netrcCoursier, s.unusedCoursier, s.ignoredCoursier) {
 		redact.Credentials(c.username, c.password)
 	}
 	for _, e := range s.netrcResolver {

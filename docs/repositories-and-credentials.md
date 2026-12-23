@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt and Gradle |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -192,7 +192,12 @@ password=secret
 Mill and scala-cli download through
 [coursier](https://get-coursier.io/docs/other-credentials), so the
 credentials coursier reads are used for every build, matched by host,
-except sbt builds. sbt 1.3 and later download through coursier too, but
+except sbt and Gradle builds. Gradle reads none of them: with Gradle 8.5
+and 9.9.4, `COURSIER_CREDENTIALS` naming the repository's host left its
+401 unanswered (checked against a local server), so jvmup does not use
+them for Gradle builds either; a 401 or 403 names the coursier entry for
+that host that was not used.
+sbt 1.3 and later download through coursier too, but
 send none of these credentials: with sbt 1.11.7 and 2.1.3, entries given
 by `COURSIER_CREDENTIALS`, inline or as a file, or in
 `credentials.properties` of `COURSIER_CONFIG_DIR`, were not sent, over
@@ -301,8 +306,8 @@ corp.pass-on-redirect=false
   request, and asks once more without credentials when a 4xx names a
   realm it had not seen; jvmup does the same for those versions
   (observed with Mill 1.1.10; Mill 1.4.1 does neither). For other
-  builds, entries without a realm go with the first request; sbt builds
-  use none (above).
+  builds, entries without a realm go with the first request; sbt and
+  Gradle builds use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -1087,12 +1092,26 @@ nothing:
   and `<name>AuthHeaderValue` by `credentials(HttpHeaderCredentials)` (read
   only when both exist). jvmup sends the header as Gradle does: with every
   request to the repository's host and port, through a proxy too, but not
-  on a CONNECT, and not to another host or port after a redirect. Without
+  on a CONNECT, and not to another host or port after a redirect. A header
+  without a value goes with an empty one. In the request that answers an
+  `http://` proxy's 407, Gradle sends the header twice, and so does jvmup,
+  except an `Authorization` header, which goes once (observed with Gradle
+  8.5 and 9.9.4 through a logging proxy; through a CONNECT tunnel the proxy
+  never sees it). Without
   an `HttpHeaderAuthentication` Gradle sends the header with no request,
   and nothing else in its place, so jvmup sends nothing to that repository
   either, not even its `<name>Username` and `<name>Password` Gradle
   properties; only `JVMUP_REPO_<ID>_*`, and a 401 says why (observed with
   Gradle 8.5 and 9.9.4 through a logging server).
+* Gradle fails every request to a repository, before it sends anything,
+  when its URL has user information (`https://user:password@host/...`) and
+  its `authentication { }` an `HttpHeaderAuthentication`, whatever its
+  credentials ("Only HttpClientHttpHeaderCredentials supported ... got
+  UsernamePasswordCredentials"), and when its `HttpHeaderCredentials` have
+  no name, with an `HttpHeaderAuthentication` or without ("Name may not be
+  null"; both observed with Gradle 8.5 and 9.9.4 through a logging
+  server). jvmup sends nothing to such a repository either, and its
+  lookups fail with the reason, unless `JVMUP_REPO_<ID>_*` is set.
 * AWS credentials are not reported; use `JVMUP_REPO_<ID>_*` for such
   repositories. Their values (the AWS secret key and session token), set
   in the build or taken from the Gradle properties `<name>SecretKey` and
@@ -1107,11 +1126,13 @@ nothing:
 * Credentials are matched by repository name. Gradle names unnamed
   repositories `maven`, `maven2` and so on in each project, so when
   repositories with the same name get different credentials (or some get
-  none), each credential is matched by the repository's host instead, if
-  every repository on that host gets the same one; an HTTP header is matched
-  by the repository's name and URL instead, since another repository on
-  that host may use another port. Otherwise it is not used,
-  and the export warns, naming the repository: give it a name of its own.
+  none), each credential is matched by the repository's name and URL
+  instead (a declaration with user information in its URL and one without
+  are two), never by its host alone: Gradle sends a repository's credentials
+  to that repository only, and another repository on that host may use
+  another port. When declarations with the same name and URL get different
+  credentials, none is used, and the export warns, naming the repository:
+  give it a name of its own.
   A `buildscript` repository's credentials apply to the plugin repository
   with the same URL.
 
@@ -2830,11 +2851,16 @@ Proxy credentials:
   waits for a new 407 at each request to a repository without, or with
   only a user and password in its URL (observed with Gradle 9.9.4 through
   a logging proxy). An HTTP header counts without an
-  `HttpHeaderAuthentication` too, when Gradle does not send it (observed
-  with Gradle 9.9.4). Gradle keeps the answer within one dependency
-  resolution; jvmup does the same, per repository name and URL, for all
-  its lookups, so a proxy that never asks never sees them, and a 407 it
-  does not answer says why.
+  `HttpHeaderAuthentication` too, when Gradle does not send it, also one
+  without a value (observed with Gradle 8.5 and 9.9.4). Gradle keeps the
+  answer only within one dependency resolution: the first request of the
+  next configuration it resolves waits for a 407 again (observed with
+  Gradle 8.5 and 9.9.4 through a logging proxy, two configurations in one
+  build). jvmup has no resolutions, and keeps the answer per repository
+  name and URL for all its lookups, so a proxy sees fewer 407s from jvmup
+  than from Gradle; the credentials sent, and whether a lookup succeeds,
+  are the same. A proxy that never asks never sees them, and a 407 it does
+  not answer says why.
 * A proxy that refuses the credentials it asked for gets them once from
   jvmup (once more only when a 407 changes their charset); the tools
   repeat the same bytes, which cannot change the proxy's answer, and fail
