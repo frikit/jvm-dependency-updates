@@ -4,10 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"io"
 	"io/fs"
-	"net/http"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -123,59 +120,6 @@ func daemonProcess(t *testing.T, dir string) string {
 		t.Fatal(err)
 	}
 	return strings.TrimPrefix(strings.TrimSpace(string(data)), "pid")
-}
-
-// launcherVersion is the version of Mill's launcher script that
-// versionedMill fetches, as CI installs it.
-const launcherVersion = "1.4.1"
-
-// versionedMill runs the Mill of version in its tests: it sets MILL_VERSION
-// and returns Mill's own launcher script (mill.bat on Windows), fetched
-// from Maven Central, which runs that version. The mill on PATH may run its
-// own version whatever MILL_VERSION or the build pins (Homebrew's does),
-// and the tests that need another version would then not test it (#99).
-func versionedMill(t *testing.T, version string) string {
-	t.Helper()
-	t.Setenv("MILL_VERSION", version)
-	ext := "sh"
-	if runtime.GOOS == "windows" {
-		ext = "bat"
-	}
-	url := "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/" + launcherVersion + "/mill-dist-" + launcherVersion + "-mill." + ext
-	var data []byte
-	var err error
-	for attempt := 0; attempt < 3; attempt++ {
-		if data, err = fetch(t, url); err == nil {
-			break
-		}
-		time.Sleep(5 * time.Second)
-	}
-	if err != nil {
-		t.Fatalf("Mill's launcher script: %v", err)
-	}
-	launcher := filepath.Join(t.TempDir(), "mill."+ext)
-	if err := os.WriteFile(launcher, data, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	return launcher
-}
-
-func fetch(t *testing.T, url string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	resp, err := http.DefaultClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("%s: %s", url, resp.Status)
-	}
-	return io.ReadAll(resp.Body)
 }
 
 // fixtureFor is fixture for a test that runs Mill with bin.
