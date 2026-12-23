@@ -269,6 +269,15 @@ func (c *Client) init() {
 		if manual, _ := req.Context().Value(hopsKey{}).(bool); manual {
 			return http.ErrUseLastResponse
 		}
+		// net/http would send a Location's userinfo as Basic with the
+		// request it leads to: getOnce sends it as the tool does
+		// (locationCreds) (#151).
+		if req.URL.User != nil {
+			if l, ok := req.Context().Value(locationKey{}).(*locationCreds); ok && req.Response != nil {
+				l.add(req.URL, req.Response.Header.Get("Location"))
+			}
+			req.URL.User = nil
+		}
 		// Ivy over the JDK counts its redirects across the 401s it
 		// answers (jdkHop); other clients each request's own.
 		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
@@ -489,8 +498,19 @@ func (r routing) roundTripHop(req *http.Request) (*http.Response, error) {
 			asUseProxy(req, resp)
 		}
 	}
+	// coursier's requests read their Location as coursier does
+	// (redirectTarget): net/http, which would parse it first and fail on
+	// one it cannot parse, does not see it (#151).
+	if held, ok := req.Context().Value(heldLocationKey{}).(*[]string); ok && err == nil {
+		*held = resp.Header.Values("Location")
+		resp.Header.Del("Location")
+	}
 	return resp, err
 }
+
+// heldLocationKey marks a request of coursierHops whose Location net/http
+// does not see (routing.RoundTrip, sendOnce).
+type heldLocationKey struct{}
 
 // restoreStatus gives a 300 that went on as a 302 its own code again.
 func restoreStatus(resp *http.Response) {
@@ -921,6 +941,7 @@ func (c *Client) Warnings() []string {
 // to (coursier, Ivy over the JDK).
 func (c *Client) SendsCredentials(repo model.Repository) bool {
 	c.once.Do(c.init)
+	repo = c.knownClient(repo)
 	if c.initErr != nil {
 		return false
 	}
@@ -993,6 +1014,7 @@ func (c *Client) SendsCredentials(repo model.Repository) bool {
 // readable metadata, including an index that declares no versions.
 func (c *Client) Versions(ctx context.Context, repo model.Repository, group, artifact string) ([]string, error) {
 	c.once.Do(c.init)
+	repo = c.knownClient(repo)
 	if sub := c.forRepository(repo); sub != c {
 		return sub.Versions(ctx, repo, group, artifact)
 	}
@@ -1308,6 +1330,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		return resp, hint, err
 	}
+	locations := &locationCreds{}
+	ctx = context.WithValue(ctx, locationKey{}, locations)
 	held := cred.held()
 	if held {
 		resp, err = c.send(ctx, w, u, server{})
@@ -1329,6 +1353,24 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// (GradleResolver.createRepository).
 	jdkNetrc := sc.netrc == "resolver" && !sc.mixed && c.settings.bazel != nil && c.settings.bazel.resolver == "maven" && !c.settings.bazel.before("7.1")
 	netrcAsked := jdkNetrc && !cred.sends() && resp.StatusCode == http.StatusUnauthorized
+	// A 401 that asks for Basic authentication, to a request that sent
+	// none, from the scheme, host and port a redirect's Location named
+	// with userinfo: Apache HttpClient answers with that userinfo, which
+	// wins over the repository's credentials for that host and port
+	// (observed with Maven 3.10.3 and Gradle 9.9.4), and so on along a
+	// chain of such redirects (#151).
+	if fromLocation, at, ok := locationChallenge(w, resp, u, locations); ok {
+		for hops := 0; ok && hops < maxCoursierHops; hops++ {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			if resp, err = c.send(ctx, w, at, fromLocation); err != nil {
+				return nil, "", err
+			}
+			u, cred, note = at, fromLocation, ""
+			fromLocation, at, ok = locationChallenge(w, resp, u, locations)
+		}
+		return c.answered(ctx, w, repo, u, resp, cred, note)
+	}
 	switch {
 	case held && cred.ivy, c.ivyJDK(repo) && !cred.sends() && resp.StatusCode == http.StatusUnauthorized:
 		// Ivy answers only a 401, through its Authenticator (the JDK) or
@@ -1600,6 +1642,25 @@ func keptOnRedirect(cred server, u, to *url.URL) bool {
 // leaves to it.
 type hopsKey struct{}
 
+// knownClient returns repo with the client jvmup reads it with: one it
+// does not know (a model a later jvmup wrote), or scalafmt-dynamic for a
+// tool other than sbt, whose exporter alone writes it, is the tool's usual
+// one, as wire.forRepository and repoKey read it. So such a repository
+// gets the requests, redirects and credentials of one without a client,
+// coursier's hops included, and shares its lookups (#151).
+func (c *Client) knownClient(repo model.Repository) model.Repository {
+	switch repo.Client {
+	case model.ClientIvy, model.ClientIvyHTTPClient:
+	case model.ClientScalafmtDynamic:
+		if c.opts.Tool != "sbt" {
+			repo.Client = ""
+		}
+	default:
+		repo.Client = ""
+	}
+	return repo
+}
+
 // coursierLoop reports whether the tool reads repository repo with
 // coursier's own requests (CacheUrl): a tool that resolves with coursier,
 // and sbt for a repository it does not read through Ivy, also with
@@ -1659,7 +1720,13 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		if resp, err = c.send(ctx, w, u, sent); err != nil {
 			return nil, server{}, "", "", err
 		}
-		if to, ok := redirectTarget(resp, u); ok && coursierFollows(scheme, resp.Header.Get("Location")) {
+		to, ok, err := redirectTarget(resp, u, scheme)
+		if err != nil {
+			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+			resp.Body.Close()
+			return nil, server{}, "", "", err
+		}
+		if ok {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if hops >= maxCoursierHops {
@@ -1747,48 +1814,113 @@ func coursierFollows(scheme, loc string) bool {
 	return lower(scheme) && lower(to)
 }
 
-// redirectTarget returns where resp, the answer to u, redirects, as
-// coursier follows it: a 301, 302, 303, 304, 307 or 308 with a Location
-// on http or https (CacheUrl.redirectTo), but not from https to http, which
-// coursier's FileCache does not follow (followHttpsToHttpRedirections is
-// false; none of the tools sets it): the 3xx is then the answer.
-func redirectTarget(resp *http.Response, u *url.URL) (*url.URL, bool) {
-	switch resp.StatusCode {
-	case 301, 302, 303, 304, 307, 308:
-	default:
-		return nil, false
+// redirectTarget returns where resp, the answer to u (whose scheme is
+// written scheme), redirects, as coursier follows it (CacheUrl.redirect,
+// v2.1.27): a 301, 302, 303, 304, 307 or 308 with a Location that
+// java.net.URI parses, resolved against u, that starts with http:// or
+// https:// (coursierFollows; so not http:/x nor http:x, observed with
+// scala-cli 1.20.0), but not from https to http, which coursier's
+// FileCache does not follow (followHttpsToHttpRedirections is false; none
+// of the tools sets it): the 3xx is then the answer. A Location
+// java.net.URI does not parse (javaURIParses), or that names a URL Java
+// cannot open (a port that is not a number), fails the download, an error
+// that does not quote it (observed with scala-cli 1.20.0) (#151).
+func redirectTarget(resp *http.Response, u *url.URL, scheme string) (*url.URL, bool, error) {
+	loc, ok := coursierLocation(resp)
+	if !ok {
+		return nil, false, nil
 	}
-	loc := resp.Header.Get("Location")
-	if loc == "" {
-		return nil, false
+	if !javaURIParses(loc) {
+		return nil, false, errLocationUnparsable
 	}
-	to, err := u.Parse(loc)
-	if err != nil || to.Scheme != "http" && to.Scheme != "https" || strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
-		return nil, false
+	if !coursierFollows(scheme, loc) || !locationAuthority(loc) {
+		return nil, false, nil
+	}
+	// java.net.URL takes an authority with more than one @ for one without
+	// a host, where net/url takes the host after the last: coursier fails
+	// to connect (observed with scala-cli 1.20.0).
+	rest := loc
+	if s, ok := uriScheme(loc); ok {
+		rest = loc[len(s)+1:]
+	}
+	if authority, ok := strings.CutPrefix(rest, "//"); ok {
+		if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+			authority = authority[:i]
+		}
+		if strings.Count(authority, "@") > 1 {
+			return nil, false, errLocationNoHost
+		}
+	}
+	to, err := u.Parse(javaASCII(loc))
+	if err != nil {
+		return nil, false, errLocationUnparsable
+	}
+	if to.Scheme != "http" && to.Scheme != "https" || strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
+		return nil, false, nil
 	}
 	to.Fragment, to.RawFragment = "", ""
 	// coursier never sends a Location's userinfo, not even after a 401
 	// (observed with scala-cli 1.20.0); net/http would send it as Basic
 	// (#140).
 	to.User = nil
-	return to, true
+	return to, true, nil
+}
+
+// errLocationUnparsable is the error of a redirect whose Location cannot
+// be followed: it does not quote the Location, whose userinfo redactURLs
+// may not find (//user:pass@host) (#140).
+var errLocationUnparsable = errors.New("failed to parse the Location header of a redirect")
+
+// errLocationNoHost is the error of a redirect whose Location's authority
+// has more than one @, which Java reads as no host.
+var errLocationNoHost = errors.New("the Location header of a redirect names no host (more than one @ in its authority)")
+
+// coursierLocation returns the Location of resp when coursier reads it:
+// for a 301, 302, 303, 304, 307 or 308 (CacheUrl.redirectTo).
+func coursierLocation(resp *http.Response) (string, bool) {
+	switch resp.StatusCode {
+	case 301, 302, 303, 304, 307, 308:
+	default:
+		return "", false
+	}
+	loc := resp.Header.Get("Location")
+	return loc, loc != ""
+}
+
+// locationAuthority reports whether Location loc, resolved, starts with
+// "//" after its scheme: one with a scheme must have it as written, one
+// without takes the base's (java.net.URI.resolve).
+func locationAuthority(loc string) bool {
+	s, ok := uriScheme(loc)
+	return !ok || strings.HasPrefix(loc[len(s)+1:], "//")
+}
+
+// javaASCII is loc as java.net.URI's toASCIIString writes it: each byte
+// beyond US-ASCII, a character of ISO-8859-1, percent-encoded as UTF-8.
+func javaASCII(loc string) string {
+	var b strings.Builder
+	for i := 0; i < len(loc); i++ {
+		if c := loc[i]; c < 0x80 {
+			b.WriteByte(c)
+		} else {
+			for _, e := range []byte(string(rune(c))) {
+				fmt.Fprintf(&b, "%%%02X", e)
+			}
+		}
+	}
+	return b.String()
 }
 
 // unfollowedNote explains resp, the answer to u (whose scheme is written
 // scheme), when it is a redirect that coursier does not follow
-// (coursierFollows, redirectTarget), and is "" for any other answer
-// (#140). Schemes are not secrets.
+// (redirectTarget), and is "" for any other answer (#140). Schemes are
+// not secrets.
 func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
-	switch resp.StatusCode {
-	case 301, 302, 303, 304, 307, 308:
-	default:
+	loc, ok := coursierLocation(resp)
+	if !ok || !javaURIParses(loc) {
 		return ""
 	}
-	loc := resp.Header.Get("Location")
-	if loc == "" {
-		return ""
-	}
-	to, err := u.Parse(loc)
+	to, err := u.Parse(javaASCII(loc))
 	if err != nil || to.Scheme != "http" && to.Scheme != "https" {
 		return ""
 	}
@@ -1797,6 +1929,9 @@ func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
 			return fmt.Sprintf("redirect not followed: coursier follows none to a Location whose scheme is not written in lower case (%s://)", s)
 		}
 		return fmt.Sprintf("redirect not followed: coursier follows none from a URL whose scheme is not written in lower case (%s://)", scheme)
+	}
+	if !locationAuthority(loc) {
+		return fmt.Sprintf("redirect not followed: coursier follows only a Location that starts with %s://", to.Scheme)
 	}
 	if strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
 		return "redirect not followed: coursier follows none from https to http"
@@ -1849,6 +1984,11 @@ func (c *Client) http2(u *url.URL) bool {
 
 func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, h2 bool) (*http.Response, error) {
 	ctx = context.WithValue(context.WithValue(ctx, sentKey{}, cred), wireKey{}, w)
+	var held *[]string
+	if manual, _ := ctx.Value(hopsKey{}).(bool); manual {
+		held = new([]string)
+		ctx = context.WithValue(ctx, heldLocationKey{}, held)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
 		return nil, errors.New("invalid request")
@@ -1878,9 +2018,12 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		// all, also one without a scheme (//user:pass@host), which
 		// redactURLs does not find (#140).
 		if strings.HasPrefix(err.Error(), "failed to parse Location header") {
-			err = errors.New("failed to parse the Location header of a redirect")
+			err = errLocationUnparsable
 		}
 		return nil, err
+	}
+	if held != nil && len(*held) > 0 {
+		resp.Header["Location"] = *held
 	}
 	return resp, nil
 }

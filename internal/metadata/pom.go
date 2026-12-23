@@ -47,6 +47,7 @@ type pomCall struct {
 // read and its error. It returns nil, nil when the repository has no such POM.
 func (c *Client) pom(ctx context.Context, repo model.Repository, group, artifact, version string) (*pomDoc, error) {
 	c.once.Do(c.init)
+	repo = c.knownClient(repo)
 	if sub := c.forRepository(repo); sub != c {
 		return sub.pom(ctx, repo, group, artifact, version)
 	}

@@ -1564,13 +1564,44 @@ both, as written, with `http://` and `https://` (every version from 2.1.0
 to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
 server), and takes the 3xx as the answer. jvmup reports that 3xx with the
 reason (`metadata request returned HTTP 302 (redirect not followed:
-coursier follows none from https to http)`). coursier never sends the
+coursier follows none from https to http)`). coursier reads a `Location`
+with `java.net.URI`, and so does jvmup for these tools: one it cannot
+parse (a space, `|`, `"`, `<`, `>` or `[` in the path, a malformed
+percent escape, a byte from 0x80 to 0xA0) fails the lookup (`failed to
+parse the Location header of a redirect`), as does one whose port is not
+a number or whose authority has more than one `@` (Java finds no host
+there); one that does not start with `http://` or `https://` once
+resolved (`http:/path`) is not followed, and the 3xx is the answer; and
+bytes beyond US-ASCII, each read as an ISO-8859-1 character, are asked
+for percent-encoded as UTF-8 (`é` written as UTF-8 goes as
+`%C3%83%C2%A9`; observed with scala-cli 1.20.0 against a local server).
+coursier never sends the
 userinfo of a `Location` (`https://token@repo.example/...`), not even
 after a 401 (observed with scala-cli 1.20.0), and neither does jvmup for
-these tools; for the other tools jvmup sends it as Basic authentication
-with the request the redirect leads to (Maven 3.10.3 and Gradle 9.9.4 send
-it only after a 401). Either way it is masked in all output
-([secrets jvmup knows](#secrets-jvmup-knows)). sbt sends none
+these tools. Maven and Gradle (Apache HttpClient) send it only when a
+request to the scheme, host and port that `Location` names went without
+credentials and got a 401 that asks for Basic authentication: the user
+and password percent-decoded, a user alone as `user:null`, in the charset
+the tool sends Basic authentication in, a password without a user as
+`:password`; a 401 that asks for another scheme, or none, gets nothing
+(HttpClient reads only the first scheme of each `WWW-Authenticate` field,
+so `Negotiate, Basic realm="r"` in one field asks for none) (observed with Maven 3.8.8 and 3.10.3 and
+Gradle 9.9.4 against a local server), and so does jvmup. The repository's
+credentials, once sent, go on with a redirect to the same host and port,
+and that userinfo then waits; to another host they do not go, and the
+userinfo answers that host's 401, and so on along a chain of such
+redirects. jvmup does the same for Leiningen, the Clojure CLI, JBang and Kotlin
+scripts, the Maven Resolver Ant Tasks and the gradle resolver of
+rules_jvm_external, over the same client (not measured). Ivy, over the JDK
+or Apache HttpClient, and the JDK's clients never send it, not even after
+a 401 (observed with Ivy 2.6.0 and the HttpClient and HttpURLConnection
+of the JDK 21), and neither does jvmup for these and for the tools not
+measured (JeKa, bld, Amper, Please, Buck2 and the maven resolver of
+rules_jvm_external). Within one build, Maven and Gradle then send that
+userinfo with later requests to that host and port from the start; jvmup
+looks each file up on its own and waits for the 401 each time. Either way
+it is masked in all output ([secrets jvmup knows](#secrets-jvmup-knows)).
+sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
