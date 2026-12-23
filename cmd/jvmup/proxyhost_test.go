@@ -66,6 +66,13 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 		{"ant", "ivy", "ANT_OPTS"}, {"ant", "ivy", "JDK_JAVA_OPTIONS"}, {"ant", "ivy-httpclient", "ANT_OPTS"},
 		{"scripts", "ivy", "JAVA_OPTS"}, {"scripts", "ivy", "JDK_JAVA_OPTIONS"},
 		{"bazel", "", "COURSIER_OPTS"},
+		// JDK_JAVA_OPTIONS for sbt and Gradle, and _JAVA_OPTIONS (#142, #158).
+		{"sbt", "", "JDK_JAVA_OPTIONS"}, {"sbt", "", "_JAVA_OPTIONS"},
+		{"gradle", "", "JDK_JAVA_OPTIONS"}, {"gradle", "", "_JAVA_OPTIONS"},
+		{"mill", "", "_JAVA_OPTIONS"},
+		{"ant", "ivy", "_JAVA_OPTIONS"}, {"ant", "ivy-httpclient", "_JAVA_OPTIONS"},
+		{"scripts", "ivy", "_JAVA_OPTIONS"},
+		{"bazel", "", "_JAVA_OPTIONS"},
 	} {
 		for _, h := range hosts {
 			cases = append(cases, testCase{name: v.tool + " " + v.client + " " + v.variable + " " + h, tool: v.tool, client: v.client,
@@ -85,6 +92,9 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 			testCase{name: "~/.antrc " + h, tool: "ant", client: "ivy", files: map[string]string{".antrc": "ANT_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (ANT_OPTS"},
 			testCase{name: "~/.ant/ant.conf " + h, tool: "ant", client: "ivy", files: map[string]string{".ant/ant.conf": "ANT_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (ANT_OPTS"},
 			testCase{name: "~/.groovy/startup " + h, tool: "scripts", client: "ivy", files: map[string]string{".groovy/startup": "JAVA_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (JAVA_OPTS"},
+			testCase{name: "Leiningen SOCKS " + h, tool: "leiningen", env: map[string]string{"LEIN_JVM_OPTS": "-DsocksProxyHost=" + h}, want: "the proxy's host from -DsocksProxyHost (LEIN_JVM_OPTS)"},
+			testCase{name: "~/.antrc, _JAVA_OPTIONS " + h, tool: "ant", client: "ivy", files: map[string]string{".antrc": "export _JAVA_OPTIONS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (_JAVA_OPTIONS"},
+			testCase{name: "~/.groovy/startup, _JAVA_OPTIONS " + h, tool: "scripts", client: "ivy", files: map[string]string{".groovy/startup": "export _JAVA_OPTIONS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (_JAVA_OPTIONS"},
 			testCase{name: "settings.xml " + h, tool: "maven", files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + h + "</host><port>3128</port></proxy></proxies></settings>"},
 				want: "the proxy's host from settings.xml proxy corp"},
 			testCase{name: "coursier's settings.xml " + h, tool: "mill", files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + h + "</host><port>3128</port></proxy></proxies></settings>"},

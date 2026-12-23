@@ -751,7 +751,7 @@ func TestProxyTunnelReuseKeepsNothing(t *testing.T) {
 func TestCoursierHTTPSProxyUser(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
-	for _, protocol := range []string{"", "https", "http"} {
+	for _, protocol := range []string{"", "https", "Zq9secret", "http"} {
 		t.Run("protocol "+protocol, func(t *testing.T) {
 			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
 			pu, _ := url.Parse(p.URL)
@@ -771,6 +771,10 @@ func TestCoursierHTTPSProxyUser(t *testing.T) {
 			want := "only when -Dhttps.proxyProtocol is http"
 			if err == nil || !strings.Contains(err.Error(), want) || len(got) != 1 || got[0] != "CONNECT " {
 				t.Errorf("error %v, proxy saw %q; want one CONNECT without credentials and an error that says %q", err, got, want)
+			}
+			// The property's value is not shown.
+			if err != nil && strings.Contains(err.Error(), "Zq9secret") {
+				t.Errorf("error %v", err)
 			}
 		})
 	}

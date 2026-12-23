@@ -361,7 +361,7 @@ func coursierProxyNoAuth(props map[string]jvmProperty, host, port string) string
 		if set && protocol.value == "http" {
 			continue
 		}
-		is := "is " + strconv.Quote(protocol.value)
+		is := "is something else"
 		if !set {
 			is = "defaults to " + scheme
 		}
