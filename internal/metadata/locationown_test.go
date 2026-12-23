@@ -201,3 +201,34 @@ func TestLocationUserinfoAndServerCredentials(t *testing.T) {
 		})
 	}
 }
+
+// The other tools over Apache HttpClient whose configured credentials wait
+// for the repository's 401: a Location's userinfo for another port answers
+// the 401 there, and the repository's own credentials do not go there
+// (#187).
+func TestLocationUserinfoAfterHeldCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "r")
+	for _, tool := range []string{"clojure", "leiningen", "gradle"} {
+		t.Run(tool, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			h := newOwnHosts(t)
+			home := t.TempDir()
+			opts := Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool}
+			if tool == "clojure" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>r</id><username>own</username><password>ownsecret</password></server></servers></settings>`})
+			} else {
+				opts.Build = &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "r", Host: strings.TrimPrefix(h.a.URL, "http://"), Username: "own", Password: "ownsecret", Source: "test", AfterBasic: true}}}
+			}
+			c := NewClient(opts)
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: h.a.URL + "/ask/"}, "other", "p"); err != nil {
+				t.Errorf("error %v", err)
+			}
+			want := []string{"a /ask/other -", "a /ask/other own", "b /auth-tok/other -", "b /auth-tok/other tok"}
+			if !slices.Equal(h.got, want) {
+				t.Errorf("requests\n%q\nwant\n%q", h.got, want)
+			}
+		})
+	}
+}
