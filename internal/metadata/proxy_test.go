@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -443,8 +445,9 @@ func TestGlobalSbtopts(t *testing.T) {
 	env["SBT_HOME"] = sbtHome
 	check("linux", dist)
 
-	// The file is read first, a # comment after white space dropped; the
-	// project's files win over it.
+	// The file is read, a # comment after white space dropped. The runner
+	// reads .sbtopts before it, so the global file wins over .sbtopts, but
+	// sbt.bat reads conf/sbtconfig.txt only without .sbtopts (#158).
 	dir := t.TempDir()
 	props := jvmProxyProperties("sbt", dir, home, getenv)
 	wantHost, wantFile := "dist.example", dist
@@ -455,8 +458,11 @@ func TestGlobalSbtopts(t *testing.T) {
 		t.Errorf("global sbtopts: %v", p)
 	}
 	writeFiles(t, dir, map[string]string{".sbtopts": "-Dhttps.proxyHost=project.example\t# here\n"})
-	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != "project.example" {
-		t.Errorf(".sbtopts wins: %v", p)
+	if runtime.GOOS == "windows" {
+		wantHost = "project.example"
+	}
+	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != wantHost {
+		t.Errorf("with .sbtopts: %v, want %s", p, wantHost)
 	}
 }
 
@@ -1451,5 +1457,123 @@ func TestScalaCliJVMPropertiesAsLoaded(t *testing.T) {
 		if got[key] != want {
 			t.Errorf("%s: %v, want %v", key, got[key], want)
 		}
+	}
+}
+
+// The runner's version comes from the init_sbt_version line of the sbt
+// (sbt.bat) on PATH, through one wrapper that execs another script, as
+// Homebrew's bin/sbt does (#158).
+func TestReadSbtRunnerVersion(t *testing.T) {
+	saved := lookPath
+	t.Cleanup(func() { lookPath = saved })
+	dir := t.TempDir()
+	real := filepath.Join(dir, "libexec", "sbt")
+	writeFiles(t, dir, map[string]string{
+		"released/sbt":     "#!/usr/bin/env bash\n\ndeclare init_sbt_version=1.11.7\n",
+		"released/sbt.bat": "@REM sbt launcher script\r\nset init_sbt_version=1.12.0\r\n",
+		"libexec/sbt":      "#!/usr/bin/env bash\ndeclare init_sbt_version=1.9.6\n",
+		"wrapper/sbt":      "#!/bin/bash\nJAVA_HOME=\"${JAVA_HOME:-/opt/jdk}\" exec \"" + filepath.ToSlash(real) + "\"  \"$@\"\n",
+		"loop/sbt":         "#!/bin/bash\nexec \"" + filepath.ToSlash(filepath.Join(dir, "loop", "sbt")) + "\" \"$@\"\n",
+		"relative/sbt":     "#!/bin/bash\nexec \"libexec/sbt\" \"$@\"\n",
+		"source/sbt":       "declare init_sbt_version=_to_be_replaced\n",
+	})
+	for _, tc := range []struct{ folder, goos, want string }{
+		{"released", "linux", "1.11.7"},
+		{"released", "windows", "1.12.0"},
+		{"wrapper", "darwin", "1.9.6"},
+		{"loop", "linux", ""},
+		{"relative", "linux", ""},
+		{"source", "linux", ""},
+		{"missing", "linux", ""},
+	} {
+		lookPath = func(name string) (string, error) {
+			p := filepath.Join(dir, tc.folder, name)
+			if _, err := os.Stat(p); err != nil {
+				return "", err
+			}
+			return p, nil
+		}
+		if got := readSbtRunnerVersion(tc.goos); got != tc.want {
+			t.Errorf("%s on %s: %q, want %q", tc.folder, tc.goos, got, tc.want)
+		}
+	}
+}
+
+// sbt's runner puts JAVA_TOOL_OPTIONS on java's command line again after
+// SBT_OPTS from 1.9.7, and JDK_JAVA_OPTIONS from 1.12.0 (from the scripts
+// of 1.9.6, 1.9.7, 1.11.7 and 1.12.0); _JAVA_OPTIONS wins over all (#158).
+func TestSbtRunnerOrder(t *testing.T) {
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=tool.example -Dhttp.proxyHost=tool.example",
+		"JDK_JAVA_OPTIONS":  "-Dhttps.proxyHost=jdk.example -Dhttp.proxyHost=jdk.example -Dhttp.proxyPort=1",
+		"SBT_OPTS":          "-Dhttps.proxyHost=opts.example -Dhttp.proxyHost=opts.example -Dhttp.proxyPort=2",
+		"_JAVA_OPTIONS":     "-Dhttp.proxyPort=3",
+	}
+	getenv := func(k string) string { return env[k] }
+	for _, tc := range []struct{ runner, https, http, port string }{
+		{"", "jdk.example", "jdk.example", "3"},
+		{"2.1.3", "jdk.example", "jdk.example", "3"},
+		{"1.12.0", "jdk.example", "jdk.example", "3"},
+		{"1.11.7", "tool.example", "tool.example", "3"},
+		{"1.9.7", "tool.example", "tool.example", "3"},
+		{"1.9.6", "opts.example", "opts.example", "3"},
+	} {
+		sbtRunnerVersion = func(string) string { return tc.runner }
+		props := jvmProxyProperties("sbt", t.TempDir(), t.TempDir(), getenv)
+		if got := []string{props["https.proxyHost"].value, props["http.proxyHost"].value, props["http.proxyPort"].value}; !slices.Equal(got, []string{tc.https, tc.http, tc.port}) {
+			t.Errorf("runner %q: %q, want %q", tc.runner, got, []string{tc.https, tc.http, tc.port})
+		}
+	}
+}
+
+// Leiningen's and the Clojure CLI's JVMs take their SOCKS proxy from the
+// java launcher's variables and their scripts' own (#158).
+func TestClojureJVMProperties(t *testing.T) {
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-DsocksProxyHost=tool.example -DsocksProxyPort=1",
+		"JDK_JAVA_OPTIONS":  "-DsocksProxyHost=jdk.example",
+		"LEIN_JVM_OPTS":     "-Xmx1g  -DsocksProxyHost=lein.example",
+		"CLJ_JVM_OPTS":      "-DsocksProxyHost=clj.example",
+	}
+	getenv := func(k string) string { return env[k] }
+	for tool, want := range map[string]string{"leiningen": "lein.example", "clojure": "clj.example"} {
+		props := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)
+		if p := props["socksProxyHost"]; p.value != want || props["socksProxyPort"].value != "1" {
+			t.Errorf("%s: %v %v, want %s", tool, p, props["socksProxyPort"], want)
+		}
+	}
+	env["_JAVA_OPTIONS"] = "-DsocksProxyHost=late.example"
+	for _, tool := range []string{"leiningen", "clojure"} {
+		if p := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)["socksProxyHost"]; p.value != "late.example" || p.source != "_JAVA_OPTIONS" {
+			t.Errorf("%s: _JAVA_OPTIONS wins: %v", tool, p)
+		}
+	}
+}
+
+// sbt's runner puts JAVA_OPTS first, with .jvmopts appended, then
+// .sbtopts and SBT_OPTS (from the scripts of 1.9.6, 1.11.7 and 1.12.0);
+// sbt.bat reads SBT_OPTS only without .sbtopts (#158).
+func TestSbtOptionsOrder(t *testing.T) {
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	sbtRunnerVersion = func(string) string { return "" }
+	env := map[string]string{"JAVA_OPTS": "-Da=javaopts -Db=javaopts -Dc=javaopts"}
+	getenv := func(k string) string { return env[k] }
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".jvmopts": "-Db=jvmopts -Dc=jvmopts\n"})
+	props := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)
+	if got := props["a"].value + " " + props["b"].value; got != "javaopts jvmopts" {
+		t.Errorf(".jvmopts over JAVA_OPTS: %q", got)
+	}
+	writeFiles(t, dir, map[string]string{".sbtopts": "-J-Dc=sbtopts\n"})
+	env["SBT_OPTS"] = "-Dc=sbtoptsenv"
+	want := "sbtoptsenv"
+	if runtime.GOOS == "windows" {
+		want = "sbtopts"
+	}
+	if got := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)["c"].value; got != want {
+		t.Errorf("SBT_OPTS and .sbtopts: %q, want %q", got, want)
 	}
 }

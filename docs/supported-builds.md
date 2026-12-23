@@ -903,9 +903,12 @@ Each script is one module:
   names (relative to the scripts' folder; `default`, `relaxed` and a missing
   file mean Groovy's packaged settings), else `grapeConfig.xml` in
   `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
-  are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
-  which the `groovy` launcher passes on, `JAVA_OPTS` as the Unix launcher's
-  `~/.groovy/startup` leaves it; `-D` on the command line is not seen. A settings file replaces the packaged settings. Grape asks only
+  are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, which
+  the `groovy` launcher passes on, and `_JAVA_OPTIONS`, which the JVM reads
+  last, each as `~/.groovy/startup` (on Windows `preinit.bat`, `init.bat`
+  and `postinit.bat` in `%USERPROFILE%\.groovy`) leaves it, as for
+  [Grape's proxies](repositories-and-credentials.md#proxies); `-D` on the
+  command line is not seen. A settings file replaces the packaged settings. Grape asks only
   the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
   jvmup reads the `ibiblio` resolvers of that chain, in order, following
   `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
@@ -933,8 +936,9 @@ Each script is one module:
   the settings do not define leaves the value open), or an included
   settings file jvmup cannot read or parse, may send any grab elsewhere,
   so every grab is then unchecked and says why. So is every grab when
-  `groovy.grape.impl` (in `JAVA_OPTS`, `JAVA_TOOL_OPTIONS` or
-  `JDK_JAVA_OPTIONS`) names an engine other than GrapeIvy, or
+  `groovy.grape.impl` (in `JAVA_OPTS`, `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`) names an engine other than
+  GrapeIvy, or
   `groovy.grape.enable` is not `true`, and no Ivy settings are read. The
   settings' `<credentials>` are used as for
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With

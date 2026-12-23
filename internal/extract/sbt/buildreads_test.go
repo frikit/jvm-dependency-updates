@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -41,8 +42,10 @@ func TestReadBuild(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("JDK_JAVA_OPTIONS", "")
-	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1")
+	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1 -Dfrom.late=0")
 	t.Setenv("SBT_OPTS", `-Dsbt.global.base="`+global+`"`)
+	// The JVM reads _JAVA_OPTIONS after its command line (#158).
+	t.Setenv("_JAVA_OPTIONS", "-Dfrom.late=4")
 	writeTree(t, dir, map[string]string{
 		"build.sbt": `credentials += Credentials(Path.userHome / ".ivy2" / ".credentials")
 credentials += Credentials(file("creds/corp.properties"))
@@ -81,7 +84,7 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 	if !reflect.DeepEqual(r.credentials, want) {
 		t.Errorf("credentials %q, want %q", r.credentials, want)
 	}
-	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "sbt.global.base": global} {
+	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "from.late": "4", "sbt.global.base": global} {
 		if r.sysProps[k] != v {
 			t.Errorf("system property %s = %q, want %q", k, r.sysProps[k], v)
 		}
@@ -160,5 +163,35 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 		if l := log.String(); l != masked+extract.UnreportedNote("sbt", stopped) {
 			t.Errorf("stopped %v: log %q", stopped, l)
 		}
+	}
+}
+
+// The system properties a build reads are masked as the JVM holds them:
+// sbt's runner puts JAVA_TOOL_OPTIONS after SBT_OPTS from 1.9.7, and
+// before it earlier; without a runner on PATH jvmup takes the latest
+// (#158).
+func TestSbtSystemPropertiesRunnerOrder(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dcorp.pw=Tool-Valu3")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("_JAVA_OPTIONS", "")
+	t.Setenv("JAVA_OPTS", "")
+	t.Setenv("SBT_OPTS", "-Dcorp.pw=Opts-Valu3")
+	dir := t.TempDir()
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Tool-Valu3" {
+		t.Errorf("no runner: %q, want Tool-Valu3", got)
+	}
+	writeTree(t, bin, map[string]string{
+		"sbt":     "#!/bin/sh\ndeclare init_sbt_version=1.9.6\n",
+		"sbt.bat": "set init_sbt_version=1.9.6\r\n",
+	})
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(bin, "sbt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Opts-Valu3" {
+		t.Errorf("runner 1.9.6: %q, want Opts-Valu3", got)
 	}
 }

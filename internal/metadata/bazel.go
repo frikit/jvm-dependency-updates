@@ -204,7 +204,7 @@ func (b *bazelSetup) archiveNetrcStop() string {
 
 // bazelEnvNames are the variables of the repository rule that jvmup reads.
 var bazelEnvNames = []string{"HOME", "USERPROFILE", "NETRC", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
-	"COURSIER_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS",
+	"COURSIER_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS",
 	"COURSIER_EXTRA_MIRRORS", "COURSIER_MAVEN_SETTINGS", "CS_MAVEN_HOME", "MAVEN_HOME", "SCALA_CLI_CONFIG", "XDG_CONFIG_HOME",
 	"XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"}
 
@@ -1496,10 +1496,10 @@ func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (stri
 // resolver finds them:
 //
 //   - coursier (the default): coursier.jar run with java -jar, with
-//     JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, COURSIER_OPTS and the options
+//     JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, COURSIER_OPTS, the options
 //     rules_jvm_external makes of the proxy variables
-//     (rjeProxyProperties), all from the repository rule's environment
-//     (newBazelSetup); then coursier's proxy setup, from
+//     (rjeProxyProperties) and _JAVA_OPTIONS, which the JVM reads last,
+//     all from the repository rule's environment (newBazelSetup); then coursier's proxy setup, from
 //     rules_jvm_external 5.0, whose coursier 2.1 has it. coursier 2.0
 //     (before 5.0) reads no settings.xml proxy and no scala-cli
 //     configuration, and still answers the proxy with -Dhttp.proxyUser,
@@ -1555,6 +1555,11 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 		return err
 	}
 	hideRJEProxyHost(props, b.lookupEnv)
+	// The JVM reads _JAVA_OPTIONS after the command line, where those
+	// options are (#158).
+	if v := b.coursierGetenv("_JAVA_OPTIONS"); v != "" {
+		addJVMProperties(props, jvmArgs(v), "_JAVA_OPTIONS")
+	}
 	if javaHome := b.coursierJavaHome(); javaHome != "" {
 		addNetProperties(props, javaHome)
 	}
@@ -1762,7 +1767,9 @@ func bazelWhichPath(path, program, goos string) string {
 // rule, which it puts on the java command line. The pin script passes
 // that value unquoted to --jvm_flags, so only its first word is a JVM
 // option (a second one stops the pin). Checked with 7.2 through a logging
-// proxy, for both resolvers.
+// proxy, for both resolvers. The shell's _JAVA_OPTIONS comes last: the
+// JVM reads it after its command line, and Bazel's client passes it on as
+// it passes the other two (blaze.cc in 8.4.2) (#158).
 func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
@@ -1773,6 +1780,7 @@ func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 			addJVMProperties(props, first[:1], "JDK_JAVA_OPTIONS of the repository rule")
 		}
 	}
+	addJVMProperties(props, jvmArgs(os.Getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
 	return props
 }
 

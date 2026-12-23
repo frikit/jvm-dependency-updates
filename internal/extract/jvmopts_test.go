@@ -39,3 +39,20 @@ func TestLauncherProperties(t *testing.T) {
 		t.Errorf("nil environment: %q", props)
 	}
 }
+
+// java -Dx=cmd with JAVA_TOOL_OPTIONS=-Dx=tool, JDK_JAVA_OPTIONS=-Dx=jdk
+// and _JAVA_OPTIONS=-Dx=late prints late (JDK 21 and 25) (#158).
+func TestAddJavaOptions(t *testing.T) {
+	env := map[string]string{"JAVA_TOOL_OPTIONS": "-Dx=tool -Dy=tool", "JDK_JAVA_OPTIONS": "-Dx=jdk", "_JAVA_OPTIONS": `-Dx=late "-Dz=a b"`}
+	lookup := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
+	props, _ := LauncherProperties(lookup)
+	SystemProperties(props, []string{"-Dx=cmd"})
+	AddJavaOptions(props, lookup)
+	if want := map[string]string{"x": "late", "y": "tool", "z": "a b"}; !reflect.DeepEqual(props, want) {
+		t.Errorf("props %q, want %q", props, want)
+	}
+	AddJavaOptions(props, nil)
+	if props["x"] != "late" {
+		t.Errorf("nil environment changed props: %q", props)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,17 +24,63 @@ import (
 
 // proxyStep is a proxy's answer to one request: a status and its
 // Proxy-Authenticate fields (newline separated); status 0 closes the
-// connection without an answer.
+// connection without an answer, tunnelClosed answers a CONNECT with 200
+// and then closes the tunnel.
 type proxyStep struct {
 	status    int
 	challenge string
 }
+
+// tunnelClosed is the proxyStep status of a tunnel that closes once open.
+const tunnelClosed = -1
 
 // scriptProxy answers its requests with steps in order, the last one again
 // once they run out, and records what each request carried, as wireProxy
 // does. A CONNECT it lets through is refused with 403, which the build
 // tools take as the proxy having taken the credentials.
 func scriptProxy(t *testing.T, steps ...proxyStep) (*httptest.Server, func() []string) {
+	t.Helper()
+	return scriptProxyTo(t, nil, steps...)
+}
+
+// tunnelBackend is a repository behind a proxy, over TLS, that serves the
+// fixture at every path, and the TLS settings a client trusts it with
+// whatever host the client asked the proxy for.
+func tunnelBackend(t *testing.T) (*httptest.Server, *tls.Config) {
+	t.Helper()
+	// Each response closes its connection, so that each request opens a
+	// tunnel of its own.
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Connection", "close")
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.Certificate())
+	return srv, &tls.Config{RootCAs: pool, ServerName: "example.com"}
+}
+
+// tunnelTo answers a CONNECT with 200 and joins it to backend.
+func tunnelTo(w http.ResponseWriter, backend *httptest.Server) {
+	up, err := net.Dial("tcp", backend.Listener.Addr().String())
+	if err != nil {
+		w.WriteHeader(http.StatusBadGateway)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	conn, brw, err := http.NewResponseController(w).Hijack()
+	if err != nil {
+		up.Close()
+		return
+	}
+	go func() { io.Copy(up, brw.Reader); up.Close() }()
+	io.Copy(conn, up)
+	conn.Close()
+}
+
+// scriptProxyTo is scriptProxy that, with a backend, tunnels a CONNECT it
+// lets through to it.
+func scriptProxyTo(t *testing.T, backend *httptest.Server, steps ...proxyStep) (*httptest.Server, func() []string) {
 	t.Helper()
 	var mu sync.Mutex
 	var seen []string
@@ -56,8 +103,15 @@ func scriptProxy(t *testing.T, steps ...proxyStep) (*httptest.Server, func() []s
 			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
 				conn.Close()
 			}
+		case step.status == tunnelClosed:
+			w.WriteHeader(http.StatusOK)
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				conn.Close()
+			}
 		case step.status != http.StatusOK:
 			w.WriteHeader(step.status)
+		case r.Method == http.MethodConnect && backend != nil:
+			tunnelTo(w, backend)
 		case r.Method == http.MethodConnect:
 			w.WriteHeader(http.StatusForbidden)
 		default:
@@ -70,6 +124,22 @@ func scriptProxy(t *testing.T, steps ...proxyStep) (*httptest.Server, func() []s
 		defer mu.Unlock()
 		return slices.Clone(seen)
 	}
+}
+
+// charsetProxy is the proxy of the tests that run for coursier
+// (HttpURLConnection, "mill") and rules_jvm_external's maven resolver
+// (the JDK's HttpClient, "bazel"): the latter keeps a tunnel's credentials
+// only once a request through it got its response, so its tunnels lead
+// to a repository (#158).
+func charsetProxy(t *testing.T, tool, scheme string, steps ...proxyStep) (*httptest.Server, func() []string, *tls.Config) {
+	t.Helper()
+	if tool != "bazel" || scheme != "https" {
+		p, seen := scriptProxy(t, steps...)
+		return p, seen, nil
+	}
+	backend, cfg := tunnelBackend(t)
+	p, seen := scriptProxyTo(t, backend, steps...)
+	return p, seen, cfg
 }
 
 // proxyCharsetClient is a client of tool ("mill" for coursier's proxy
@@ -127,8 +197,9 @@ func TestProxyCharsetAfterRejection(t *testing.T) {
 		for _, tool := range []string{"mill", "bazel"} {
 			for _, scheme := range []string{"http", "https"} {
 				t.Run(tc.name+" "+tool+" "+scheme, func(t *testing.T) {
-					p, seen := scriptProxy(t, tc.steps...)
+					p, seen, cfg := charsetProxy(t, tool, scheme, tc.steps...)
 					c := proxyCharsetClient(t, tool, p)
+					c.tlsConfig = cfg
 					repo := model.Repository{ID: "corp", URL: scheme + "://repo.example.invalid/m2/"}
 					for _, a := range []string{"a", "b", "c"} {
 						c.Versions(t.Context(), repo, "g", a)
@@ -227,6 +298,11 @@ func TestProxyCharsetNotFromAnotherRequest(t *testing.T) {
 				var once sync.Once
 				var mu sync.Mutex
 				var aAuth []string
+				var backend *httptest.Server
+				var cfg *tls.Config
+				if tool == "bazel" {
+					backend, cfg = tunnelBackend(t)
+				}
 				p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					got := basicHex(r.Header.Get("Proxy-Authorization"))
 					host := r.Host
@@ -247,6 +323,8 @@ func TestProxyCharsetNotFromAnotherRequest(t *testing.T) {
 					case got != utf8:
 						w.Header().Set("Proxy-Authenticate", `Basic realm="p", charset="UTF-8"`)
 						w.WriteHeader(http.StatusProxyAuthRequired)
+					case r.Method == http.MethodConnect && backend != nil:
+						tunnelTo(w, backend)
 					case r.Method == http.MethodConnect:
 						w.WriteHeader(http.StatusForbidden)
 					default:
@@ -260,6 +338,7 @@ func TestProxyCharsetNotFromAnotherRequest(t *testing.T) {
 				t.Cleanup(p.Close)
 				t.Cleanup(free)
 				c := proxyCharsetClient(t, tool, p)
+				c.tlsConfig = cfg
 				done := make(chan error, 1)
 				go func() {
 					_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://a.example.invalid/m2/"}, "g", "a")
@@ -275,7 +354,7 @@ func TestProxyCharsetNotFromAnotherRequest(t *testing.T) {
 				// Another repository's proxy took UTF-8 credentials meanwhile.
 				c.Versions(t.Context(), model.Repository{ID: "corp", URL: scheme + "://b.example.invalid/m2/"}, "g", "a")
 				kept := false
-				c.proxyAsked.Range(func(_, v any) bool { kept = kept || v == true; return true })
+				c.proxyAsked.Range(func(_, v any) bool { kept = kept || v.(*proxyKept).utf8; return true })
 				if !kept {
 					t.Fatalf("the other lookup left no UTF-8 for the proxy")
 				}
@@ -438,6 +517,71 @@ func TestScriptsSettingsProxies(t *testing.T) {
 	}
 	if got := seen()[before:]; len(got) != 0 {
 		t.Errorf("Grape's repository: proxy saw %q, want nothing", got)
+	}
+}
+
+// The Clojure CLI reads its repositories through the settings.xml proxies
+// as JBang does, in ISO-8859-1 after the proxy's first 407, and ignores the
+// JVM's -Dhttp(s).proxyHost; Leiningen uses neither (observed with the
+// Clojure CLI 1.12.8.1686 and Leiningen 2.13.1 through a logging proxy)
+// (#158).
+func TestClojureProxies(t *testing.T) {
+	for _, tc := range []struct {
+		tool, settings, jto string
+		want                []string
+	}{
+		{tool: "clojure", settings: "proxy", want: []string{"", hex.EncodeToString([]byte("u\xe9:p\xe9?"))}},
+		{tool: "clojure", jto: "proxy"},
+		{tool: "leiningen", settings: "proxy"},
+		{tool: "leiningen", jto: "proxy"},
+	} {
+		t.Run(tc.tool+" "+tc.settings+tc.jto, func(t *testing.T) {
+			clearProxyEnv(t)
+			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+			pu, _ := url.Parse(p.URL)
+			home := t.TempDir()
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			if tc.jto != "" {
+				t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost="+pu.Hostname()+" -Dhttp.proxyPort="+pu.Port()+" -Dhttp.nonProxyHosts=")
+			}
+			if tc.settings != "" {
+				writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + pu.Hostname() + "</host><port>" + pu.Port() +
+					"</port><username>ué</username><password>pé€</password></proxy></proxies></settings>"})
+			}
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", "a")
+			if (err != nil) != (tc.want == nil) {
+				t.Fatalf("lookup: %v", err)
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Leiningen's and the Clojure CLI's lookups go through the SOCKS proxy their
+// scripts' options name (LEIN_JVM_OPTS, CLJ_JVM_OPTS), as their JVMs do
+// (observed through a logging SOCKS proxy) (#158).
+func TestClojureSocksProxy(t *testing.T) {
+	for tool, name := range map[string]string{"leiningen": "LEIN_JVM_OPTS", "clojure": "CLJ_JVM_OPTS"} {
+		t.Run(tool, func(t *testing.T) {
+			clearProxyEnv(t)
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, fixture) }))
+			t.Cleanup(origin.Close)
+			o, _ := url.Parse(origin.URL)
+			socks, seen := socksServer(t, o.Host, "")
+			sh, sp, _ := net.SplitHostPort(socks)
+			t.Setenv(name, "-Xmx1g -DsocksProxyHost="+sh+" -DsocksProxyPort="+sp+" -DsocksNonProxyHosts=")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: origin.URL + "/m2/"}, "g", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got := len(seen()); got != 1 {
+				t.Errorf("the SOCKS proxy saw %d connections, want 1", got)
+			}
+		})
 	}
 }
 
@@ -637,34 +781,162 @@ func TestCoursierHTTPSProxyUser(t *testing.T) {
 // credentials a proxy took for the client, apart for plain requests and
 // for tunnels: a later request of the same kind through that proxy sends
 // them at once, for another repository too (observed with JDK 21.0.13 and
-// 25 through a logging proxy that tunnels) (#142). The test proxy's 403 to
-// an accepted CONNECT stands in for a tunnel that worked: the JDK keeps
-// nothing after a refused one, jvmup does.
+// 25 through a logging proxy that tunnels) (#142). It keeps a tunnel's
+// only once a request through it got its response: not after a refused
+// CONNECT (403, 502) or a tunnel that closed (observed the same way)
+// (#158).
 func TestBazelMavenProxyCache(t *testing.T) {
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	latin1 := wireHex(latin1Bytes, wireUser, wirePass)
 	ask, ok := proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK}
+	refused := func(status int) proxyStep { return proxyStep{status: status} }
 	for _, tc := range []struct {
+		name    string
 		schemes []string
 		steps   []proxyStep // the proxy's answers, in order
 		want    []string
 	}{
-		{[]string{"http", "http"}, []proxyStep{ask, ok}, []string{"", latin1, latin1}},
-		{[]string{"https", "https"}, []proxyStep{ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}},
+		{"plain", []string{"http", "http"}, []proxyStep{ask, ok}, []string{"", latin1, latin1}},
+		{"tunnel", []string{"https", "https"}, []proxyStep{ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}},
 		// What one kind took does not go with the other at once.
-		{[]string{"http", "https", "http"}, []proxyStep{ask, ok, ask, ok}, []string{"", latin1, "CONNECT ", "CONNECT " + latin1, latin1}},
-		{[]string{"https", "http", "https"}, []proxyStep{ask, ok, ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "", latin1, "CONNECT " + latin1}},
+		{"plain, tunnel, plain", []string{"http", "https", "http"}, []proxyStep{ask, ok, ask, ok}, []string{"", latin1, "CONNECT ", "CONNECT " + latin1, latin1}},
+		{"tunnel, plain, tunnel", []string{"https", "http", "https"}, []proxyStep{ask, ok, ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "", latin1, "CONNECT " + latin1}},
+		// A refused CONNECT keeps nothing: the next tunnel asks again.
+		{"403", []string{"https", "https"}, []proxyStep{ask, refused(http.StatusForbidden), ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT ", "CONNECT " + latin1}},
+		{"502", []string{"https", "https"}, []proxyStep{ask, refused(http.StatusBadGateway), ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT ", "CONNECT " + latin1}},
+		// Nor does a tunnel that closes before the response: the
+		// resolver's own retry of that lookup (#110) asks again, and what
+		// its tunnel took the next lookup sends at once.
+		{"closed", []string{"https", "https"}, []proxyStep{ask, refused(tunnelClosed), ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}},
+		// A refused plain request is a response: kept.
+		{"plain 403", []string{"http", "http"}, []proxyStep{ask, refused(http.StatusForbidden)}, []string{"", latin1, latin1}},
 	} {
-		t.Run(strings.Join(tc.schemes, " "), func(t *testing.T) {
-			p, seen := scriptProxy(t, tc.steps...)
+		t.Run(tc.name, func(t *testing.T) {
+			backend, cfg := tunnelBackend(t)
+			p, seen := scriptProxyTo(t, backend, tc.steps...)
 			c := proxyCharsetClient(t, "bazel", p)
+			c.tlsConfig = cfg
 			for i, scheme := range tc.schemes {
 				id := fmt.Sprintf("r%d", i)
 				c.Versions(t.Context(), model.Repository{ID: id, URL: scheme + "://" + id + ".example.invalid/m2/"}, "g", "a")
 			}
 			if got := seen(); !slices.Equal(got, tc.want) {
 				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A proxy that rejects, late, the kept credentials one request sent drops
+// only those from the JDK's HttpClient: credentials another request had
+// taken meanwhile, in another charset, stay and go at once with the next
+// request (rules_jvm_external's maven resolver). HttpURLConnection
+// (coursier) tries the proxy's entry again with the rejected request, so
+// the proxy rejects the new credentials too and the next request asks
+// again; jvmup drops them at once. Observed with JDK 21.0.13 and 25
+// through a logging proxy that holds one repository's request until
+// another request had new credentials taken (#158).
+func TestProxyLateRejectionKeepsAnotherRequests(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	latin1, utf8 := wireHex(latin1Bytes, wireUser, wirePass), wireHex(utf8Bytes, wireUser, wirePass)
+	for _, tc := range []struct {
+		tool, scheme string
+		want         string // what the next request carries first
+	}{
+		{"bazel", "http", utf8},
+		{"bazel", "https", "CONNECT " + utf8},
+		{"mill", "http", ""},
+		{"mill", "https", "CONNECT "},
+	} {
+		t.Run(tc.tool+" "+tc.scheme, func(t *testing.T) {
+			aSeen, release := make(chan struct{}), make(chan struct{})
+			var aOnce, releaseOnce sync.Once
+			free := func() { releaseOnce.Do(func() { close(release) }) }
+			var held atomic.Bool
+			var mu sync.Mutex
+			var cSeen []string
+			var backend *httptest.Server
+			var cfg *tls.Config
+			if tc.scheme == "https" {
+				backend, cfg = tunnelBackend(t)
+			}
+			ask := func(w http.ResponseWriter, challenge string) {
+				w.Header().Set("Proxy-Authenticate", challenge)
+				w.WriteHeader(http.StatusProxyAuthRequired)
+			}
+			p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				got := basicHex(r.Header.Get("Proxy-Authorization"))
+				host := r.Host
+				if r.Method != http.MethodConnect {
+					host = r.URL.Host
+				}
+				if strings.HasPrefix(host, "c.") {
+					mu.Lock()
+					cSeen = append(cSeen, got)
+					mu.Unlock()
+				}
+				switch {
+				case got == "":
+					ask(w, `Basic realm="p"`)
+					return
+				case strings.HasPrefix(host, "a."):
+					held.Store(true)
+					aOnce.Do(func() { close(aSeen) })
+					<-release
+					ask(w, `Basic realm="p"`)
+					return
+				case strings.HasPrefix(host, "b.") && held.Load() && got == latin1:
+					// The kept credentials, rejected: the proxy asks for UTF-8.
+					ask(w, `Basic realm="p", charset="UTF-8"`)
+					return
+				}
+				switch {
+				case r.Method == http.MethodConnect && backend != nil:
+					tunnelTo(w, backend)
+				default:
+					fmt.Fprint(w, fixture)
+				}
+			}))
+			t.Cleanup(p.Close)
+			t.Cleanup(free)
+			c := proxyCharsetClient(t, tc.tool, p)
+			c.tlsConfig = cfg
+			repo := func(host string) model.Repository {
+				return model.Repository{ID: "corp", URL: tc.scheme + "://" + host + ".example.invalid/m2/"}
+			}
+			// The proxy takes ISO-8859-1 credentials.
+			if _, err := c.Versions(t.Context(), repo("b"), "g", "first"); err != nil {
+				t.Fatal(err)
+			}
+			done := make(chan error, 1)
+			go func() {
+				_, err := c.Versions(t.Context(), repo("a"), "g", "a")
+				done <- err
+			}()
+			select {
+			case <-aSeen:
+			case err := <-done:
+				t.Fatalf("the held lookup ended first: %v", err)
+			case <-time.After(10 * time.Second):
+				t.Fatal("the held lookup did not reach the proxy")
+			}
+			// Meanwhile the proxy rejects them for another lookup, which
+			// has UTF-8 ones taken.
+			if _, err := c.Versions(t.Context(), repo("b"), "g", "second"); err != nil {
+				t.Fatal(err)
+			}
+			free()
+			if err := <-done; err == nil {
+				t.Fatal("the held lookup passed, want the proxy's 407")
+			}
+			c.Versions(t.Context(), repo("c"), "g", "c")
+			mu.Lock()
+			defer mu.Unlock()
+			want := strings.TrimPrefix(tc.want, "CONNECT ")
+			if len(cSeen) == 0 || cSeen[0] != want {
+				t.Errorf("the next lookup carried %q first, want %q", cSeen, want)
 			}
 		})
 	}

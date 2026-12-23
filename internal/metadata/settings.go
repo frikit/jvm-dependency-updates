@@ -1946,16 +1946,20 @@ func (s *settings) readProxies(opts Options, home string) error {
 		s.proxies = jvmProxies(props, tool)
 	}
 	s.socksForProxy = opts.Tool == "gradle"
-	if opts.Tool == "scripts" {
-		// JBang (0.145.0, MIMA 3.0.3) and Kotlin scripts (2.5.0) resolve
+	switch opts.Tool {
+	case "scripts", "clojure":
+		// JBang (0.145.0, MIMA 3.0.3), Kotlin scripts (2.5.0) and the
+		// Clojure CLI (1.12.8.1686, tools.deps 0.33 over MIMA) resolve
 		// with maven-resolver over Apache HttpClient, through the
 		// settings.xml proxies, as Maven's native transport does: the
 		// credentials after the proxy's first 407, an http proxy for https
-		// repositories too. Neither uses the JVM's -Dhttp(s).proxyHost,
-		// from JAVA_TOOL_OPTIONS or from their launchers' JBANG_JAVA_OPTIONS
-		// and JAVA_OPTS (observed through a logging proxy) (#142). Their
-		// plain sockets take the JVM's -DsocksProxyHost, as Maven's do
-		// (not checked). Grape's repositories keep the JVM's proxies
+		// repositories too. None uses the JVM's -Dhttp(s).proxyHost, from
+		// JAVA_TOOL_OPTIONS or from their launchers' JBANG_JAVA_OPTIONS
+		// and JAVA_OPTS (observed through a logging proxy) (#142, #158).
+		// Their plain sockets take the JVM's -DsocksProxyHost, as Maven's
+		// do, also to a settings.xml proxy (observed with JBang 0.145.0,
+		// Kotlin 2.5.0 and the Clojure CLI 1.12.8.1686 through a logging
+		// SOCKS proxy) (#158). Grape's repositories keep the JVM's proxies
 		// (ivyProxies).
 		s.proxies, s.httpForHTTPS, s.socksForProxy = nil, true, true
 		if !s.proxyEnv {
@@ -1966,6 +1970,17 @@ func (s *settings) readProxies(opts Options, home string) error {
 			if d, ok := jvmSocketProxy(props); ok {
 				s.proxies = append(s.proxies, d)
 			}
+		}
+	case "leiningen":
+		// Leiningen (2.13.1) takes its HTTP proxy only from http_proxy,
+		// which jvmup's environment proxy covers: neither settings.xml
+		// proxies nor the JVM's -Dhttp(s).proxyHost (observed through a
+		// logging proxy). Its plain sockets take the JVM's
+		// -DsocksProxyHost, as maven-resolver's do (observed with a logging
+		// SOCKS proxy) (#158).
+		s.proxies, s.socksForProxy = nil, true
+		if d, ok := jvmSocketProxy(props); ok && !s.proxyEnv {
+			s.proxies = []proxyDef{d}
 		}
 	}
 	return nil

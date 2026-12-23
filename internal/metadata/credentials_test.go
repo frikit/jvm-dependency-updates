@@ -76,6 +76,9 @@ func TestMain(m *testing.M) {
 	mavenrcSystemFiles = func(string) []string { return nil }
 	// And the system file of Ant's launcher (HOME is a folder of its own).
 	antSystemConf = ""
+	// The developer's sbt runner does not decide the order of sbt's
+	// variables (#158).
+	sbtRunnerVersion = func(string) string { return "" }
 	// The tests give the pin's JVM the home they set up.
 	accountHome = func(home string) (string, bool) { return home, true }
 	for _, kv := range os.Environ() {

@@ -799,7 +799,7 @@ func TestBazelLatin1Env(t *testing.T) {
 func TestBazelRoutes(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "CS_MAVEN_HOME", "MAVEN_HOME",
-		"SCALA_CLI_CONFIG", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_OPTS", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS",
+		"SCALA_CLI_CONFIG", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "COURSIER_OPTS", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS",
 		"COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "JAVA_HOME", "RJE_COURSIER_USE_JAVA_HOME")
 	t.Setenv("PATH", "")
 	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
@@ -837,6 +837,13 @@ func TestBazelRoutes(t *testing.T) {
 		{name: "coursier 3.1: no scheme stops the rule", rje: "3.1", env: map[string]string{"https_proxy": "127.0.0.1:3128"}, u: central,
 			want: "error: rules_jvm_external 3.1 stops: https_proxy has no scheme (://)"},
 		{name: "coursier before 3.2: no COURSIER_OPTS", rje: "3.1", env: map[string]string{"COURSIER_OPTS": "-Dhttps.proxyHost=o.example"}, u: central, want: ""},
+		// The JVM reads _JAVA_OPTIONS after its command line, and Bazel's
+		// client passes it on (#158).
+		{name: "coursier: _JAVA_OPTIONS wins over COURSIER_OPTS and https_proxy", env: map[string]string{"COURSIER_OPTS": "-Dhttps.proxyHost=o.example",
+			"https_proxy": "http://127.0.0.1:3128", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example -Dhttps.proxyPort=1"}, u: central,
+			want: "http://late.example:1 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "coursier: --repo_env _JAVA_OPTIONS", files: map[string]string{".bazelrc": "common --repo_env=_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://r.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
 		{name: "coursier on Bazel 7: UTF-8 read as ISO-8859-1", files: map[string]string{".bazelversion": "7.7.3"}, env: map[string]string{"http_proxy": "http://usér:päss@127.0.0.1:3128"}, u: plain,
 			want: "http://us%C3%83%C2%A9r:p%C3%83%C2%A4ss@127.0.0.1:3128 from -Dhttp.proxyHost (http_proxy, through rules_jvm_external)"},
 		{name: "coursier on Bazel 8: unchanged", files: map[string]string{".bazelversion": "8.9.0"}, env: map[string]string{"http_proxy": "http://usér:päss@127.0.0.1:3128"}, u: plain,
@@ -892,6 +899,13 @@ func TestBazelRoutes(t *testing.T) {
 		{name: "gradle 7.2: the shell's JDK_JAVA_OPTIONS", rje: "7.2", resolver: "gradle", env: map[string]string{"JDK_JAVA_OPTIONS": "-Dhttps.proxyHost=j.example"},
 			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=\n"}, u: central,
 			want: "http://j.example:443 from -Dhttps.proxyHost (JDK_JAVA_OPTIONS)"},
+		// The pin's JVM reads the shell's _JAVA_OPTIONS after its command
+		// line (#158).
+		{name: "maven 7.2: the shell's _JAVA_OPTIONS wins", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyPort=1", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example"},
+			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://late.example:1 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "gradle 7.2: the shell's _JAVA_OPTIONS wins", rje: "7.2", resolver: "gradle", env: map[string]string{"JDK_JAVA_OPTIONS": "-Dhttps.proxyHost=j.example", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example"}, u: central,
+			want: "http://late.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unix && runtime.GOOS == "windows" {

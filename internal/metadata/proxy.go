@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // proxyDef is a proxy the build tool would use for repositories of one
@@ -492,30 +494,57 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
-		// after the java launcher's JDK_JAVA_OPTIONS.
+		// after the java launcher's JDK_JAVA_OPTIONS; the JVM reads
+		// _JAVA_OPTIONS after its command line. Bazel's client keeps all
+		// three in the environment it passes on, while its own server
+		// ignores them (blaze.cc in 8.4.2) (#158).
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
+		env("_JAVA_OPTIONS")
 	case "sbt":
 		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
 		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).
 		env("JDK_JAVA_OPTIONS")
-		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
+		// The runner puts JAVA_OPTS with .jvmopts appended first, then the
+		// -D options of .sbtopts and of the global sbtopts file, which it
+		// reads in that order, then SBT_OPTS (from the scripts of 1.9.6,
+		// 1.11.7 and 1.12.0, run with a java that prints its arguments).
+		// sbt.bat (1.12.0) puts JAVA_OPTS and .jvmopts, then the first of
+		// .sbtopts, SBT_OPTS and conf/sbtconfig.txt (from the script; not
+		// run on Windows) (#158).
+		env("JAVA_OPTS")
+		file(".jvmopts")
 		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
-		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
+		hasSbtopts := projectDir != "" && err == nil
+		global := func() {
 			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
 				path(f, f)
 			}
 		}
-		file(".jvmopts")
-		file(".sbtopts")
-		env("JAVA_OPTS")
-		env("SBT_OPTS")
-		// The runner (sbt and sbt.bat from 1.12.0) then puts the words of
-		// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS on java's command line
-		// again, after SBT_OPTS, so they win over it (1.9.9 to 1.11.7 put
-		// only JAVA_TOOL_OPTIONS there; from the scripts) (#142).
-		env("JAVA_TOOL_OPTIONS")
-		env("JDK_JAVA_OPTIONS")
+		switch {
+		case runtime.GOOS != "windows":
+			file(".sbtopts")
+			global()
+			env("SBT_OPTS")
+		case hasSbtopts:
+			file(".sbtopts")
+		case getenv("SBT_OPTS") != "":
+			env("SBT_OPTS")
+		default:
+			global()
+		}
+		// The runner then puts the words of JAVA_TOOL_OPTIONS (sbt and
+		// sbt.bat from 1.9.7) and JDK_JAVA_OPTIONS (from 1.12.0) on java's
+		// command line again, after SBT_OPTS, so they win over it (from
+		// the scripts of 1.9.6, 1.9.7, 1.11.7 and 1.12.0) (#142, #158).
+		// Without the runner's version jvmup takes the latest.
+		runner := sbtRunnerVersion(runtime.GOOS)
+		if runner == "" || version.Compare(runner, "1.9.7") >= 0 {
+			env("JAVA_TOOL_OPTIONS")
+		}
+		if runner == "" || version.Compare(runner, "1.12.0") >= 0 {
+			env("JDK_JAVA_OPTIONS")
+		}
 		env("_JAVA_OPTIONS")
 	case "mill":
 		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with
@@ -586,10 +615,26 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
 			set(strings.Fields(getenv(name)), name)
 		}
+	case "leiningen", "clojure":
+		// The JVM that resolves, for its SOCKS proxy: the lein script puts
+		// LEIN_JVM_OPTS on its command line unquoted (2.13.1), the clojure
+		// script CLJ_JVM_OPTS (1.12.8.1686), after JDK_JAVA_OPTIONS; the
+		// JVM reads _JAVA_OPTIONS last (#158).
+		env("JDK_JAVA_OPTIONS")
+		own := "LEIN_JVM_OPTS"
+		if tool == "clojure" {
+			own = "CLJ_JVM_OPTS"
+		}
+		addJVMProperties(props, strings.Fields(getenv(own)), own)
+		env("_JAVA_OPTIONS")
 	case "scripts":
 		// The JVMs of JBang and Kotlin scripts, for their SOCKS proxy: the
 		// variables every java launcher reads. JBANG_JAVA_OPTIONS and
-		// kotlinc's JAVA_OPTS are each read by one of them only (#142).
+		// kotlinc's JAVA_OPTS are each read by one of them only, and the
+		// repositories of a scripts build are not told apart by runner, so
+		// neither is read (#142): a SOCKS proxy only there is missed
+		// (observed with JBang 0.145.0, whose jbang.ps1 also passes
+		// JBANG_JAVA_OPTIONS as one argument) (#158).
 		env("JDK_JAVA_OPTIONS")
 		env("_JAVA_OPTIONS")
 	case "gradle":
@@ -1055,6 +1100,66 @@ var etcSbtopts = []string{"/etc/sbt/sbtopts", "/opt/homebrew/etc/sbtopts", "/usr
 
 // lookPath finds a command on PATH; tests replace it.
 var lookPath = exec.LookPath
+
+// SbtSystemProperties returns the -D system properties the JVM that sbt's
+// runner starts in projectDir has, as far as jvmup can see them, in the
+// runner's order (jvmProxyProperties), for the values a build reads
+// before jvmup's plugin runs.
+func SbtSystemProperties(projectDir, home string) map[string]string {
+	props := map[string]string{}
+	for k, p := range jvmProxyProperties("sbt", projectDir, home, os.Getenv) {
+		props[k] = p.value
+	}
+	return props
+}
+
+// sbtRunnerVersion is the version of sbt's runner script on PATH (sbt.bat
+// on Windows), "" when jvmup cannot tell; tests replace it.
+var sbtRunnerVersion = readSbtRunnerVersion
+
+var (
+	// sbtRunnerVersionLine is the line of a released runner script that
+	// names its version: declare init_sbt_version=1.12.0 in sbt, set
+	// init_sbt_version=1.12.0 in sbt.bat (a script from sbt's sources says
+	// _to_be_replaced).
+	sbtRunnerVersionLine = regexp.MustCompile(`(?mi)^[ \t]*(?:declare[ \t]+|set[ \t]+)?init_sbt_version=([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.\-]*)`)
+	// sbtRunnerExec is the line of a wrapper that runs another script,
+	// as Homebrew's bin/sbt runs libexec/bin/sbt.
+	sbtRunnerExec = regexp.MustCompile(`(?m)\bexec[ \t]+"([^"$]+)"`)
+)
+
+// readSbtRunnerVersion reads the version of the runner script that sbt on
+// PATH (sbt.bat on Windows) is, from its init_sbt_version line, following
+// one wrapper that execs another script by its absolute path. The runner's
+// version, not the build's sbt.version, decides which variables it puts
+// on java's command line (#158).
+func readSbtRunnerVersion(goos string) string {
+	name := "sbt"
+	if goos == "windows" {
+		name = "sbt.bat"
+	}
+	p, err := lookPath(name)
+	if err != nil {
+		return ""
+	}
+	for range 2 {
+		f, err := os.Open(p)
+		if err != nil {
+			return ""
+		}
+		data, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+		f.Close()
+		if m := sbtRunnerVersionLine.FindSubmatch(data); m != nil {
+			return string(m[1])
+		}
+		m := sbtRunnerExec.FindSubmatch(data)
+		if m == nil || !filepath.IsAbs(string(m[1])) {
+			return ""
+		}
+		p = string(m[1])
+	}
+	return ""
+}
 
 // globalSbtopts returns the global options files the sbt launcher reads
 // before the project's .sbtopts. The launcher script (of sbt 1.13 and 2.1) reads

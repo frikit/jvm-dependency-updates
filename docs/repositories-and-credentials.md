@@ -1788,7 +1788,8 @@ own, and jvmup sends it the same way: see
   `jeka.repos.<name>=<url>`. A username or a password alone is sent too,
   as JeKa sends Basic authentication unless both are blank. For repository
   settings jvmup reads JeKa's sources, highest first:
-  * Java system properties: `-D` options in `JEKA_OPTS` (which the `jeka`
+  * Java system properties: `-D` options in `_JAVA_OPTIONS` (which the
+    JVM reads after its command line), `JEKA_OPTS` (which the `jeka`
     launcher passes to Java as one argument), `JDK_JAVA_OPTIONS` and
     `JAVA_TOOL_OPTIONS`, in that order, and over them the `-Dname=value`
     options of the `jeka.cmd._append*` properties, which JeKa appends to
@@ -1833,7 +1834,8 @@ own, and jvmup sends it the same way: see
 * **bld.** For a repository the build names (`repository("corp")`), its URL
   `bld.repo.<name>` and `bld.repo.<name>.username` and `.password`, from
   the sources the build's `properties()` has, highest first:
-  * Java system properties: the `-D` options of `bld.javaOptions` in
+  * Java system properties: the `-D` options of `_JAVA_OPTIONS` (which
+    the JVM reads after its command line), of `bld.javaOptions` in
     `lib/bld/bld-wrapper.properties`, `JDK_JAVA_OPTIONS` and
     `JAVA_TOOL_OPTIONS`. jvmup cannot see the `./bld` command line, whose
     `-D` options the wrapper passes to the build's JVM. Put them in
@@ -2587,7 +2589,7 @@ compared without case, so `mill-$MILL_VERSION` that a file system ignoring
 case, as macOS and Windows do by default, finds as `Mill-1.4.1` is such a
 path), when the text around it is 6 characters
 or more in all, and the text on each side of it on its own when that is 6
-characters or more) or a
+characters or more), `_JAVA_OPTIONS` or a
 `systemProp.` set them)
 and, for Gradle, Gradle properties (`findProperty(...)`, `property(...)`,
 `providers.gradleProperty(...)`, `properties["..."]`, `extra["..."]`,
@@ -2746,8 +2748,9 @@ whose coursier reads them:
   [proxies](#proxies);
 * Pants: `-D` options in `[coursier].jvm_options`; the variables do not
   reach its coursier (see [Pants](#coursiers-proxy-setup) below);
-* Bazel: `-D` options in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
-  `COURSIER_OPTS`, as rules_jvm_external's repository rule sees them (see
+* Bazel: `-D` options in `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `COURSIER_OPTS` and `_JAVA_OPTIONS`, as rules_jvm_external's repository
+  rule sees them (see
   [Bazel](#bazel) below; checked with rules_jvm_external
   4.5, 5.3 and 6.7, whose coursier is 2.0.16, 2.1.2 and 2.1.24);
 * scala-cli: `-D` options in `.scala-jvmopts`, the `java.properties` of
@@ -2955,7 +2958,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `|` (expansions such as `$HOME` stay as written); `JAVA_OPTS` does not
     count; `ANT_OPTS` as the files
     Ant's launcher runs first leave it: `/etc/ant.conf` (only without
-    `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
+    `ANT_HOME`, or with `/usr/share/ant`; Homebrew's `ant` wrapper sets
+    only `JAVA_HOME`, so it reads the file too, from the formula of Ant
+    1.10.18), `~/.ant/ant.conf` and
     `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
     `%HOMEDRIVE%%HOMEPATH%` and `%USERPROFILE%` on Windows (the scripts of
     Ant 1.10.15), read as Maven's rc files are, plain assignments only,
@@ -2986,15 +2991,27 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `>` and, in `startGroovy.bat`, `!` are not followed (from the scripts
     of Ant 1.10.15 and Groovy 6.0.1 and the JDK 21 source; not run on
     Windows);
-  * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
-    `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
-    `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
-    `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
-    set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
-    `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
+  * sbt: `JAVA_OPTS`, `.jvmopts` (which the runner appends to it),
+    `.sbtopts`, the global `sbtopts` (the first that exists of
+    `$SBT_ETC_FILE`, `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or
+    Homebrew's `etc/sbtopts`, else `conf/sbtopts` in the sbt
+    installation), which the runner reads after `.sbtopts`, so it wins,
+    and `SBT_OPTS` (from the scripts of 1.9.6, 1.11.7 and 1.12.0, run with
+    a `java` that prints its arguments). `sbt.bat` takes, after
+    `JAVA_OPTS` and `.jvmopts`, only the first of `.sbtopts`, `SBT_OPTS`
+    and `conf/sbtconfig.txt` (from the 1.12.0 script; not run on Windows).
+    Then come `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
-    `java`'s command line after `SBT_OPTS`, so they win over it (1.9.9 to
-    1.11.7 put only `JAVA_TOOL_OPTIONS` there; from the scripts);
+    `java`'s command line after `SBT_OPTS`, so they win over it. Runners
+    1.9.7 to 1.11.7 put only `JAVA_TOOL_OPTIONS` there, and earlier ones
+    neither, so `SBT_OPTS` wins over both (from the scripts of 1.9.6,
+    1.9.7, 1.11.7 and 1.12.0, run with a `java` that prints its
+    arguments). The runner's version is not the build's `sbt.version`:
+    jvmup reads it from the `init_sbt_version` line of the `sbt` on `PATH`
+    (`sbt.bat` on Windows), following a wrapper that runs another script
+    as Homebrew's does, and takes the latest when it cannot tell. The
+    system properties an sbt build reads before jvmup's plugin runs are
+    masked in the same order;
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
@@ -3054,7 +3071,36 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
     the same. Their connections take the JVM's `-DsocksProxyHost` from
     `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
-    do (not checked).
+    do, to the repository and to a `settings.xml` proxy alike, with the
+    host name resolved first (observed with JBang 0.145.0 and Kotlin
+    2.5.0 through a logging SOCKS proxy). `-DsocksProxyHost` in
+    `JBANG_JAVA_OPTIONS` sends JBang's connections through SOCKS too
+    (observed with 0.145.0), and kotlinc's `JAVA_OPTS` would do so for
+    Kotlin scripts, but jvmup reads neither: each reaches only one of the
+    two runners, and jvmup does not tell a scripts build's repositories
+    apart by runner. With a SOCKS proxy set only there, jvmup connects
+    directly; set it in `JAVA_TOOL_OPTIONS` instead. On Windows,
+    `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java` as one argument
+    (0.145.0), so the JVM reads it as a single option, while `jbang` and
+    `jbang.cmd` split it at white space;
+  * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
+    resolves with maven-resolver over Apache HttpClient through the
+    `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
+    `https` repositories too, with the credentials once the proxy answered
+    407, in ISO-8859-1, and ignores `-Dhttp(s).proxyHost` from
+    `JAVA_TOOL_OPTIONS` (observed through a logging proxy);
+  * Leiningen: none. Leiningen (2.13.1) ignores `settings.xml` proxies and
+    `-Dhttp(s).proxyHost`, and takes its proxy only from `http_proxy`
+    (lower case), also for `https` repositories (observed through a
+    logging proxy). Leiningen sends the URL's user and password as
+    written, without percent-decoding, in ISO-8859-1 and only after a 407;
+    jvmup takes the proxy variables as described at the start of this
+    section, so it sends them decoded, in UTF-8, at once. Leiningen and the
+    Clojure CLI take `-DsocksProxyHost` as JBang does (observed through a
+    logging SOCKS proxy), from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+    then the variable their script puts on `java`'s command line unquoted
+    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI;
+    from the scripts), then `_JAVA_OPTIONS`.
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -3478,6 +3524,11 @@ coursier's `coursier.jar` with `java -jar`, adding `COURSIER_OPTS` (from
 3.2) and JVM options it makes of the proxy variables (evaluated with
 Bazel 9.3.3 for rules_jvm_external 2.9, 3.1, 4.1, 4.2, 4.3, 5.0 and 7.3,
 and checked through a logging proxy with 4.5, 5.0, 5.3, 6.0 and 6.7).
+`_JAVA_OPTIONS` of the repository rule's environment wins over all of
+them, as the JVM reads it after its command line; Bazel's client passes
+it on, as it does `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS`, and only
+its own server ignores the three (`blaze.cc` in 8.4.2; not run through
+Bazel).
 jvmup reads the rules_jvm_external version from `bazel_dep` and
 `single_version_override` in `MODULE.bazel`, or from the `http_archive`
 (`strip_prefix` or URL) or `git_repository` (`tag`) of `WORKSPACE`, and
@@ -3634,7 +3685,7 @@ version it no longer selects when it next resolves; observed with
 jvmup. jvmup keeps the version such a lock file selects; when it is above
 the root module's `bazel_dep`, it warns with both versions, as it cannot
 tell a raise from another module from a stale lock file. Command-line options are not seen. `-Dscala-cli.config` in
-`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `COURSIER_OPTS` names the
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS` names the
 scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
@@ -3673,7 +3724,8 @@ proxy and repository):
   that is `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` of the shell, and
   from 6.8 the repository rule's `JDK_JAVA_OPTIONS`, of which only the
   first word counts (rules_jvm_external puts it unquoted on the command
-  line, so a second word stops the pin). jvmup uses these, the gradle
+  line, so a second word stops the pin), then the shell's
+  `_JAVA_OPTIONS`, which the JVM reads last. jvmup uses these, the gradle
   resolver's with Gradle's proxy rules. The maven resolver uses no SOCKS
   proxy and answers a proxy's 407 only from the `~/.netrc` entry of the
   proxy's host (its `account`, else its login, as the user); the JDK
@@ -3709,8 +3761,17 @@ proxy and repository):
   it sends them at once, also for another repository (observed with JDK
   21 and 25 through a logging proxy that tunnels). jvmup does the same.
   The JDK keeps a tunnel's credentials only once a request through it got
-  its response; jvmup keeps them too after a refused CONNECT, as for
-  `HttpURLConnection`.
+  its response, not after a refused CONNECT (403, 502) or a tunnel that
+  closed before it, and so does jvmup. When the proxy rejects credentials
+  the client kept, it drops only those: credentials another request had
+  taken meanwhile stay and go at once with the next request (observed
+  with JDK 21 and 25 through a logging proxy that rejects one
+  repository's request late). `HttpURLConnection` (coursier) tries the
+  proxy's current entry again with the rejected request and drops it when
+  the proxy rejects that too (observed the same way), and Apache
+  HttpClient (Maven's native transport) drops its entry for the proxy
+  whichever credentials were rejected (`authFailed` in 4.5.14). jvmup
+  does the same.
   The gradle resolver keeps them per repository, as Maven's native
   transport does.
 

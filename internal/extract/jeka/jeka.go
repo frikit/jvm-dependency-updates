@@ -82,13 +82,15 @@ type extractor struct {
 
 // readSystemProperties reads the Java system properties the environment
 // gives the JeKa JVM: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, then JEKA_OPTS,
-// which the jeka launchers pass to java as one argument.
+// which the jeka launchers pass to java as one argument, then
+// _JAVA_OPTIONS, which the JVM reads after its command line (#158).
 func (x *extractor) readSystemProperties() {
 	lookup := func(k string) (string, bool) { v, ok := x.env[k]; return v, ok }
 	x.sysprops, _ = extract.LauncherProperties(lookup)
 	if opts := x.env["JEKA_OPTS"]; opts != "" {
 		extract.SystemProperties(x.sysprops, []string{opts})
 	}
+	extract.AddJavaOptions(x.sysprops, lookup)
 }
 
 // readAppended adds the -D options of the jeka.cmd._append* properties,
