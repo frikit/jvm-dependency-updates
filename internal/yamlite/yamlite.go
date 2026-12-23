@@ -97,7 +97,11 @@ func (n *Node) Null() bool {
 	return n == nil || n.Kind == Scalar && !n.Quoted && (n.Value == "" || n.Value == "~" || n.Value == "null")
 }
 
-// Error is a parse error with its line.
+// Error is a parse error with its line. Msg names the problem and never
+// repeats the text of the line, a key included, as a value cut wrong may be
+// a password ("password: > S3cretPw", "{user, S3cretPw, S3cretPw}"). It
+// quotes at most the indicators the syntax gives a meaning ('@', ']', the x
+// of \x), each one of a fixed set (#210).
 type Error struct {
 	Line int
 	Msg  string
@@ -598,6 +602,9 @@ func startsBlock(text string) bool {
 	return ok || isItem(text) || emptyKey(text) || explicit(text)
 }
 
+// msgDuplicateKey does not name the key (Error).
+const msgDuplicateKey = "duplicate key"
+
 // complexKey is the error for a map key at line num that is not a scalar.
 func (p *parser) complexKey(num int) error {
 	if p.libyaml {
@@ -679,7 +686,7 @@ func (p *parser) mapping(indent int) (*Node, error) {
 				}
 			}
 			if seen[k.Value] && !p.dupes {
-				return nil, &Error{num, fmt.Sprintf("duplicate key %q", k.Value)}
+				return nil, &Error{num, msgDuplicateKey}
 			}
 			seen[k.Value] = true
 			n.Entries = append(n.Entries, Entry{Key: k.Value, Line: num, Value: v, KeyQuoted: k.Quoted})
@@ -700,7 +707,7 @@ func (p *parser) mapping(indent int) (*Node, error) {
 		}
 		quoted := l.text[0] == '"' || l.text[0] == '\''
 		if seen[key] && !p.dupes {
-			return nil, &Error{l.num, fmt.Sprintf("duplicate key %q", key)}
+			return nil, &Error{l.num, msgDuplicateKey}
 		}
 		seen[key] = true
 		p.pos++
@@ -1507,7 +1514,7 @@ func unquote(s string) (string, error) {
 			b.WriteRune(rune(r))
 			i += n
 		default:
-			return "", fmt.Errorf("unknown escape \\%c", e)
+			return "", errors.New("unknown escape")
 		}
 	}
 	return b.String(), nil
@@ -1684,7 +1691,7 @@ func (f *flow) parse() (*Node, error) {
 				return nil, f.err("flow map keys must be scalars")
 			}
 			if seen[k.Value] && !f.dupes {
-				return nil, f.err(fmt.Sprintf("duplicate key %q", k.Value))
+				return nil, f.err(msgDuplicateKey)
 			}
 			seen[k.Value] = true
 			f.space()
@@ -1833,7 +1840,7 @@ func (p *parser) blockScalar(num int, header string, indent int) (*Node, error) 
 		case c >= '1' && c <= '9' && width == 0:
 			width = indent + int(c-'0')
 		default:
-			return nil, &Error{num, "bad block scalar header " + header}
+			return nil, &Error{num, "bad block scalar header"}
 		}
 	}
 	// body are its lines without the indentation, "" for a blank one, and
