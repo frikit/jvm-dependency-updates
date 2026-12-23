@@ -15,6 +15,10 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 )
 
+// hash is a SHA-256 checksum, as registryFileHashes holds them: Bazel
+// crashes at another value (#157).
+const hash = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
 // Module resolution can raise rules_jvm_external above the root's
 // bazel_dep when another module asks for a later version; MODULE.bazel.lock
 // records the version Bazel selected (checked with bazel mod graph on Bazel
@@ -32,12 +36,12 @@ maven.install(artifacts = ["a:b:1"])
 		var b strings.Builder
 		b.WriteString(`{"lockFileVersion": 28, "registryFileHashes": {`)
 		for _, v := range []string{"4.4.2", "6.7", "7.1"} {
-			b.WriteString(`"https://bcr.bazel.build/modules/rules_jvm_external/` + v + `/MODULE.bazel": "aa", `)
+			b.WriteString(`"https://bcr.bazel.build/modules/rules_jvm_external/` + v + `/MODULE.bazel": "` + hash + `", `)
 		}
 		for _, v := range selected {
-			b.WriteString(`"https://registry.example/modules/rules_jvm_external/` + v + `/source.json": "bb", `)
+			b.WriteString(`"https://registry.example/modules/rules_jvm_external/` + v + `/source.json": "` + hash + `", `)
 		}
-		b.WriteString(`"https://bcr.bazel.build/modules/bazel_skylib/1.8.1/source.json": "cc"}, "moduleExtensions": {}}`)
+		b.WriteString(`"https://bcr.bazel.build/modules/bazel_skylib/1.8.1/source.json": "` + hash + `"}, "moduleExtensions": {}}`)
 		return b.String()
 	}
 	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"name": "", "version": "", "deps": {"rules_jvm_external": "rules_jvm_external@7.1", "dep": "dep@_"}},
@@ -93,6 +97,10 @@ maven.install(artifacts = ["a:b:1"])
 			t.Setenv("USE_BAZEL_VERSION", bazel)
 			files := map[string]string{"MODULE.bazel": tc.module, "dep/MODULE.bazel": depModule}
 			if tc.want == "5.3" {
+				// Bazel 9 reads no WORKSPACE, Bazel 8 with --enable_workspace
+				// (#157).
+				t.Setenv("USE_BAZEL_VERSION", "8.9.0")
+				files[".bazelrc"] = "common --enable_workspace\n"
 				files["WORKSPACE"] = `http_archive(name = "rules_jvm_external", strip_prefix = "rules_jvm_external-5.3", url = "https://example.com/rje-5.3.tar.gz")
 load("@rules_jvm_external//:defs.bzl", "maven_install")
 maven_install(artifacts = ["a:b:1"])
@@ -128,10 +136,10 @@ maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
 	registry := func(schema int, selected string) string {
-		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/%s/source.json": "bb"}}`, schema, selected)
+		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/%s/source.json": "`+hash+`"}}`, schema, selected)
 	}
 	const graph = `{"lockFileVersion": 6, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`
-	const unversioned = `{"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const unversioned = `{"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
 	const bazelDep = "the rules_jvm_external version is the root module's bazel_dep"
 	notKnown := func(shown string, schema int) string {
 		return fmt.Sprintf("the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel reads this lock file's schema (lockFileVersion %d): "+
@@ -159,7 +167,7 @@ maven.install(artifacts = ["a:b:1"])
 		{name: "a track with candidates and an older schema", bazel: "8.*", lock: registry(24, "7.1"), want: "6.7",
 			warning: "MODULE.bazel.lock is not of the schema Bazel 8.* reads (lockFileVersion 24, not 28 or later), so Bazel does not use it; " + bazelDep},
 		{name: "a track and its newest schema", bazel: "9.x", lock: registry(28, "7.1"), want: "7.1", warning: notKnown("9.x", 28)},
-		{name: "a track jvmup knows no release of", bazel: "6.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("6.x", 13)},
+		{name: "a track jvmup knows no release of", bazel: "10.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("10.x", 13)},
 		{name: "a fork's track", bazel: "fork/8.x", lock: registry(13, "7.1"), want: "7.1", warning: notKnown("fork/8.x", 13)},
 		// Bazelisk takes bazelbuild to be no fork.
 		{name: "bazelbuild's track", bazel: "bazelbuild/8.x", lock: registry(13, "7.1"), want: "6.7",
@@ -302,7 +310,7 @@ func TestLockedVersionBazeliskrc(t *testing.T) {
 maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
-	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
 	const errorFallback = `Bazelisk stops: could not get Bazel version: not allowed to use fallback version "latest" (USE_BAZEL_FALLBACK_VERSION, with no USE_BAZEL_VERSION or .bazelversion)`
 	const slashes = `Bazelisk stops: could not download Bazel: could not parse Bazel fork and version: invalid version "https://repo.example/bazel", could not parse version with more than one slash`
 	const notKnown = "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the Bazel version was not known when the model was exported (%s); export it again"
@@ -391,7 +399,7 @@ maven.install(artifacts = ["a:b:1"])
 	graph := func(version int, module string) string {
 		return fmt.Sprintf(`{"lockFileVersion": %d, "moduleFileHash": "%s", %s, "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`, version, sum(module), flags)
 	}
-	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "bb"}}`
+	const registry = `{"lockFileVersion": 28, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/6.7/source.json": "` + hash + `"}}`
 	const update = "Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	override := `single_version_override(module_name = "rules_jvm_external", version = "6.9")
 ` + module
@@ -492,8 +500,8 @@ maven.install(artifacts = ["a:b:1"])
 		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {},\n=======\n  \"registryFileHashes\": {\"a\": \"b\"},\n>>>>>>> theirs\n  \"moduleExtensions\": {}\n}\n", schema)
 	}
 	const truncated = "{\n  \"lockFileVersion\": 28,\n  \"registryFileHashes\": {\n"
-	const tooLarge = `{"lockFileVersion": 2147483648, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
-	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const tooLarge = `{"lockFileVersion": 2147483648, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}}`
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}`
 	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (Expected ':' at line 3 column 10). " +
 		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
 	const tooLargeStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: its lockFileVersion 2147483648 is too large for Bazel to read. Try deleting it and rerun the build."
@@ -641,7 +649,9 @@ func TestOffReads(t *testing.T) {
 		{"7.0.2", false, true}, {"7.1.2", false, true}, {"7.2.1", true, true}, {"7.7.3", true, true},
 		{"8.0.0", true, true}, {"8.9.0", true, true}, {"9.0.0", true, true}, {"9.2.0", true, true}, {"9.3.3", false, true},
 		{"7.x", true, true}, {"8.*", true, true}, {"9.x", false, true},
-		{"6.x", false, false}, {"10.x", false, false}, {"9.4.0", false, false}, {"6.5.0", false, false},
+		// Bazel 6 reads it only with update or error (#157).
+		{"6.x", false, true}, {"6.5.0", false, true}, {"6.2.0", false, true}, {"5.x", false, false},
+		{"10.x", false, false}, {"9.4.0", false, false},
 		{"8.4.0rc1", false, false}, {"latest-1", false, false}, {"fork/8.4.2", false, false},
 	} {
 		if reads, ok := offReads(tc.v); reads != tc.reads || ok != tc.ok {
@@ -658,13 +668,16 @@ load("@rules_jvm_external//:defs.bzl", "maven_install")
 maven_install(artifacts = ["a:b:1"])
 `
 	const conflict = "{\n  \"lockFileVersion\": 28,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n"
-	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
-	p, _ := run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	// Bazel 8 reads WORKSPACE with --enable_workspace, Bazel 9 not at all
+	// (#157).
+	const rc = "common --enable_workspace\n"
+	t.Setenv("USE_BAZEL_VERSION", "8.9.0")
+	p, _ := run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict, ".bazelrc": rc})
 	if !strings.HasPrefix(p.Build.Stop, "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON") {
 		t.Errorf("stop %q", p.Build.Stop)
 	}
-	t.Setenv("USE_BAZEL_VERSION", "9.x")
-	p, _ = run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	t.Setenv("USE_BAZEL_VERSION", "8.x")
+	p, _ = run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict, ".bazelrc": rc})
 	got := strings.Join(p.Warnings, "\n")
 	if p.Build.Stop != "" || p.Build.RulesJVMExternal != "5.3" || !strings.Contains(got, "MODULE.bazel.lock cannot be parsed") || strings.Contains(got, "bazel_dep") {
 		t.Errorf("stop %q, version %q, warnings %q", p.Build.Stop, p.Build.RulesJVMExternal, got)
@@ -684,7 +697,7 @@ maven.install(artifacts = ["a:b:1"])
 	conflict := func(schema int) string {
 		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n", schema)
 	}
-	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "` + hash + `"}`
 	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (Expected ':' at line 3 column 10). " +
 		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
 	// With Bzlmod off, Bazel 7 and 8 read neither MODULE.bazel nor the
@@ -746,6 +759,7 @@ func TestBzlmodOffReads(t *testing.T) {
 	}{
 		{"", true, true}, {"latest", true, true}, {"7.1.2", false, true}, {"8.9.0", false, true}, {"9.0.0", true, true}, {"9.3.3", true, true},
 		{"7.x", false, true}, {"8.*", false, true}, {"9.x", true, true}, {"10.x", false, false}, {"9.4.0", false, false}, {"fork/8.9.0", false, false},
+		{"6.5.0", false, true}, {"6.x", false, true}, {"5.x", false, false},
 	} {
 		if reads, ok := bzlmodOffReads(tc.v); reads != tc.reads || ok != tc.ok {
 			t.Errorf("bzlmodOffReads(%q) = %v, %v, want %v, %v", tc.v, reads, ok, tc.reads, tc.ok)
@@ -768,24 +782,49 @@ maven.install(artifacts = ["a:b:1"])
 `
 	const source = `"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json"`
 	lock := func(schema string, extra string) string {
-		return "{\n  \"lockFileVersion\": " + schema + ",\n  // a comment\n  # another\n  registryFileHashes: {" + source + ": 'bb'" + extra + "};\n  'moduleExtensions' => {}\n}\n"
+		return "{\n  \"lockFileVersion\": " + schema + ",\n  // a comment\n  # another\n  registryFileHashes: {" + source + ": '" + hash + "'" + extra + "};\n  'moduleExtensions' => {}\n}\n"
 	}
 	const above = "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7"
 	const failed = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: "
+	const crashed = "Bazel stops: it crashes at a MODULE.bazel.lock whose registryFileHashes holds a value for https://bcr.bazel.build/x that is no SHA-256 checksum (JsonParseException: Invalid checksum)"
 	for _, tc := range []struct {
 		name, bazel, lock, mode string
 		stop, rje, warning      string
 	}{
 		{name: "lenient JSON", bazel: "9.3.3", lock: lock("28", ""), rje: "7.1", warning: above},
 		{name: "lenient JSON, Bazel 7.7", bazel: "7.7.3", lock: lock("13", ""), rje: "7.1", warning: above},
-		{name: "a \\v after the colon", bazel: "9.3.3", lock: "{\"lockFileVersion\":\x0b28, \"registryFileHashes\": {" + source + ": \"bb\"}}", rje: "7.1", warning: above},
-		{name: "a quoted top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": " 28 ", "registryFileHashes": {` + source + `: "bb"}}`, rje: "7.1", warning: above},
+		{name: "a \\v after the colon", bazel: "9.3.3", lock: "{\"lockFileVersion\":\x0b28, \"registryFileHashes\": {" + source + ": \"" + hash + "\"}}", rje: "7.1", warning: above},
+		{name: "a quoted top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": " 28 ", "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
 		{name: "a comment after the value", bazel: "9.3.3", lock: lock("28", "") + "// end\n",
 			stop: failed + "it is not valid JSON (Use JsonReader.setLenient(true) to accept malformed JSON at line 8 column 2). Try deleting it and rerun the build."},
-		{name: "a URL twice", bazel: "8.9.0", lock: lock("28", ", "+source+": 'bb'"),
+		{name: "a URL twice", bazel: "8.9.0", lock: lock("28", ", "+source+": '"+hash+"'"),
 			stop: failed + "its registryFileHashes names https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json twice. Try deleting it and rerun the build."},
 		{name: "a null hash", bazel: "7.7.3", lock: lock("13", `, "https://bcr.bazel.build/x": null`),
 			stop: failed + "its registryFileHashes holds null for https://bcr.bazel.build/x, not a string. Try deleting it and rerun the build."},
+		// Bazel takes 64 hexadecimal digits in any case, or "not found",
+		// and crashes at anything else, also with --lockfile_mode=off where
+		// it reads the file (checked with Bazel 7.7.3, 8.0.0, 8.9.0 and
+		// 9.3.3; #157). The value stays out of the message.
+		{name: "a checksum too short", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "aa"`), stop: crashed},
+		{name: "a number", bazel: "8.9.0", lock: lock("28", `, "https://bcr.bazel.build/x": 1234`), stop: crashed},
+		{name: "a checksum too short, off mode, Bazel 7.7", bazel: "7.7.3", lock: lock("13", `, "https://bcr.bazel.build/x": "aa"`), mode: "off", stop: crashed},
+		{name: "a checksum too short, off mode, Bazel 9.3", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "aa"`), mode: "off", rje: "6.7",
+			warning: "--lockfile_mode=off: MODULE.bazel.lock is not used"},
+		{name: "a checksum in upper case", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "`+strings.ToUpper(hash)+`"`), rje: "7.1", warning: above},
+		{name: "not found", bazel: "9.3.3", lock: lock("28", `, "https://bcr.bazel.build/x": "not found"`), rje: "7.1", warning: above},
+		// A source.json the registry lacks stops Bazel: its version was not
+		// selected.
+		{name: "a source.json not found", bazel: "9.3.3", lock: strings.Replace(lock("28", ""), "'"+hash+"'", `"not found"`, 1), rje: "6.7"},
+		// Bazel 7.0 and 7.1 skip registryFileHashes (checked with Bazel
+		// 7.1.2).
+		{name: "a checksum too short, Bazel 7.1", bazel: "7.1.2", lock: lock("6", `, "https://bcr.bazel.build/x": "aa", "https://bcr.bazel.build/y": null`), rje: "6.7"},
+		// Integer.parseInt takes the decimal digits of any script in the
+		// Basic Multilingual Plane (checked with Bazel 7.7.3 and 9.3.3).
+		{name: "a top-level lockFileVersion in Arabic-Indic digits", bazel: "9.3.3", lock: `// "lockFileVersion": 28
+{"lockFileVersion": "٢٨", "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
+		{name: "a top-level lockFileVersion in digits beyond the BMP", bazel: "7.7.3", lock: `// "lockFileVersion": 13
+{"lockFileVersion": "𝟏𝟑", "registryFileHashes": {` + source + `: "` + hash + `"}}`,
+			stop: failed + "its top-level lockFileVersion is a string, which Bazel cannot read as an int. Try deleting it and rerun the build."},
 		{name: "a null hash, another schema", bazel: "9.3.3", lock: lock("13", `, "https://bcr.bazel.build/x": null`), rje: "6.7",
 			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion 13, not 28)"},
 		{name: "a top-level lockFileVersion Gson cannot read", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": "abc"}`,
@@ -798,12 +837,20 @@ maven.install(artifacts = ["a:b:1"])
 		// Gson reads each top-level lockFileVersion, and names exactly.
 		{name: "two top-level lockFileVersions", bazel: "9.3.3", lock: `{"lockFileVersion": 28.5, "lockFileVersion": 28}`,
 			stop: failed + "its top-level lockFileVersion 28.5 is not an int Bazel can read. Try deleting it and rerun the build."},
-		{name: "a name in another case", bazel: "9.3.3", lock: `{"lockFileVersion": 28, "LOCKFILEVERSION": true, "RegistryFileHashes": {` + source + `: "bb"}}`, rje: "6.7"},
+		{name: "a name in another case", bazel: "9.3.3", lock: `{"lockFileVersion": 28, "LOCKFILEVERSION": true, "RegistryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "6.7"},
 		{name: "a top-level lockFileVersion of true", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": true}`,
 			stop: failed + "its top-level lockFileVersion is a boolean, which Bazel cannot read as an int. Try deleting it and rerun the build."},
-		{name: "a null top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": null, "registryFileHashes": {` + source + `: "bb"}}`, rje: "7.1", warning: above},
+		{name: "a null top-level lockFileVersion", bazel: "9.3.3", lock: `{"a": {"lockFileVersion": 28}, "lockFileVersion": null, "registryFileHashes": {` + source + `: "` + hash + `"}}`, rje: "7.1", warning: above},
 		{name: "an array", bazel: "9.3.3", lock: `["lockFileVersion": 28]`, stop: failed + "it holds no JSON object. Try deleting it and rerun the build."},
 		{name: "a string", bazel: "9.3.3", lock: `"x" // "lockFileVersion": 28`, stop: failed + "it holds no JSON object. Try deleting it and rerun the build."},
+		// So does 7.0 and 7.1, in update and error mode, while with
+		// --lockfile_mode=off they do not read it (checked with Bazel 7.0.2
+		// and 7.1.2; #157).
+		{name: "no value, Bazel 7.0", bazel: "7.0.2", lock: `// "lockFileVersion": 3`,
+			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
+		{name: "null, Bazel 7.1, error mode", bazel: "7.1.2", lock: `null // "lockFileVersion": 6`, mode: "error",
+			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
+		{name: "null, Bazel 7.1, off mode", bazel: "7.1.2", lock: `null // "lockFileVersion": 6`, mode: "off", rje: "6.7"},
 		{name: "no value, Bazel 7.7", bazel: "7.7.3", lock: `// "lockFileVersion": 13`,
 			stop: "Bazel stops: it crashes at a MODULE.bazel.lock that holds no JSON value (IllegalStateException: Evaluation of SkyKey failed and no dependencies were requested)"},
 		{name: "null, Bazel 9.2", bazel: "9.2.0", lock: `null // "lockFileVersion": 28`, mode: "off",
@@ -849,7 +896,7 @@ maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
 maven.install(artifacts = ["a:b:1"])
 `
 	lock := func(schema int, spec string) string {
-		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"},
+		return fmt.Sprintf(`{"lockFileVersion": %d, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "`+hash+`"},
 "moduleExtensions": {"//:ext.bzl%%ext": {"general": {"bzlTransitiveDigest": "eA==", "usagesDigest": "eQ==", "recordedInputs": [], "generatedRepoSpecs": {"r": %s}}}}}`, schema, spec)
 	}
 	const withID = `{"repoRuleId": "@@//:ext.bzl%_r", "attributes": {}}`
@@ -939,11 +986,25 @@ maven_install(artifacts = ["w:from-workspace:1"])
 		{name: "Bazel 8.9", bazel: "8.9.0", rc: "common --noenable_bzlmod\n", modules: "maven", rje: "5.3", stop: stop8},
 		{name: "a 8.x track", bazel: "8.x", rc: "build --experimental_enable_bzlmod=0\n", modules: "maven", rje: "5.3", stop: stop8},
 		{name: "Bazel 7.7 without WORKSPACE", bazel: "7.7.3", rc: "common --noenable_bzlmod --noenable_workspace\n", modules: "maven", rje: "5.3", stop: stop7},
-		{name: "Bazel 7.0 has no --enable_workspace", bazel: "7.0.2", rc: "common --noenable_bzlmod --noenable_workspace\n", modules: "maven", rje: "5.3"},
-		{name: "Bazel 9.3 reads MODULE.bazel", bazel: "9.3.3", rc: "common --noenable_bzlmod\n", modules: "maven,maven (WORKSPACE)", rje: "6.7", noWarning: "--noenable_bzlmod"},
-		{name: "Bzlmod on again", bazel: "8.9.0", rc: "common --noenable_bzlmod\nbuild --enable_bzlmod\n", modules: "maven,maven (WORKSPACE)", rje: "6.7", noWarning: "--noenable_bzlmod"},
+		// Bazel 7.0 has no --enable_workspace, and stops at it (checked with
+		// Bazel 7.0.2; #157).
+		{name: "Bazel 7.0 has no --enable_workspace", bazel: "7.0.2", rc: "common --noenable_bzlmod --noenable_workspace\n", modules: "maven", rje: "5.3",
+			stop: "Bazel stops: --noenable_workspace :: Unrecognized option: --noenable_workspace"},
+		// Bazel 9 reads no WORKSPACE, Bazel 8 only with --enable_workspace
+		// (checked with Bazel 8.0.0, 8.9.0, 9.0.0 and 9.3.3; #157).
+		{name: "Bazel 9.3 reads MODULE.bazel", bazel: "9.3.3", rc: "common --noenable_bzlmod\n", modules: "maven", rje: "6.7", noWarning: "--noenable_bzlmod",
+			warning: "WORKSPACE: Bazel 9.3.3 does not read WORKSPACE files, so its maven_install rules are not checked"},
+		{name: "Bzlmod on again", bazel: "8.9.0", rc: "common --noenable_bzlmod\nbuild --enable_bzlmod\n", modules: "maven", rje: "6.7", noWarning: "--noenable_bzlmod",
+			warning: "WORKSPACE: Bazel 8.9.0 reads WORKSPACE files only with --enable_workspace, so its maven_install rules are not checked"},
+		{name: "Bzlmod and WORKSPACE on", bazel: "8.9.0", rc: "common --enable_workspace\n", modules: "maven,maven (WORKSPACE)", rje: "6.7"},
 		{name: "a version not known", bazel: "fork/8.9.0", rc: "common --noenable_bzlmod\n", modules: "maven,maven (WORKSPACE)", rje: "6.7",
-			warning: "--noenable_bzlmod: the exact Bazel version is not known (fork/8.9.0), so jvmup cannot tell whether Bazel reads MODULE.bazel (Bazel 7 and 8 do not, 9.0 and later do); jvmup reads it"},
+			warning: "--noenable_bzlmod: the exact Bazel version is not known (fork/8.9.0), so jvmup cannot tell whether Bazel reads MODULE.bazel (Bazel 6 to 8 do not, 9.0 and later do); jvmup reads it"},
+		// Bazel 6 reads MODULE.bazel only with --enable_bzlmod, and always
+		// WORKSPACE (checked with Bazel 6.5.0; #157).
+		{name: "Bazel 6.5", bazel: "6.5.0", modules: "maven", rje: "5.3",
+			warning: "Bazel 6.5.0 does not read MODULE.bazel without --enable_bzlmod, so its maven.install and maven.artifact tags are not checked"},
+		{name: "a 6.x track", bazel: "6.x", rc: "build --enable_bzlmod=no\n", modules: "maven", rje: "5.3", warning: skipped("6.x")},
+		{name: "Bazel 6.5 with Bzlmod", bazel: "6.5.0", rc: "common --experimental_enable_bzlmod\n", modules: "maven,maven (WORKSPACE)", rje: "6.7"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
@@ -1003,6 +1064,10 @@ maven_install(artifacts = ["a:b:1"])
 			if tc.lock != "" {
 				files["MODULE.bazel"] = `bazel_dep(name = "rules_jvm_external", version = "6.7")` + "\n"
 			}
+			if tc.bazel == "9.x" {
+				// Bazel 9 reads no WORKSPACE (#157).
+				files["MODULE.bazel"] = `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")` + "\n" + `maven.install(artifacts = ["a:b:1"])` + "\n"
+			}
 			p, _ := run(t, files)
 			if p.Build.Stop != tc.stop || p.Stop != tc.stop {
 				t.Errorf("stop %q, model stop %q, want %q", p.Build.Stop, p.Stop, tc.stop)
@@ -1016,7 +1081,7 @@ maven_install(artifacts = ["a:b:1"])
 
 func TestPlusSchemaAndChecks(t *testing.T) {
 	for v, want := range map[string]bool{"7.3.0": false, "7.3.1": true, "7.3.2": true, "7.4.1": true, "7.7.3": true, "7.2.1": false,
-		"8.9.0": false, "7.x": true, "7.*": true, "8.x": false, "": false, "latest": false, "7.8.0": false, "fork/7.7.3": false} {
+		"8.9.0": false, "6.5.0": false, "6.x": false, "7.x": true, "7.*": true, "8.x": false, "": false, "latest": false, "7.8.0": false, "fork/7.7.3": false} {
 		if got := plusSchema(v); got != want {
 			t.Errorf("plusSchema(%q) = %v", v, got)
 		}
@@ -1028,9 +1093,184 @@ func TestPlusSchemaAndChecks(t *testing.T) {
 		{"8.7.0", false, true}, {"8.8.0", true, true}, {"8.9.0", true, true}, {"9.0.0", false, true}, {"9.2.0", false, true}, {"9.3.3", true, true},
 		{"7.7.3", false, true}, {"", true, true}, {"latest", true, true}, {"7.x", false, true}, {"8.*", true, true}, {"9.x", true, true},
 		{"10.x", false, false}, {"9.4.0", false, false}, {"fork/9.3.3", false, false},
+		{"6.5.0", false, true}, {"6.x", false, true}, {"5.x", false, false},
 	} {
 		if checks, ok := checksLockfile(tc.v); checks != tc.checks || ok != tc.ok {
 			t.Errorf("checksLockfile(%q) = %v, %v", tc.v, checks, ok)
 		}
+	}
+}
+
+// Which WORKSPACE file Bazel reads: Bazel 6 and 7.0 always, 7.1 to 7.7
+// unless --noenable_workspace, 8 only with --enable_workspace, 9 never;
+// with Bzlmod on, WORKSPACE.bzlmod replaces WORKSPACE and WORKSPACE.bazel
+// (checked with bazel query and WORKSPACE files that fail, Bazel 6.5.0,
+// 7.0.2, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3; #157).
+func TestWorkspaceRead(t *testing.T) {
+	install := func(a string) string {
+		return `load("@rules_jvm_external//:defs.bzl", "maven_install")` + "\n" + `maven_install(artifacts = ["w:` + a + `:1"])` + "\n"
+	}
+	const module = `maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["m:module:1"])
+`
+	for _, tc := range []struct {
+		name, bazel, rc string
+		files           map[string]string
+		dirs            []string
+		deps, stop      string
+		warning, err    string
+	}{
+		{name: "Bazel 7.7", bazel: "7.7.3", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
+		{name: "Bazel 7.7 without WORKSPACE", bazel: "7.7.3", rc: "common --noenable_workspace\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: Bazel 7.7.3 does not read WORKSPACE files with --noenable_workspace, so its maven_install rules are not checked"},
+		{name: "Bazel 8.9", bazel: "8.9.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: Bazel 8.9.0 reads WORKSPACE files only with --enable_workspace, so its maven_install rules are not checked"},
+		{name: "Bazel 8.9 with WORKSPACE", bazel: "8.9.0", rc: "build --enable_workspace\n", files: map[string]string{"WORKSPACE.bazel": install("bazel")}, deps: "m:module:1,w:bazel:1"},
+		{name: "an 8.x track", bazel: "8.x", files: map[string]string{"WORKSPACE.bazel": install("bazel")}, deps: "m:module:1",
+			warning: "WORKSPACE.bazel: Bazel 8.x reads WORKSPACE files only with --enable_workspace"},
+		{name: "Bazel 9.0 takes the option and ignores it", bazel: "9.0.0", rc: "common --enable_workspace\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: Bazel 9.0.0 does not read WORKSPACE files, so its maven_install rules are not checked"},
+		{name: "no version", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: the latest Bazel, as no version is set, does not read WORKSPACE files (set an older version in .bazelversion or USE_BAZEL_VERSION for them), so its maven_install rules are not checked"},
+		{name: "Bazel 7.1 without WORKSPACE", bazel: "7.1.2", rc: "common --noenable_workspace\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: Bazel 7.1.2 does not read WORKSPACE files with --noenable_workspace"},
+		{name: "Bazel 5", bazel: "5.4.1", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			warning: "Bazel 5.4.1 does not read MODULE.bazel without --enable_bzlmod, so its maven.install and maven.artifact tags are not checked"},
+		{name: "Bazel 5 and --enable_workspace", bazel: "5.4.1", rc: "common --noenable_workspace\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			stop: "Bazel stops: --noenable_workspace :: Unrecognized option: --noenable_workspace"},
+		// Review of #157.
+		{name: "a series jvmup does not know, Bzlmod off", bazel: "6.7.0", rc: "common --noenable_bzlmod\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			warning: "--noenable_bzlmod: Bazel 6.7.0 does not read MODULE.bazel, so its maven.install and maven.artifact tags are not checked"},
+		{name: "Bazel 5, Bzlmod off", bazel: "5.4.1", rc: "common --experimental_enable_bzlmod=false\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "w:plain:1",
+			warning: "--noenable_bzlmod: Bazel 5.4.1 does not read MODULE.bazel"},
+		{name: "a version not known, Bzlmod off", bazel: "fork/7.7.3", rc: "common --noenable_bzlmod\n",
+			files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "m:module:1,w:plain:1",
+			warning: "WORKSPACE: the exact Bazel version is not known (fork/7.7.3)"},
+		{name: "a version with user information", bazel: "u:s3cret@fork/8.9.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1",
+			warning: "WORKSPACE: the exact Bazel version is not known (fork/8.9.0)"},
+		{name: "a WORKSPACE directory Bazel 9 does not read", bazel: "9.3.3", dirs: []string{"WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE directory Bazel 8 does not read", bazel: "8.9.0", dirs: []string{"WORKSPACE.bzlmod", "WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE directory, no version", dirs: []string{"WORKSPACE"}, deps: "m:module:1"},
+		{name: "a WORKSPACE.bzlmod directory counts as missing", bazel: "7.7.3", dirs: []string{"WORKSPACE.bzlmod"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
+		{name: "a WORKSPACE.bazel directory counts as missing", bazel: "8.9.0", rc: "common --enable_workspace\n", dirs: []string{"WORKSPACE.bazel"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
+		{name: "a WORKSPACE directory Bazel reads", bazel: "7.7.3", dirs: []string{"WORKSPACE"}, err: "is a directory"},
+		{name: "a major jvmup does not know yet", bazel: "12.0.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
+			warning: "WORKSPACE: Bazel 12.0.0 does not read WORKSPACE files, so its maven_install rules are not checked"},
+		{name: "an empty WORKSPACE is no news", bazel: "9.3.3", files: map[string]string{"WORKSPACE": "# empty\n"}, deps: "m:module:1"},
+		{name: "a version not known", bazel: "fork/8.9.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1",
+			warning: "WORKSPACE: the exact Bazel version is not known (fork/8.9.0), so jvmup cannot tell whether Bazel reads it (Bazel 8 only with --enable_workspace, 9 and later not at all); jvmup reads it"},
+		{name: "WORKSPACE.bzlmod", bazel: "7.7.3", files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bazel": install("bazel"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "m:module:1,w:bzlmod:1"},
+		{name: "WORKSPACE.bzlmod, Bazel 7.0", bazel: "7.0.2", files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "m:module:1,w:bzlmod:1"},
+		{name: "WORKSPACE.bzlmod, Bzlmod off", bazel: "7.7.3", rc: "common --noenable_bzlmod\n", files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "w:plain:1"},
+		{name: "WORKSPACE.bzlmod, Bazel 6.5", bazel: "6.5.0", files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "w:plain:1"},
+		{name: "WORKSPACE.bzlmod, Bazel 6.5 with Bzlmod", bazel: "6.5.0", rc: "common --enable_bzlmod\n", files: map[string]string{"WORKSPACE": install("plain"), "WORKSPACE.bzlmod": install("bzlmod")}, deps: "m:module:1,w:bzlmod:1"},
+		// Bazel 6 and 7.0 do not know the option (checked with 6.5.0 and 7.0.2).
+		{name: "Bazel 6.5 and --enable_workspace", bazel: "6.5.0", rc: "common --enable_bzlmod --enable_workspace=yes\n", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1",
+			stop: "Bazel stops: --enable_workspace=yes :: Unrecognized option: --enable_workspace=yes"},
+		// Nothing else to check.
+		{name: "only WORKSPACE, Bazel 9.3", bazel: "9.3.3", files: map[string]string{"MODULE.bazel": "", "WORKSPACE": install("plain")},
+			err: "; Bazel 9.3.3 does not read WORKSPACE files, so the maven_install rules in WORKSPACE are not checked"},
+		{name: "only WORKSPACE, Bazel 6.5", bazel: "6.5.0", files: map[string]string{"MODULE.bazel": module, "WORKSPACE": "# empty\n"},
+			err: "no rules_jvm_external maven_install found in", warning: "Bazel 6.5.0 does not read MODULE.bazel without --enable_bzlmod"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			files := map[string]string{"MODULE.bazel": module, ".bazelrc": tc.rc}
+			maps.Copy(files, tc.files)
+			dir := t.TempDir()
+			write(t, dir, files)
+			for _, d := range tc.dirs {
+				if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if tc.err != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("error %v, want %q", err, tc.err)
+				}
+				if tc.warning != "" && !strings.Contains(err.Error(), tc.warning) {
+					t.Errorf("error %v, want %q", err, tc.warning)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					got = append(got, d.Group+":"+d.Artifact+":"+d.Version)
+				}
+			}
+			if strings.Join(got, ",") != tc.deps {
+				t.Errorf("deps %q, want %q", strings.Join(got, ","), tc.deps)
+			}
+			if p.Build.Stop != tc.stop || p.Stop != tc.stop {
+				t.Errorf("stop %q, model stop %q, want %q", p.Build.Stop, p.Stop, tc.stop)
+			}
+			warnings := strings.Join(p.Warnings, "\n")
+			if tc.warning == "" && strings.Contains(warnings, "WORKSPACE") || !strings.Contains(warnings, tc.warning) {
+				t.Errorf("warnings %q, want %q", warnings, tc.warning)
+			}
+		})
+	}
+}
+
+// Bazel 6 reads the lock file only with Bzlmod on and --lockfile_mode=update
+// or error (off by default but in 6.3.0); 6.4 and 6.5 read schema 3, as 7.0
+// does, and name it "Lock file" in their messages (checked with Bazel
+// 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3 read any schema, which
+// jvmup does not model (RepositoryOptions and BazelLockFileFunction from
+// 6.0.0 to 6.5.0; #157).
+func TestLockedVersionBazel6(t *testing.T) {
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	sum := sha256.Sum256([]byte(module))
+	graph := func(schema int, moduleHash string) string {
+		return fmt.Sprintf(`{"lockFileVersion": %d, "moduleFileHash": "%s", "moduleDepGraph": {"<root>": {"deps": {"rules_jvm_external": "rules_jvm_external@7.1"}}}}`, schema, moduleHash)
+	}
+	current, stale := graph(3, hex.EncodeToString(sum[:])), graph(3, "00")
+	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	for _, tc := range []struct {
+		name, bazel, rc, lock string
+		rje, stop, warning    string
+	}{
+		{name: "off by default", bazel: "6.5.0", rc: "common --enable_bzlmod\n", lock: current, rje: "6.7",
+			warning: "--lockfile_mode=off (the default of Bazel 6.5.0): MODULE.bazel.lock is not used"},
+		{name: "update", bazel: "6.5.0", rc: "common --enable_bzlmod --lockfile_mode=update\n", lock: current, rje: "7.1"},
+		{name: "update, Bazel 6.6", bazel: "6.6.0", rc: "common --enable_bzlmod --lockfile_mode=update\n", lock: current, rje: "7.1"},
+		{name: "a 6.x track, update", bazel: "6.x", rc: "common --enable_bzlmod --lockfile_mode=update\n", lock: current, rje: "7.1"},
+		{name: "out of date, error mode", bazel: "6.5.0", rc: "common --enable_bzlmod --lockfile_mode=error\n", lock: stale, rje: "6.7",
+			stop: "Bazel stops: Lock file is no longer up-to-date because: the root MODULE.bazel has been modified." + update},
+		{name: "another schema, error mode", bazel: "6.4.0", rc: "common --enable_bzlmod --lockfile_mode=error\n", lock: graph(6, "00"), rje: "6.7",
+			stop: "Bazel stops: Lock file is no longer up-to-date because: the version of the lockfile is not compatible with the current Bazel." + update},
+		{name: "no lock file in 6.1", bazel: "6.1.0", rc: "common --enable_bzlmod --lockfile_mode=error\n", lock: stale, rje: "6.7",
+			warning: "Bazel 6.1.0 has no lock file, so MODULE.bazel.lock is not used"},
+		{name: "6.3.0 reads it by default", bazel: "6.3.0", rc: "common --enable_bzlmod\n", lock: current, rje: "6.7",
+			warning: "MODULE.bazel.lock: Bazel 6.3.0 reads it whatever its schema, which jvmup does not model, so jvmup cannot tell whether Bazel stops at it; the rules_jvm_external version is the root module's bazel_dep"},
+		{name: "6.3.2 does not", bazel: "6.3.2", rc: "common --enable_bzlmod\n", lock: current, rje: "6.7", warning: "(the default of Bazel 6.3.2)"},
+		{name: "6.2 in error mode", bazel: "6.2.1", rc: "common --enable_bzlmod --lockfile_mode=error\n", lock: stale, rje: "6.7",
+			warning: "MODULE.bazel.lock: Bazel 6.2.1 reads it whatever its schema"},
+		{name: "Bzlmod off: no lock file read", bazel: "6.5.0", rc: "common --lockfile_mode=error\n", lock: stale},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			files := map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": tc.lock, ".bazelrc": tc.rc,
+				"WORKSPACE": `maven_install(artifacts = ["w:x:1"])` + "\n"}
+			p, _ := run(t, files)
+			if p.Build.Stop != tc.stop || p.Stop != tc.stop {
+				t.Errorf("stop %q, model stop %q, want %q", p.Build.Stop, p.Stop, tc.stop)
+			}
+			if p.Build.RulesJVMExternal != tc.rje {
+				t.Errorf("rules_jvm_external %q, want %q", p.Build.RulesJVMExternal, tc.rje)
+			}
+			if got := strings.Join(p.Warnings, "\n"); !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
 	}
 }

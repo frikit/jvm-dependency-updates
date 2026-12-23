@@ -39,6 +39,13 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
+// workspaceBazel runs the test for Bazel 7.7.3, which reads WORKSPACE: the
+// latest Bazel, which the tests otherwise get, does not (#157).
+func workspaceBazel(t *testing.T) {
+	t.Helper()
+	t.Setenv("USE_BAZEL_VERSION", "7.7.3")
+}
+
 func write(t *testing.T, dir string, files map[string]string) {
 	t.Helper()
 	for name, content := range files {
@@ -147,6 +154,7 @@ use_repo(ext, "maven")
 }
 
 func TestWorkspace(t *testing.T) {
+	workspaceBazel(t)
 	p, _ := run(t, map[string]string{"WORKSPACE": "load(\"@rules_jvm_external//:defs.bzl\", mi = \"maven_install\")\r\n" +
 		"load(\"@rules_jvm_external//:specs.bzl\", \"maven\")\r\n" +
 		"COMMON = [\"com.google.guava:guava:33.0.0-jre\"]\r\n" +
@@ -179,6 +187,7 @@ func TestWorkspace(t *testing.T) {
 }
 
 func TestWorkspaceHasNoDefaultRepository(t *testing.T) {
+	workspaceBazel(t)
 	p, _ := run(t, map[string]string{"WORKSPACE.bazel": `maven_install(artifacts = ["a:b:1"])`, "WORKSPACE": `maven_install(artifacts = ["ignored:x:1"])`})
 	if len(p.Modules) != 1 || len(p.Modules[0].Repositories) != 0 || p.Modules[0].Dependencies[0].Group != "a" {
 		t.Errorf("got %+v", p.Modules)
@@ -196,6 +205,7 @@ maven.install(artifacts = ["a:b:1"], repositories = REPOS)
 }
 
 func TestIncludeAndModuleAndWorkspace(t *testing.T) {
+	workspaceBazel(t)
 	p, _ := run(t, map[string]string{
 		"MODULE.bazel": `include("//bazel:java.MODULE.bazel")` + "\n" + `include("@other//:x.MODULE.bazel")`,
 		"bazel/java.MODULE.bazel": `m = use_extension("@rules_jvm_external//:extensions.bzl", "maven", dev_dependency = True)

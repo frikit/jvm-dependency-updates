@@ -131,6 +131,11 @@ func TestJavaInt(t *testing.T) {
 		`"28"`: true, `"28.0d"`: true, `" 28 "`: true, `"\u000b28"`: true, `"+28"`: true, `"0x1Cp0"`: true, `"2.8E1F"`: true,
 		`"abc"`: false, `"28.5"`: false, `"NaN"`: false, `"Infinity"`: false, `"inf"`: false, `"1_0"`: false, `"28dd"`: false, `""`: false,
 		"true": false, "false": false, "{}": false, "[]": false,
+		// Integer.parseInt takes the decimal digits of any script in the
+		// Basic Multilingual Plane, not beyond it (checked with Bazel 7.7.3
+		// and 9.3.3; #157).
+		`"٢٨"`: true, `"\u0662\u0668"`: true, `"２８"`: true, `"+٢٨"`: true, `"1٢"`: true, `"-٢١٤٧٤٨٣٦٤٨"`: true,
+		`"٢١٤٧٤٨٣٦٤٨"`: false, `"𝟐𝟖"`: false, `"²⁸"`: false, `"٢.٨"`: false, `"-"`: false, `"\ufffd"`: false,
 	} {
 		if got := javaInt(json.RawMessage(raw)); got != want {
 			t.Errorf("javaInt(%q) = %v", raw, got)

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
 )
@@ -455,7 +456,7 @@ func javaInt(raw json.RawMessage) bool {
 		if err := json.Unmarshal(raw, &str); err != nil {
 			return false
 		}
-		if _, err := strconv.ParseInt(str, 10, 32); err == nil {
+		if javaParseInt(str) {
 			return true
 		}
 		f, ok := javaDouble(str)
@@ -469,6 +470,48 @@ func javaInt(raw json.RawMessage) bool {
 	}
 	// true, false, an object or an array: "Expected an int".
 	return false
+}
+
+// javaParseInt says whether Java's Integer.parseInt reads s: a sign, then
+// digits that Character.digit takes, within an int's range. Those are the
+// decimal digits (Unicode's Nd) of any script, such as ٢٨ or ２８, but only
+// in the Basic Multilingual Plane: parseInt walks UTF-16 units, and a digit
+// beyond it is two surrogates (checked with Bazel 7.7.3 and 9.3.3 on a
+// quoted top-level lockFileVersion; #157).
+func javaParseInt(s string) bool {
+	neg := false
+	if s != "" && (s[0] == '+' || s[0] == '-') {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
+	if s == "" {
+		return false
+	}
+	var n int64
+	for _, r := range s {
+		d := javaDigit(r)
+		if d < 0 {
+			return false
+		}
+		if n = n*10 + int64(d); n > math.MaxInt32+1 {
+			return false
+		}
+	}
+	return neg || n <= math.MaxInt32
+}
+
+// javaDigit is Character.digit(c, 10) for a character of the Basic
+// Multilingual Plane, -1 for no digit. Unicode puts the digits of a script
+// in runs of ten from zero, so a digit's value is its place in its run.
+func javaDigit(r rune) int {
+	if r > 0xFFFF || !unicode.IsDigit(r) {
+		return -1
+	}
+	n := 0
+	for unicode.IsDigit(r - rune(n) - 1) {
+		n++
+	}
+	return n % 10
 }
 
 func integralInt(f float64) bool {

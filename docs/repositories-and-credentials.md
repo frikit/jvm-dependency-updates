@@ -2588,6 +2588,12 @@ checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
 7.1 stop at such a lock file, also when an override sets the
 rules_jvm_external version, and so does every lookup, with Bazel's
 message; with `--lockfile_mode=off` jvmup does not use the lock file.
+Bazel 6 reads the lock file only with `--enable_bzlmod` and
+`--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
+6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
+messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
+read any schema, which jvmup does not model: it warns and takes the
+`bazel_dep`.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
@@ -2600,7 +2606,19 @@ has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
 8.9.0, 9.2.0 and 9.3.3). With schema 28 they all stop at a file with a
 null module extension or repository, a null `repoRuleId`, or a module
 extension without `generatedRepoSpecs`, and at a top-level
-`lockFileVersion` that is not an `int` in any of its occurrences. Bazel takes `lockFileVersion` from the file's
+`lockFileVersion` that is not an `int` in any of its occurrences. They
+also stop at a map in it (`moduleExtensions`, an extension's eval
+factors, `generatedRepoSpecs`, `selectedYankedVersions`, `facts`,
+`factsVersions`) that names a key twice or holds `null`, at a module
+extension without `bzlTransitiveDigest`, `usagesDigest` or
+`recordedInputs`, at a digest that is not Base64, and at a value of the
+wrong JSON type: a map, extension or repository that is no object, a
+digest, `repoRuleId` or recorded input that is no string or number,
+`recordedInputs` that are no array, `moduleExtensionMetadata` or
+`attributes` that are no object, a `factsVersions` value that is no
+`int` (checked with 8.9.0 and 9.3.3; jvmup does not check the syntax of
+keys, labels or attribute values, nor a map written as an array of
+pairs, which Gson also reads). Bazel takes `lockFileVersion` from the file's
 text, as jvmup does: the first `"lockFileVersion":`
 followed by digits anywhere in the file, also in a nested object, with
 no space before the colon; without one it is -1. It parses the JSON only
@@ -2628,11 +2646,21 @@ and control characters in strings pass. Bazel stops at anything but
 whitespace after the top-level object, at a top-level value that is no
 object, at a `registryFileHashes` that names a URL twice or holds `null`,
 and at a top-level `lockFileVersion` that Gson does not read as an `int`
-(a quoted `" 28 "` it does read). A file with no JSON value, only comments
-or `null`, crashes the releases without the check above (checked with
-7.7.3, 8.7.0 and 9.2.0): jvmup stops with that. Other values of the wrong type are not checked: jvmup
-then warns that it cannot read the file and takes the `bazel_dep`.
-jvmup knows the schema of each release from 7.0
+(a quoted `" 28 "` it does read, and so are the decimal digits of other
+scripts, such as `"٢٨"` or `"２８"`, but not those beyond the Basic
+Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3 and 9.3.3). Bazel
+7.2 and later crash at a `registryFileHashes` value that is neither 64
+hexadecimal digits, in any case, nor `"not found"`, also with
+`--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
+the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup stops
+with that, and a `source.json` recorded as `"not found"` names no
+selected version. A file with no JSON value, only comments
+or `null`, crashes the releases without the check above in every mode in
+which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
+jvmup stops with that. Other values of the wrong type in the fields jvmup
+reads make jvmup warn that it cannot read the file and take the
+`bazel_dep`.
+jvmup knows the schema of each release from 6.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
