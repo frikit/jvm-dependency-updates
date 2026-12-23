@@ -1394,6 +1394,7 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 // status asks the hop that answered with it (lookupRetry.takeResume).
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
+	ctx = context.WithValue(ctx, repoURLKey{}, repo.URL)
 	ctx = withIvy(ctx, repo.ReadByIvy())
 	r := c.retry
 	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {
@@ -1499,6 +1500,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// wire.userinfoAfterBasic says.
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
+	}
+	if w.maven != nil && w.maven.jdk && cred.Username != "" {
+		// Maven 4's JDK transport answers a 401 that asks for Basic
+		// through the JDK's Authenticator, and sends the server's headers
+		// from the first request, but not an Authorization header among
+		// them, which the Authenticator's HttpClient leaves out (observed
+		// with 4.0.0-rc-5 on JDK 21).
+		cred.afterBasic, cred.headersFirst = true, true
+		cred.headers = maps.Clone(cred.headers)
+		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)

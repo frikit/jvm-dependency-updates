@@ -80,6 +80,10 @@ func TestParseRuntime(t *testing.T) {
 // wins), the JVM's properties from jvm.config and MAVEN_OPTS, the
 // environment, and settings.xml: the local repository and the profiles.
 func TestNewSession(t *testing.T) {
+	// The JVM's options set user.home too; a developer's must not move
+	// the default repository.
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
 	root := t.TempDir()
 	home := t.TempDir()
 	for _, k := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
@@ -169,6 +173,27 @@ func TestNewSession(t *testing.T) {
 	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.home="+toolHome)
 	if s := newSession(root, "", env); s.localRepo != filepath.Join(toolHome, ".m2", "repository") {
 		t.Errorf("JAVA_TOOL_OPTIONS user.home: repo %q", s.localRepo)
+	}
+}
+
+// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS set system properties of Maven's
+// JVM, which activate profiles (observed with Maven 3.10.3); the Java that
+// mvn -v reports decides whether JDK_JAVA_OPTIONS counts (#125).
+func TestNewSessionJVMOptions(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	t.Setenv("MAVEN_ARGS", "")
+	t.Setenv("MAVEN_OPTS", "")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dfrom.tool=t")
+	t.Setenv("JDK_JAVA_OPTIONS", "-Dfrom.jdk=j")
+	env := sessionEnv{home: home, goos: "linux", goarch: "amd64", runtime: parseRuntime([]byte(mvnV))}
+	s := newSession(root, "", env)
+	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "j" {
+		t.Errorf("Java 21: %q, %q", s.system["from.tool"], s.system["from.jdk"])
+	}
+	env.runtime = parseRuntime([]byte(strings.Replace(mvnV, "21.0.13.1", "1.8.0_402", 1)))
+	s = newSession(root, "", env)
+	if s.system["from.tool"] != "t" || s.system["from.jdk"] != "" {
+		t.Errorf("Java 8: %q, %q", s.system["from.tool"], s.system["from.jdk"])
 	}
 }
 

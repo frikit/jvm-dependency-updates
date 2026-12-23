@@ -100,10 +100,10 @@ type server struct {
 	// (model.Credential's AfterBasic), and ~/.netrc for Bazel's maven and
 	// gradle resolvers (the JDK's HttpClient, Gradle), and the configured
 	// credentials of Leiningen, the Clojure CLI and JBang
-	// (wire.configuredAfterBasic).
+	// (wire.configuredAfterBasic) and of Maven 4's JDK transport.
 	afterBasic bool
 	// headersFirst sends the headers on the request that waits for the
-	// 401 (wire.configuredAfterBasic).
+	// 401 (wire.configuredAfterBasic, Maven 4's JDK transport).
 	headersFirst bool
 	// settingsServer marks a settings.xml server's credentials, which
 	// Maven, the Clojure CLI and JBang read themselves; with build, it
@@ -271,8 +271,8 @@ type settings struct {
 	credentialScope string
 	// mavenResolver are the resolver configuration properties of a Maven
 	// build (those of the requested settings profiles, then
-	// mavenResolverProperties), mavenWagon the maven.wagon.* system
-	// properties of its JVM, and mavenTransport the transport they make
+	// mavenResolverProperties), mavenWagon the system properties of its
+	// JVM its transports read (mavenWagonKey), and mavenTransport the transport they make
 	// it read repositories with (mavenTransportOf).
 	mavenResolver  map[string]string
 	mavenWagon     map[string]string
@@ -691,7 +691,30 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
-		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
+		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect
+		// from the JDK's conf/net.properties when no system property sets
+		// it (NetProperties).
+		if _, set := s.mavenWagon[jdkDisableRetryConnect]; !set && opts.Build != nil {
+			net := map[string]jvmProperty{}
+			addNetProperties(net, opts.Build.ProxyProperties["java.home"])
+			if v, ok := net[jdkDisableRetryConnect]; ok {
+				if s.mavenWagon == nil {
+					s.mavenWagon = map[string]string{}
+				}
+				s.mavenWagon[jdkDisableRetryConnect] = v.value
+			}
+		}
+		// Wagon loads the classes its options name from Maven's own
+		// class path, whose ~/.m2/ext is that of its JVM's user.home.
+		jvm := map[string]string{}
+		for k, p := range mavenJVMProperties(opts.ProjectDir, mavenEnv) {
+			jvm[k] = p.value
+		}
+		userHome := home
+		if h := jvm["user.home"]; h != "" {
+			userHome = h
+		}
+		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon, newMavenClassPath(mavenHomeOf(opts), userHome, jvm))
 		s.mavenSession(opts.ProjectDir, mavenEnv)
 		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
 		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
@@ -1871,7 +1894,8 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon, props: props}
+		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon,
+			jdk: s.mavenTransport.kind == transportJDK, props: props}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1881,8 +1905,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 		// The native transport answers a 407 with settings.xml proxy
 		// credentials and keeps sending them; Wagon sends them at once
-		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3).
-		if s.mavenTransport.kind != transportWagon {
+		// (observed with Maven 3.8.8, 3.9.11 and 3.10.3). The JDK
+		// transport's wait for the 407 is the wire's (proxyHeld), which
+		// also follows the charset the 407 asks for.
+		if s.mavenTransport.kind == transportNative {
 			for i := range s.proxies {
 				s.proxies[i].challenge = challengeOnce
 			}
@@ -1890,8 +1916,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
 		// open plain sockets, which go through -DsocksProxyHost, also to an
 		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
-		// 4.0.0-rc-7).
-		if d, ok := jvmSocketProxy(props); ok {
+		// 4.0.0-rc-7). The JDK transport's HttpClient opens socket
+		// channels, which do not (observed with 4.0.0-rc-5 on JDK 21).
+		if d, ok := jvmSocketProxy(props); ok && s.mavenTransport.kind != transportJDK {
 			s.proxies = append(s.proxies, d)
 		}
 		s.socksForProxy = true

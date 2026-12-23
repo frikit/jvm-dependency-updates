@@ -933,7 +933,12 @@ func mavenSendsJVMProxyAuth(version string, wagon bool, props map[string]jvmProp
 type mavenJVM struct {
 	version string
 	wagon   bool
-	props   map[string]jvmProperty
+	// jdk: Maven 4's JDK transport, whose HttpClient routes through the
+	// JVM's proxies (ProxySelector.getDefault()) whatever the resolver's
+	// options say, and does not send their credentials (observed with
+	// 4.0.0-rc-5 on JDK 21 through a logging proxy).
+	jdk   bool
+	props map[string]jvmProperty
 }
 
 // settingsProxy is d, a settings.xml proxy for u, as Maven 3.10 uses it
@@ -941,6 +946,18 @@ type mavenJVM struct {
 // in answer to a 407, when they are for its host and port (observed with
 // Maven 3.10.3 through a logging proxy).
 func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
+	if m.jdk && !d.socks() && d.proxy.User != nil {
+		// The JDK transport's HttpClient answers a 407 through the JDK's
+		// Authenticator, which leaves out Basic where the JDK disables it:
+		// for an https repository's tunnel by default.
+		if name, off := basicDisabled(m.props, strings.ToLower(u.Scheme)); off {
+			c, p := *d, *d.proxy
+			p.User, c.proxy = nil, &p
+			c.noAuth = "Maven 4's JDK transport does not send Basic credentials to it, as " + name + " disables Basic"
+			return &c
+		}
+		return d
+	}
 	if d.socks() || d.proxy.User != nil || !mavenSendsJVMProxyAuth(m.version, m.wagon, m.props, id) {
 		return d
 	}
@@ -958,7 +975,7 @@ func (m *mavenJVM) settingsProxy(d *proxyDef, u *url.URL, id string) *proxyDef {
 // unless it uses the JVM's proxies for it, and without credentials unless
 // it sends them, with a note when there were some.
 func (m *mavenJVM) jvmProxy(defs []proxyDef, u *url.URL, id string) *proxyDef {
-	if !mavenUsesJVMProxies(m.version, m.wagon, m.props, id) {
+	if !m.jdk && !mavenUsesJVMProxies(m.version, m.wagon, m.props, id) {
 		return nil
 	}
 	d := proxyFor(defs, u, false)
@@ -1617,6 +1634,7 @@ var netPropertyKeys = []string{
 	"https.proxyHost", "https.proxyPort", "http.proxyHost", "http.proxyPort", "http.nonProxyHosts",
 	"proxyHost", "proxyPort", "socksProxyHost", "socksProxyPort", "socksNonProxyHosts", "socksProxyVersion",
 	"jdk.http.auth.tunneling.disabledSchemes", "jdk.http.auth.proxying.disabledSchemes",
+	jdkDisableRetryConnect,
 }
 
 // netPropertiesSuffix ends the source of a value from net.properties.
@@ -1686,6 +1704,10 @@ type routeKey struct{}
 // repoIDKey holds the ID of the repository a request is for in its context
 // (Client.get), for route.
 type repoIDKey struct{}
+
+// repoURLKey marks a request's context with the URL of its repository as
+// the build declares it (model.Repository.URL).
+type repoURLKey struct{}
 
 // route picks the proxies for u as the build tool's JVM would. Without an
 // HTTP proxy, or under Gradle (whose HTTP client opens plain sockets) also

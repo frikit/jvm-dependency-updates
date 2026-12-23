@@ -902,6 +902,7 @@ the settings files and from Maven's effective settings, which show it
 still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (not on Java 8),
   `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
   `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config`
   or `MAVEN_ARGS` (a later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
@@ -1983,7 +1984,8 @@ header values JeKa sends over HTTP/1.1, and from then on directly.
 `-D` options (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3), and
 jvmup does too:
 
-* `maven.resolver.transport=wagon` sends as Maven 3.8 does: UTF-8 to the
+* Wagon (`maven.resolver.transport=wagon`, or an `aether.priority`
+  that puts it first) sends as Maven 3.8 does: UTF-8 to the
   repository, US-ASCII to the proxy, and userinfo as written. The options
   below then change nothing. When Wagon cannot load, the native
   transport sends, and the options below apply (see
@@ -2856,8 +2858,9 @@ use:
   `http.nonProxyHosts` included; for `http(s).proxyUser` see below) when the
   transport reads the system properties:
   * the Wagon transport: the default before Maven 3.9, and
-    `-Dmaven.resolver.transport=wagon` later, unless Wagon cannot load
-    (see [the transport Maven uses](#the-transport-maven-uses));
+    `-Dmaven.resolver.transport=wagon` (or an `aether.priority` that puts
+    Wagon first) later, unless Wagon cannot load (see
+    [the transport Maven uses](#the-transport-maven-uses));
   * Maven 3.9 with `-Daether.connector.http.useSystemProperties=true`;
   * Maven 3.10 and 4 with `-Daether.transport.apache.useSystemProperties=true`.
 
@@ -4147,15 +4150,22 @@ of the build (an unknown one is taken as the latest):
   when its connection was reset or refused (a refused one not when the
   pin JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`). A refused connection or an
   unknown host is not tried again. jvmup does the same, and stops within
-  its own limit (15 s of waiting). rules_jvm_external then reports any
+  its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
-  is not found; jvmup reports them as errors.
+  is not there, and goes on with the next repository
+  (`HttpDownloaderTransporter.classify` in 7.1 to 7.3). jvmup asks the
+  other repositories too, but keeps the failure: the row names that
+  repository under `failedRepositories`, or, when no repository answers,
+  carries the error, rather than call the dependency missing.
 * The maven resolver before 7.1 (6.1 to 7.0) reads through maven-resolver
   1.9's native transport, which jvmup follows as Maven 3.9's below, with
   the retry options of the pin's JVM (`JAVA_TOOL_OPTIONS` and
   `JDK_JAVA_OPTIONS`, as for its [proxies](#proxies)). rules_jvm_external
-  names each repository by its URL, so options for one repository ID are
-  not read.
+  names each repository by its URL as the build writes it, so an option
+  for one repository ends with that URL, trailing slash included
+  (`-Daether.connector.http.retryHandler.count.https://repo.example/maven2/=0`),
+  and jvmup reads it so; it matches the URL without any user and password
+  in it.
 * The gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from 7.1),
   which asks again as [Gradle](#gradle) does, with
   `org.gradle.internal.repository.max.tentatives` and
@@ -4186,7 +4196,29 @@ which reads repositories with the JDK's `HttpClient` and is picked by its
 priority unless `-Dmaven.resolver.transport` names `apache`, `native` or
 `wagon`; it reads none of the options below (observed with 4.0.0-alpha-13,
 rc-4 and rc-5 on JDK 21 and 25: 2 requests for a connection that is
-always closed, 1 for a 503). 4.0.0-rc-6 and later ship none.
+always closed, 1 for a 503). The system property
+`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off the
+second try of a refused connection; jvmup reads it from the JVM's options
+and from the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, which
+Maven makes system properties, else from the JDK's `conf/net.properties` (observed with rc-5 on JDK 21 through the
+`HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
+later ship none.
+
+The JDK transport also sends as the JDK's `HttpClient` does, and jvmup
+does too: the server's user and password only after a 401 that asks for
+Basic, in ISO-8859-1, or UTF-8 when the challenge has `charset="UTF-8"`,
+whatever `credentialEncoding` says; the server's `<httpHeaders>` from the
+first request, a character above U+007F as `?` over HTTP/1.1, but not an
+`Authorization` header beside a user and password; a settings.xml
+proxy's credentials after its 407, in the charset the 407 asks for, and
+none to an https repository's tunnel, where the JDK disables Basic
+(`jdk.http.auth.tunneling.disabledSchemes`). It routes a repository no
+settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
+`useSystemProperties` and without `http(s).proxyUser`, and never through
+`socksProxyHost`. Observed with rc-5 on JDK 21 through a logging server
+and proxy; rc-7, with the native transport, sends Basic in the first
+request, `é` as its ISO-8859-1 byte, and goes direct without
+`useSystemProperties`.
 
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
@@ -4259,12 +4291,29 @@ HttpClient handler classes `DefaultHttpRequestRetryHandler` and
 `StandardHttpRequestRetryHandler` are made with no arguments (3 more
 times; the count is not read); another class is the user's, and jvmup
 sends the request once, saying so (the status strategy still applies). A
-class Wagon cannot load (a name with a space, an empty entry, an
-HttpClient class under the other package), or a strategy's `maxRetries`
-or `retryInterval` that is not above 0, breaks Wagon: Maven 3.8 then
-reads no repository, and jvmup sends nothing and names the option; Maven
-3.9 and 3.10 read the repository with the native transport instead, and
-so does jvmup (see [the transport Maven uses](#the-transport-maven-uses)).
+class Wagon cannot load, or a strategy's `maxRetries` or `retryInterval`
+that is not above 0, breaks Wagon: Maven 3.8 then reads no repository,
+and jvmup sends nothing and names the option; Maven 3.9 and later read
+the repository with the next transport instead, and so does jvmup (see
+[the transport Maven uses](#the-transport-maven-uses)). Wagon loads these
+classes from Maven's own class path, the `[plexus.core]` entries of the
+installation's `bin/m2.conf` (`lib`, `lib/ext` and, in Maven 4,
+`~/.m2/ext`), which jvmup reads from the Maven home `mvn -v` names. The
+retry handler and the status strategy must be classes there, as Wagon
+creates them; a `nonRetryableClasses` entry may also be a JDK class
+(`java.`, `javax.`, `jdk.`, `sun.` and the like, which jvmup takes as
+there). So a name with a space or a slash, an empty entry, an HttpClient
+class under the other package, a class that is not there (a typo, a
+missing jar) or a JDK class as the handler breaks Wagon. Observed with
+Maven 3.9.16: `org/example/Handler`, `com.example.Missing` and
+`java.lang.String` as the handler or the strategy, and a missing class
+among `nonRetryableClasses`, give the native transport; a handler class
+in a jar of `lib/ext`, and `java.io.IOException`,
+`java.net.http.HttpTimeoutException` or `java.sql.SQLException` among
+`nonRetryableClasses`, keep Wagon. When the Maven home is not known (a
+model checked with `--model` that names none), only the name is checked.
+A class of Maven's jars that is not a handler (or a strategy) breaks Wagon
+too; jvmup cannot tell, and takes it as the user's.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
@@ -4322,28 +4371,57 @@ decision:
 
 * Maven before 3.9 has only Wagon. When Wagon cannot load (above), Maven
   reads no repository, and jvmup sends nothing.
-* Maven 3.9 and 3.10 take `maven.resolver.transport` exactly as written:
-  `wagon` picks Wagon; `native`, `auto`, `default` or no value picks the
-  native transport. Any other value (`WAGON`, ` wagon`, an empty value)
-  makes Maven fail the build before any request ("Unknown resolver
-  transport"), so jvmup sends nothing and says so. When Wagon cannot
-  load, Maven reads with the native transport, and so does jvmup: the
-  native transport's retries, credentials as its `credentialEncoding`
-  says, no `<httpConfiguration>` headers, no JVM proxy unless
-  `useSystemProperties` asks for one, and in 3.9 no query.
-* Maven 4 uses the JDK transport from 4.0.0-alpha-9 to rc-5 (above),
-  Wagon for `wagon`, and the native transport otherwise. jvmup has not
-  measured which transport Maven 4 uses when Wagon cannot load, so it
-  sends nothing and says so.
+* Maven 3.9 and later have several transports, each with a priority, and
+  read a repository with the first one, by priority, that works:
 
-jvmup reads the value from the active settings profiles, `JAVA_TOOL_OPTIONS`,
+  | Maven | Transports, by default priority |
+  |---|---|
+  | 3.9 | native (`HttpTransporterFactory`, 5), Wagon (`WagonTransporterFactory`, -1) |
+  | 3.10, 4.0.0-rc-6 and later | native (`ApacheTransporterFactory`, 5), Wagon (-1) |
+  | 4.0.0-alpha-9 to rc-5 | JDK (`JdkTransporterFactory`, 10), native (`ApacheTransporterFactory`, 5), Wagon (-1) |
+
+  `-Daether.priority.<name>=<number>` changes a priority, where the name
+  is the class name (`org.eclipse.aether.transport.wagon.WagonTransporterFactory`),
+  the simple name (`WagonTransporterFactory`) or the simple name without
+  `Factory` (`WagonTransporter`), the first one whose value is a number
+  winning; the value is read as Java's `Float.parseFloat` does (`1000`,
+  ` 1e3f `, `Infinity`; a number beyond a float is `Infinity`). `NaN`
+  turns a transport off. A tie goes to the transport Maven registered
+  first: the native transport before Wagon, and in rc-5 the JDK one, then
+  Wagon, then the native one. `-Daether.priority.implicit=true` orders
+  them as registered whatever their priorities.
+* `maven.resolver.transport`, as written, raises one transport to
+  Java's largest float through its simple name: `wagon` Wagon, `native`
+  (and in Maven 4 `apache`) the native transport, in Maven 4 `jdk` the
+  JDK one (which rc-6 and later do not have); `auto`, `default` or no
+  value raise none. A priority set under the class name, or `Infinity`,
+  still wins over it. Any other value (`WAGON`, ` wagon`, an empty
+  value) makes Maven fail the build before any request ("Unknown
+  resolver transport"), so jvmup sends nothing and says so.
+* When Wagon comes first but cannot load (above), Maven reads with the
+  next transport, and so does jvmup: in 3.9 and 3.10 the native
+  transport's retries, credentials as its `credentialEncoding` says, no
+  `<httpConfiguration>` headers, no JVM proxy unless
+  `useSystemProperties` asks for one, and in 3.9 no query; in rc-5 the
+  JDK transport. When no transport is left, Maven reads no repository
+  ("Cannot access ... using the registered transporter factories"), and
+  jvmup sends nothing and says so.
+
+jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-and `MAVEN_ARGS`, a later one winning, as Maven's session does. This was
-checked with Maven 3.9.16 and 3.10.3 against a server that logs each
-request: `WAGON`, ` wagon` and an empty value, `auto`, `default`, a
-settings profile, and a Wagon class that is not found. That last case
-gave the native transport's retries, ISO-8859-1 credentials, no
-`<httpConfiguration>` header, no JVM proxy and, with 3.9.16, no query.
+and `MAVEN_ARGS`, a later one winning, as Maven's session does. The
+value of `maven.resolver.transport` was checked with Maven 3.9.16 and
+3.10.3 against a server that logs each request: `WAGON`, ` wagon` and an
+empty value, `auto`, `default`, a settings profile, and a Wagon class
+that is not found. That last case gave the native transport's retries,
+ISO-8859-1 credentials, no `<httpConfiguration>` header, no JVM proxy
+and, with 3.9.16, no query. The priorities were checked with `mvn -X`
+("Using transporter ... with priority ...") on Maven 3.9.16, 3.10.3,
+4.0.0-rc-5 and rc-7: Wagon above the native transport, a key under each
+of the three names, a value that is not a number, `native` with Wagon at
+`Infinity` or `3.5e38`, the native transport or both off, ties,
+`aether.priority.implicit`, and a Wagon that cannot load (rc-5 then
+reads with the JDK transport, rc-7 with the native one).
 
 ## Timeouts and concurrency
 

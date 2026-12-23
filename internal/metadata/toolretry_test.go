@@ -267,4 +267,29 @@ func TestBazelResolverRetries(t *testing.T) {
 			}
 		}
 	})
+	// The maven resolver before 7.1 names a repository by its URL as the
+	// build writes it, so a retry option for one repository ends with that
+	// URL (from the sources of 6.1 to 7.0) (#125).
+	for _, tc := range []struct {
+		name, suffix string
+		requests     int
+	}{
+		{"the repository's URL", "@URL@/m2/", 1},
+		{"another URL", "http://other.example/m2/", 4},
+		{"the repository's ID", "central", 4},
+	} {
+		t.Run("an option for one repository: "+tc.name, func(t *testing.T) {
+			fakeRetryClock(t)
+			srv, count := actionServer(t, n("close", 5))
+			u := srv.URL + "/m2/"
+			t.Setenv("JAVA_TOOL_OPTIONS", "-Daether.connector.http.retryHandler.count."+strings.ReplaceAll(tc.suffix, "@URL@", srv.URL)+"=0")
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.0"}})
+			if _, err := c.Versions(t.Context(), repo(u), "org.example", "lib"); err == nil {
+				t.Error("no error")
+			}
+			if got := count("/m2" + path); got != tc.requests {
+				t.Errorf("%d requests, want %d", got, tc.requests)
+			}
+		})
+	}
 }

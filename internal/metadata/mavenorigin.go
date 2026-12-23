@@ -128,11 +128,16 @@ func readsRepositoryOrigins(mavenVersion string) bool {
 // profiles that are requested (named in <activeProfiles> or with -P, or
 // active by default and not turned off with -P), the -D options Maven's
 // JVM starts with (mavenStartProperties), then those of .mvn/maven.config
-// and MAVEN_ARGS.
+// and MAVEN_ARGS. Without a project folder (a saved model without its
+// root) only the environment's options are read.
 func (s *settings) mavenProperties(dir string, env mavenEnv) map[string]string {
-	inv := MavenInvocation{JVMProperties: map[string]string{}}
+	inv := MavenInvocation{Args: env.envArgValues(""), JVMProperties: map[string]string{}}
 	if dir != "" {
 		inv = readMavenInvocation(dir, env)
+	} else {
+		for k, v := range mavenStartProperties("", env) {
+			inv.JVMProperties[k] = v.value
+		}
 	}
 	args := append(slices.Clone(inv.Config), inv.Args...)
 	props := s.profileProperties(args)

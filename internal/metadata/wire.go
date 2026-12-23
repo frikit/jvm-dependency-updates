@@ -282,7 +282,8 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// Maven 3.9 and later: maven-resolver's credentialEncoding,
 			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
 			// its options per repository (forRepo).
-			w.maven = &mavenWire{version: toolVersion, props: o.maven, wagon: o.mavenTransport.kind == transportWagon}
+			w.maven = &mavenWire{version: toolVersion, props: o.maven, wagon: o.mavenTransport.kind == transportWagon,
+				jdk: o.mavenTransport.kind == transportJDK}
 			// Its native transport's Apache HttpClient reads the
 			// challenges of a proxy that waits for them.
 			w.reader = readHTTPClient
@@ -295,6 +296,16 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 				w.locationKept = cachedForBuild
 			case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0:
 				w.locationKept = cachedForRepository
+			}
+			if w.maven.jdk {
+				// Maven 4's JDK transport (4.0.0-alpha-9 to rc-5): the
+				// JDK's HttpClient answers a 401 and a 407 in ISO-8859-1,
+				// or UTF-8 when the Basic challenge asks for it, whatever
+				// credentialEncoding says, and sends a header's é as ?
+				// over HTTP/1.1 (observed with rc-5 on JDK 21 through a
+				// logging server and proxy).
+				w.header = jdkBytes
+				w.challenge, w.proxyChallenge, w.proxyHeld, w.reader = true, true, true, readJDK
 			}
 		}
 	case "sbt":
@@ -422,6 +433,9 @@ type mavenWire struct {
 	// wagon: the build reads its repositories with Wagon
 	// (mavenTransportOf).
 	wagon bool
+	// jdk: with Maven 4's JDK transport, which reads no resolver option
+	// for the wire.
+	jdk bool
 }
 
 // forRepo returns the encoding Maven uses for repository id (the mirror's
@@ -446,6 +460,9 @@ func (w wire) forRepo(id string) wire {
 		// Wagon keeps no Location's userinfo beyond the lookup (observed
 		// with Maven 3.8.8).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
+		return w
+	}
+	if m.jdk {
 		return w
 	}
 	prefix := "aether.transport.http."
