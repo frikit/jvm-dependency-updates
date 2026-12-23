@@ -2,6 +2,8 @@ package bazel
 
 import (
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -10,7 +12,7 @@ import (
 // jvmup does not use as below (bazel mod graph with a lock file Bazel
 // wrote, one field changed; the cases marked 9.3.3 were checked with that
 // release only; #157).
-func TestSchema28Problem(t *testing.T) {
+func TestLockFileProblemSchema28(t *testing.T) {
 	const ext = `{"bzlTransitiveDigest": "eA==", "usagesDigest": "eQ==", "recordedInputs": ["FILE:x 00"], ` +
 		`"generatedRepoSpecs": {"r": {"repoRuleId": "@@//:ext.bzl%_r", "attributes": {"a": 1}}}}`
 	lock := func(ext string) map[string]json.RawMessage {
@@ -113,12 +115,22 @@ func TestSchema28Problem(t *testing.T) {
 		{"no generatedRepoSpecs", with("generatedRepoSpecs", ""), "a module extension in it has no generatedRepoSpecs", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			broken, invalid := schema28Problem(tc.fields)
-			if broken != tc.broken || invalid != tc.invalid {
-				t.Errorf("got %q, %q, want %q, %q", broken, invalid, tc.broken, tc.invalid)
+			sh, _ := shapeOf("9.3")
+			p := lockFileProblem(fieldsOf(tc.fields), 28, sh, true)
+			if p.broken != tc.broken || p.invalid != tc.invalid {
+				t.Errorf("got %q, %q, want %q, %q", p.broken, p.invalid, tc.broken, tc.invalid)
 			}
 		})
 	}
+}
+
+// fieldsOf is the top-level fields m, by name.
+func fieldsOf(m map[string]json.RawMessage) []lockField {
+	var fields []lockField
+	for _, name := range slices.Sorted(maps.Keys(m)) {
+		fields = append(fields, lockField{name, m[name]})
+	}
+	return fields
 }
 
 // A schema 28 lock file that names a repository twice stops Bazel 9.3.3,
