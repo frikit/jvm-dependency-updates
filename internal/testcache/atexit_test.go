@@ -1104,6 +1104,77 @@ func TestRunChildBaseWithPatternChars(t *testing.T) {
 	}
 }
 
+// A record folder that another cleanup reads at the moment it is removed,
+// which on Windows keeps the folder but not what is in it, is removed once
+// it is let go: a child's own record, one a sweep has claimed, and one
+// without entries (#199). hold stands in for the reader: elsewhere a
+// read-only folder of records keeps the record folder in the same way.
+func TestRecordFolderHeld(t *testing.T) {
+	if !canClaim {
+		t.Skip("records are not claimed here")
+	}
+	saved := emptyWait
+	t.Cleanup(func() { emptyWait = saved })
+	for _, tc := range []struct {
+		name string
+		run  func(base, rec string, e atExitEntry)
+		bare bool // a record without entries
+	}{
+		{"child", func(base, rec string, e atExitEntry) {
+			removeOwn([]string{base}, rec, []atExitEntry{e}, true, time.Hour)
+		}, false},
+		{"sweep", func(base, _ string, _ atExitEntry) { sweep([]string{base}, "", time.Now().Add(2*sweepGrace)) }, false},
+		{"sweep without entries", func(base, _ string, _ atExitEntry) { sweep([]string{base}, "", time.Now().Add(2*sweepGrace)) }, true},
+	} {
+		// let go at the first pause; never; and with another file in it.
+		for _, how := range []string{"let go", "kept", "not empty"} {
+			t.Run(tc.name+" "+how, func(t *testing.T) {
+				base, target := ownBase(t), t.TempDir()
+				e := atExitEntry{Dir: target, Pattern: "."}
+				rec := writeRecord(t, filepath.Join(base, "rec"), e)
+				if tc.bare {
+					if err := os.Remove(filepath.Join(rec, entriesFile)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				release := func() {}
+				if how == "not empty" {
+					// The copy of the test binary, which Windows keeps
+					// while the child runs it.
+					copied := filepath.Join(rec, "copy", "test.exe")
+					mkdirs(t, filepath.Dir(copied))
+					if err := os.WriteFile(copied, nil, 0o644); err != nil {
+						t.Fatal(err)
+					}
+					release = hold(t, copied)
+				} else {
+					release = hold(t, rec)
+				}
+				emptyWait = time.Hour
+				if how == "kept" {
+					emptyWait = -1
+				}
+				pauses := onPause(t, func(int, time.Duration) { release() })
+				tc.run(base, rec, e)
+				if !tc.bare && exists(target) {
+					t.Error("kept what the record lists")
+				}
+				want := 0
+				if how == "let go" {
+					want = 1
+				}
+				if exists(rec) != (how != "let go") || pauses() != want {
+					t.Errorf("record kept: %v, after %d pauses, want %d", exists(rec), pauses(), want)
+				}
+				if files := entriesFiles(rec); len(files) != 0 {
+					t.Errorf("entries files %v left", files)
+				}
+				release()
+			})
+		}
+	}
+}
+
 // The record is written before the child is sent an entry: when the test
 // process ends in between, the child removes what its record lists too.
 func TestRunChildRecordListsMore(t *testing.T) {

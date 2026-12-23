@@ -234,7 +234,7 @@ func adoptLegacy(legacy, base string, now time.Time) {
 		}
 		entries := entriesFiles(rec)
 		if len(entries) == 0 {
-			os.RemoveAll(rec)
+			removeRecord(rec)
 			continue
 		}
 		f, ok := claimEntries(entries)
@@ -706,7 +706,7 @@ func StopAtExit() {
 				break
 			}
 		}
-		os.Remove(atExit.rec)
+		removeEmpty(atExit.rec)
 	}
 	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe = nil, "", nil, nil, ""
 }
@@ -1193,7 +1193,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 				continue
 			}
 			if len(entries) == 0 {
-				os.RemoveAll(rec)
+				removeRecord(rec)
 				continue
 			}
 			f, ok := claimEntries(entries)
@@ -1227,8 +1227,37 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 func dropClaimed(f *os.File, rec string) {
 	os.Remove(f.Name())
 	f.Close()
-	os.RemoveAll(rec)
+	removeRecord(rec)
 }
+
+// removeRecord removes the record folder rec with what is in it, and its
+// folder also when another cleanup reads it at that moment (removeEmpty).
+func removeRecord(rec string) {
+	if os.RemoveAll(rec) != nil {
+		removeEmpty(rec)
+	}
+}
+
+// removeEmpty removes the record folder rec when it is empty, trying for up
+// to emptyWait: another cleanup may be reading it to see what its record
+// lists (inUse), such as the sweep of the same child, and Windows removes no
+// folder that os.ReadDir has open, only what is in it (#199). A folder that
+// is not empty is left at once: it holds the copy of the test binary its
+// child runs, or a list that another cleanup has claimed or handed over. A
+// folder left empty goes with a sweep after sweepGrace.
+func removeEmpty(rec string) {
+	for end := time.Now().Add(emptyWait); ; pauseFor(5 * time.Millisecond) {
+		if err := os.Remove(rec); err == nil || errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
+			return
+		}
+		if des, err := os.ReadDir(rec); err == nil && len(des) > 0 {
+			return
+		}
+	}
+}
+
+// emptyWait is how long removeEmpty tries.
+var emptyWait = 2 * time.Second
 
 // inUse reports whether removing p would remove something that a record in
 // bases lists, of the entries files that count (rec, its folder, and file):
