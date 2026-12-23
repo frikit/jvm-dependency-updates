@@ -222,3 +222,46 @@ func TestUserWithoutPasswordKeepsCoordinates(t *testing.T) {
 		}
 	}
 }
+
+// A password that ~/.mavenrc gives MAVEN_OPTS through a default assignment is
+// masked where Maven prints the value alone, and one given through a name or
+// a command jvmup does not read gets the warning, in check and in export
+// (#216).
+func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	dir, bin := t.TempDir(), t.TempDir()
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version></project>`
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mvn := filepath.Join(bin, "mvn")
+	if err := os.WriteFile(mvn, []byte("#!/bin/sh\n. \"$HOME/.mavenrc\"\n"+
+		"case \" $* \" in *\" -v \"*) echo 'Apache Maven 3.9.9'; exit 0;; esac\necho \"[ERROR] the value is ${MAVEN_OPTS#*=}\"\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		rc   string
+		warn bool
+	}{
+		{rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret-216}\n"},
+		{rc: ": \"${MAVEN_OPTS=-Drepo.password=s3cret-216}\"\n"},
+		{rc: "N=MAVEN_OPTS\nexport $N=-Drepo.password=s3cret-216\n", warn: true},
+		{rc: "export \"MAVEN_OPTS=-Drepo.password=s3cret-216\"\n", warn: true},
+	} {
+		e2eHome(t, map[string]string{".mavenrc": tc.rc})
+		unsetenv(t, "MAVEN_OPTS")
+		unsetenv(t, "MAVEN_SKIP_RC")
+		for _, args := range [][]string{{"export"}, {"check"}, {"check", "--format", "json"}} {
+			r := cli(t, append(args, "--command", mvn, dir)...)
+			all := r.stdout + r.stderr
+			if warned := strings.Contains(all, "jvmup cannot mask its value in Maven's output"); warned != tc.warn {
+				t.Errorf("%q, %q: warned %v\n%s", tc.rc, args, warned, all)
+			}
+			if !tc.warn && (strings.Contains(all, "s3cret-216") || !strings.Contains(all, "the value is ***")) {
+				t.Errorf("%q, %q:\n%s", tc.rc, args, all)
+			}
+		}
+	}
+}

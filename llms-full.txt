@@ -2655,7 +2655,11 @@ so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block. In the batch files jvmup reads only what it is
+outside any block. The command `:` with `${NAME:=word}` or `${NAME=word}`
+in its arguments, in double quotes or not (`: ${MAVEN_OPTS:=-Xmx1g}`),
+counts as such a line, and assigns when the shell would: when `NAME` is not
+set, or for `:=` empty (one exported empty counts as not set for `=` too;
+observed with macOS's `sh` and `dash`). In the batch files jvmup reads only what it is
 certain of: blank lines, `rem`, `::`, `@echo off`, a plain
 `set NAME=value` or `set "NAME=value"` whose value expands `%NAME%` only
 (no `%NAME:~0,4%`, `%1`, `!NAME!` or `^`), outside any parenthesised
@@ -2704,7 +2708,7 @@ Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it or an
 earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
-`set`, `read`, `declare` and the like, assigns inside a condition, loop or
+`set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
@@ -2938,8 +2942,11 @@ The rc files have the same gap for every Maven, as they are sourced by the
 shell that starts it: a line jvmup does not read that may set
 `MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
 JAR-based wrapper) from a command substitution
-(`MAVEN_OPTS="-Dx.password=$(pass x)"`), `read`, a variable jvmup does not
-know, `eval` or a sourced file it does not read, or that sets a
+(`MAVEN_OPTS="-Dx.password=$(pass x)"`), `read`, `printf -v`, a variable jvmup does not
+know, `eval` or a sourced
+file it does not read, through a name it does not read
+(`export $N=...`, `export "MAVEN_OPTS=..."`, `export $(cat .env)`; the same
+for `readonly`, `declare`, `typeset`, `local` and `read`), or that sets a
 password-like `-D` option to a value that is not plain text inside a
 condition, gets a warning naming the file and line (the scripts of Maven
 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave `java` the value of
@@ -2947,7 +2954,8 @@ condition, gets a warning naming the file and line (the scripts of Maven
 
 What jvmup reads and masks of such a line:
 
-* jvmup reads the value such a line gives the variable as one shell word,
+* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`, or the word of
+`${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
   with the variables it reads expanded (`$P` also inside `'...'` in double
   quotes, which the shell expands) to the values they have where that line
   runs, not those a later line gives them (`PW=a`, `if ...; then
