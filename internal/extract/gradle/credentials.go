@@ -17,17 +17,20 @@ import (
 // Gradle resolved for one of the build's Maven repositories, or the HTTP
 // header it sends to one with an HttpHeaderAuthentication. Unsent marks HTTP
 // header credentials it holds but does not send (model.Credential's Unsent);
-// Fails names why Gradle fails every request to the repository before it
-// sends anything (failReasons).
+// Fails names why every request of Gradle to the repository fails, or goes
+// in a form jvmup cannot send (failReasons, resolutionFails). Schemes are
+// those of the repository's authentication { } (basic, digest, header), for
+// a username and password and for a failure of its authentication { }.
 type repoCredential struct {
-	ID          string `json:"id"`
-	URL         string `json:"url"`
-	Username    string `json:"username"`
-	Password    string `json:"password"`
-	HeaderName  string `json:"headerName"`
-	HeaderValue string `json:"headerValue"`
-	Unsent      bool   `json:"unsent"`
-	Fails       string `json:"fails"`
+	ID          string   `json:"id"`
+	URL         string   `json:"url"`
+	Username    string   `json:"username"`
+	Password    string   `json:"password"`
+	HeaderName  string   `json:"headerName"`
+	HeaderValue string   `json:"headerValue"`
+	Unsent      bool     `json:"unsent"`
+	Fails       string   `json:"fails"`
+	Schemes     []string `json:"schemes"`
 }
 
 // failReasons are the reasons the init script gives for a repository
@@ -43,6 +46,63 @@ var failReasons = map[string]string{
 	// HttpHeaderCredentials without a name, with or without an
 	// HttpHeaderAuthentication: "Name may not be null".
 	"headerWithoutName": "Gradle fails every request to this repository: its HttpHeaderCredentials have no name",
+	// HttpHeaderCredentials with an empty name and an
+	// HttpHeaderAuthentication: Gradle sends the header line ": value"
+	// (observed with Gradle 8.5 and 9.9.4), which net/http cannot send and
+	// a server that follows RFC 9110 answers with 400 (net/http's does).
+	"headerWithEmptyName": "Gradle sends the HttpHeaderCredentials of this repository, whose name is empty, as a header line HTTP does not allow, which jvmup cannot send and a repository answers with 400 Bad Request; give the header a name",
+}
+
+// resolutionFails are the reasons the init script gives for a repository
+// whose authentication { } Gradle refuses when it first resolves through
+// it: Gradle then fails the resolution of every configuration that uses
+// the repository, before any request, also to the repositories listed
+// before it (observed with Gradle 8.5 and 9.9.4 through a logging server).
+// The userinfo forms are for a repository with an HttpHeaderAuthentication
+// and user information in its URL, which fails too once the credentials
+// are right (failReasons' userinfoWithHeader).
+var resolutionFails = map[string]string{
+	// "You cannot configure authentication schemes for this repository
+	// type if no credentials are provided."
+	"authenticationWithoutCredentials":          "its authentication { } needs credentials and it has none; give it the credentials its authentication { } takes, or remove the authentication { }",
+	"authenticationWithoutCredentials/userinfo": "its authentication { } has an HttpHeaderAuthentication and it has no credentials; give it HttpHeaderCredentials and remove the user information from its URL, or remove the HttpHeaderAuthentication",
+	// "Credentials type of '…' is not supported by authentication scheme '…'"
+	"credentialsNotSupported":          "its credentials are not of the kind its authentication { } takes: HttpHeaderCredentials for an HttpHeaderAuthentication, a username and password for a BasicAuthentication or DigestAuthentication",
+	"credentialsNotSupported/userinfo": "its credentials are not of the kind its HttpHeaderAuthentication takes; give it HttpHeaderCredentials and remove the user information from its URL, or remove the HttpHeaderAuthentication",
+	// "You cannot configure multiple authentication schemes of the same
+	// type."
+	"authenticationTwice": "its authentication { } has two schemes of the same kind",
+}
+
+// failReason is the reason of entry e that Gradle fails every request to
+// its repository, or sends what jvmup cannot send, "" if none; known is
+// false for a reason this jvmup does not know. resolution says that Gradle
+// fails every resolution through the repository (resolutionFails).
+func failReason(e repoCredential) (reason string, resolution, known bool) {
+	if e.Fails == "" {
+		return "", false, true
+	}
+	if r, ok := failReasons[e.Fails]; ok {
+		return r, false, true
+	}
+	code := e.Fails
+	if slices.Contains(e.Schemes, "header") && urlHasUserinfo(e.URL) {
+		code += "/userinfo"
+	}
+	r, ok := resolutionFails[code]
+	if !ok {
+		r, ok = resolutionFails[e.Fails]
+	}
+	if ok {
+		return "Gradle fails every resolution that uses this repository: " + r, true, true
+	}
+	return "", false, false
+}
+
+// urlHasUserinfo reports whether raw has user information.
+func urlHasUserinfo(raw string) bool {
+	u, err := url.Parse(raw)
+	return err == nil && u.User != nil
 }
 
 // readCredentials reads every credentials file in dir. A file that cannot
@@ -106,18 +166,41 @@ func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 }
 
 // userPass is what Gradle sends to a repository: a username and password,
-// or an HTTP header; or that it sends nothing it holds (unsent).
+// or an HTTP header; or that it sends nothing it holds (unsent). A username
+// and password wait for a 401 that asks for Basic authentication
+// (afterBasic), or go only as Digest authentication (digestOnly).
 type userPass struct {
 	username, password, headerName, headerValue string
-	unsent                                      bool
+	unsent, digestOnly, afterBasic              bool
 	fails                                       string
+}
+
+// passwordTiming sets when Gradle sends c's username and password, from
+// the schemes of the repository's authentication { } (observed with Gradle
+// 8.5 and 9.9.4 through a logging server): with the first request when
+// they hold basic (Gradle's preemptive authentication), after a 401 that
+// asks for Basic authentication when there are none (Apache HttpClient
+// answers the challenge; Digest too, which jvmup cannot send), and with
+// digest and no basic only as Digest authentication, which jvmup cannot
+// send: nothing goes then.
+func (c *userPass) passwordTiming(schemes []string) {
+	switch {
+	case c.username == "" || slices.Contains(schemes, "basic"):
+	case len(schemes) == 0:
+		c.afterBasic = true
+	case slices.Contains(schemes, "digest"):
+		// Kept for JVMUP_REPO_<ID>_USERNAME or …PASSWORD alone to
+		// complete; the lookups do not send them (metadata's fromBuild).
+		c.unsent, c.digestOnly = true, true
+	}
 }
 
 // credential is c as a credential of the model, for jvmup to send as Gradle
 // does: the header with every request to the repository's host and port,
 // as the username and password are.
 func (c userPass) credential(source string) model.Credential {
-	cred := model.Credential{Username: c.username, Password: c.password, Source: source, Unsent: c.unsent, Fails: c.fails}
+	cred := model.Credential{Username: c.username, Password: c.password, Source: source, Unsent: c.unsent,
+		DigestOnly: c.digestOnly, AfterBasic: c.afterBasic, Fails: c.fails}
 	if c.headerName != "" && c.fails == "" {
 		cred.Headers = map[string]string{c.headerName: c.headerValue}
 	}
@@ -163,8 +246,8 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	byKey := map[key]userPass{}
 	conflict := map[key]bool{}
 	for _, e := range entries {
-		fails, known := failReasons[e.Fails]
-		if e.Fails != "" && !known {
+		fails, _, known := failReason(e)
+		if !known {
 			// A reason this jvmup does not know: the entry says nothing else.
 			continue
 		}
@@ -175,7 +258,13 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 		if !slices.Contains(urlsOf[e.ID], k.url) {
 			k.id = ""
 		}
-		c := userPass{e.Username, e.Password, e.HeaderName, e.HeaderValue, e.Unsent, fails}
+		c := userPass{username: e.Username, password: e.Password, headerName: e.HeaderName, headerValue: e.HeaderValue,
+			unsent: e.Unsent, fails: fails}
+		if fails == "" {
+			c.passwordTiming(e.Schemes)
+		} else {
+			c.username, c.password, c.headerName, c.headerValue = "", "", "", ""
+		}
 		if old, ok := byKey[k]; ok && old != c {
 			conflict[k] = true
 		}
@@ -321,5 +410,50 @@ func addBuildCredentials(p *model.Project, dir string) {
 			p.Build = &model.BuildConfig{}
 		}
 		p.Build.Credentials = append(p.Build.Credentials, creds...)
+	}
+}
+
+// markUnresolvable marks unchecked the dependencies a module resolves
+// through a repository whose authentication { } Gradle refuses
+// (resolutionFails): Gradle fails each of their resolutions as a whole, so
+// jvmup looks none of them up, in the other repositories either. Those are
+// the dependencies of the module's library repositories: plugins and the
+// buildscript classpath, which have repositories of their own, resolve
+// while Gradle configures the build, and a refused repository there fails
+// the export. The repository is matched by name and URL.
+func markUnresolvable(p *model.Project, entries []repoCredential) {
+	type key struct{ id, url string }
+	refused := map[key]string{}
+	for _, e := range entries {
+		if reason, resolution, _ := failReason(e); resolution {
+			k := key{e.ID, normURL(e.URL)}
+			if _, ok := refused[k]; !ok {
+				refused[k] = "Gradle cannot resolve the dependencies of this project through repository " + e.ID + ": " +
+					strings.TrimPrefix(reason, "Gradle fails every resolution that uses this repository: ")
+			}
+		}
+	}
+	if len(refused) == 0 {
+		return
+	}
+	for mi := range p.Modules {
+		m := &p.Modules[mi]
+		var reason string
+		for _, r := range m.Repositories {
+			if why, ok := refused[key{r.ID, normURL(r.URL)}]; ok {
+				reason = why
+				break
+			}
+		}
+		if reason == "" {
+			continue
+		}
+		for di := range m.Dependencies {
+			d := &m.Dependencies[di]
+			if (d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep) && len(m.PluginRepositories) > 0 {
+				continue
+			}
+			d.UncheckedReason = reason
+		}
 	}
 }

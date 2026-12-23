@@ -119,6 +119,9 @@ type Client struct {
 	proxyAsked sync.Map
 	// socksTransports holds a transport per SOCKS proxy (routing.transport).
 	socksTransports sync.Map
+	// basicAnswered holds the repositories of a Gradle build (by ID and
+	// URL) whose 401 the credentials held back for it answered (getOnce).
+	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
@@ -1427,8 +1430,15 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// for one with only those (roundTrip).
 	has := cred.sends() || cred.unsent
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
+		// Gradle sends the URL's user and password with the first request
+		// when its preemptive authentication is on, which the repository's
+		// own credentials say (a BasicAuthentication in its authentication
+		// { }; observed with Gradle 8.5 and 9.9.4), else after a 401 that
+		// asks for Basic authentication, with a DigestAuthentication alone
+		// too.
+		preemptive := c.opts.Tool == "gradle" && cred.build && cred.sends() && !cred.afterBasic
 		cred, note = userinfo, ""
-		cred.afterBasic = w.userinfoAfterBasic
+		cred.afterBasic = w.userinfoAfterBasic && !preemptive
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
@@ -1454,6 +1464,19 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		return resp, hint, err
 	}
+	// Gradle shares an HttpContext between the requests to a repository
+	// with credentials of its own (ApacheCommonsHttpClient, as for a
+	// proxy's answer in roundTrip): once a 401 was answered with Basic
+	// authentication, the next requests carry it at once, until one is
+	// refused (observed with Gradle 8.5 and 9.9.4 through a logging server:
+	// a username and password, or a URL's user and password next to them,
+	// went with each request after the first 401; a URL's user and
+	// password alone waited for a 401 at each request).
+	answerKey := repoKey(repo)
+	keepsAnswer := c.opts.Tool == "gradle" && has && cred.afterBasic
+	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
+		cred.afterBasic = false
+	}
 	locations := c.locationsFor(w, repo)
 	ctx = context.WithValue(ctx, locationKey{}, locations)
 	c.noteOwnSent(w, repo, u, cred, locations)
@@ -1467,6 +1490,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		return nil, "", err
 	}
 	c.noteOwnAnswered(w, repo, u, cred, resp, locations)
+	if keepsAnswer && !held && resp.StatusCode == http.StatusUnauthorized {
+		c.basicAnswered.Delete(answerKey)
+	}
 	// The maven resolver's Authenticator (rules_jvm_external 7.1 and
 	// later, its HttpDownloader on the JDK's HttpClient) answers the 401 of
 	// any host with that host's ~/.netrc entry: also when the repository's
@@ -1656,8 +1682,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
-			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) {
+			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
 				if hops == 0 {
+					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
+						note = notAskedNote(cred, challenges, c.wire.tool)
+					}
 					cred = server{}
 				}
 				break
@@ -1694,6 +1723,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				return nil, "", err
 			}
 			u = at
+			if keepsAnswer && resp.StatusCode != http.StatusUnauthorized {
+				c.basicAnswered.Store(answerKey, true)
+			}
 		}
 	case held:
 		// The realm as coursier reads it.
@@ -2229,6 +2261,26 @@ func heldNote(cred server, realm string) string {
 		asked = fmt.Sprintf("asked for realm %q", realm)
 	}
 	return fmt.Sprintf("credentials from %s not sent: they are for realm %q and the repository %s", cred.source, cred.realm, asked)
+}
+
+// answersDigest reports whether Apache HttpClient 4.5 answers the
+// challenges with Digest rather than Basic: it takes Digest first, and
+// falls back to Basic only when it cannot answer that Digest challenge; one
+// it cannot read at all ends the authentication (AuthenticationStrategyImpl
+// .select, DigestScheme).
+func answersDigest(challenges []string) bool {
+	digest, ok := httpClientChallenges(challenges)["digest"]
+	return ok && (digest.empty || httpClientDigest(digest))
+}
+
+// notAskedNote explains credentials held back for a 401 that asks for
+// Basic authentication (server.afterBasic) when the 401 did not: the tool
+// answers a Digest challenge, which jvmup cannot send, and no other.
+func notAskedNote(cred server, challenges []string, tool string) string {
+	if _, digest := firstScheme(challenges, "digest"); digest {
+		return fmt.Sprintf("credentials from %s not sent: the repository asks for Digest authentication, which jvmup cannot send", cred.source)
+	}
+	return fmt.Sprintf("credentials from %s not sent: %s sends them only after a 401 that asks for Basic authentication, and this one does not", cred.source, tool)
 }
 
 // ivyNote explains Ivy credentials that were not sent: no entry of the

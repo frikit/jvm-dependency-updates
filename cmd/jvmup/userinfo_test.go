@@ -103,7 +103,8 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	for _, tc := range []struct{ tool, version, want string }{
-		// Percent-decoded, US-ASCII ('?' for é and €).
+		// Percent-decoded, US-ASCII ('?' for é and €), after the 401
+		// (observed with Gradle 8.5 and 9.9.4, #147).
 		{"gradle", "9.9.4", "753f3a70403f3f"},
 		// Percent-decoded, ISO-8859-1.
 		{"maven", "3.10.3", "75e93a7040e93f"},
@@ -125,7 +126,7 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 			// One request for the metadata; for sbt, which sends no
 			// userinfo, two without Authorization: sbt 1.11.7's coursier
 			// asks once more when the 401 names a realm it had not seen
-			// (#80).
+			// (#80). For Gradle, one without and one after the 401.
 			got, asked := seen["/m2/org/e2e/lib/maven-metadata.xml"]
 			if !asked {
 				t.Fatalf("the metadata was not asked for; requests %q", seen)
@@ -133,6 +134,9 @@ func TestCheckModelWithUserinfo(t *testing.T) {
 			want := []string{tc.want}
 			if tc.tool == "sbt" {
 				want = []string{"", ""}
+			}
+			if tc.tool == "gradle" {
+				want = []string{"", tc.want}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("Authorization %q, want %q", got, want)

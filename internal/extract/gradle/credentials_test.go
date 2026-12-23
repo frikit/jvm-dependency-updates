@@ -2,6 +2,7 @@ package gradle
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -72,8 +73,9 @@ func TestReadCredentials(t *testing.T) {
 
 func TestBuildCredentials(t *testing.T) {
 	repo := func(id, url string) model.Repository { return model.Repository{ID: id, URL: url} }
+	// A BasicAuthentication: sent with the first request.
 	cred := func(id, url, user, pass string) repoCredential {
-		return repoCredential{ID: id, URL: url, Username: user, Password: pass}
+		return repoCredential{ID: id, URL: url, Username: user, Password: pass, Schemes: []string{"basic"}}
 	}
 	header := func(id, url, name, value string) repoCredential {
 		return repoCredential{ID: id, URL: url, HeaderName: name, HeaderValue: value}
@@ -263,6 +265,45 @@ func TestBuildCredentials(t *testing.T) {
 			entries: []repoCredential{header("corp", corp, "", "t")},
 		},
 		{
+			// Without a BasicAuthentication, Gradle sends a username and
+			// password after a 401 that asks for Basic authentication; with a
+			// DigestAuthentication alone, only as Digest authentication
+			// (#147).
+			name:    "when the username and password go",
+			modules: []model.Module{{Repositories: []model.Repository{repo("plain", corp), repo("digest", corp2), repo("both", other)}}},
+			entries: []repoCredential{{ID: "plain", URL: corp, Username: "u", Password: "p"},
+				{ID: "digest", URL: corp2, Username: "u", Password: "p", Schemes: []string{"digest"}},
+				{ID: "both", URL: other, Username: "u", Password: "p", Schemes: []string{"digest", "basic"}}},
+			want: []model.Credential{
+				{RepositoryID: "plain", Host: "corp.example.com", Username: "u", Password: "p", AfterBasic: true, Source: "Gradle's credentials for repository plain"},
+				{RepositoryID: "digest", Host: "corp.example.com", Username: "u", Password: "p", Unsent: true, DigestOnly: true, Source: "Gradle's credentials for repository digest"},
+				{RepositoryID: "both", Host: "other.example.org", Username: "u", Password: "p", Source: "Gradle's credentials for repository both"},
+			},
+		},
+		{
+			// An authentication { } Gradle refuses, and a header with an
+			// empty name (#147); with user information in the URL, the hint
+			// says to remove it too.
+			name: "refused authentication and an empty header name",
+			modules: []model.Module{{Repositories: []model.Repository{repo("none", corp), repo("kind", corp2), repo("twice", other),
+				repo("info", "https://u:p@info.example/m2"), repo("empty", "https://empty.example/m2"), repo("twiceinfo", "https://u:p@twice.example/m2")}}},
+			entries: []repoCredential{{ID: "none", URL: corp, Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}},
+				{ID: "kind", URL: corp2, Fails: "credentialsNotSupported", Schemes: []string{"header"}, Username: "u", Password: "p"},
+				{ID: "twice", URL: other, Fails: "authenticationTwice", Schemes: []string{"basic", "basic"}},
+				{ID: "info", URL: "https://u:p@info.example/m2", Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}},
+				{ID: "empty", URL: "https://empty.example/m2", Fails: "headerWithEmptyName"},
+				// No text of its own with user information.
+				{ID: "twiceinfo", URL: "https://u:p@twice.example/m2", Fails: "authenticationTwice", Schemes: []string{"header", "header"}}},
+			want: []model.Credential{
+				{RepositoryID: "none", Host: "corp.example.com", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationWithoutCredentials"], Source: "Gradle's credentials for repository none"},
+				{RepositoryID: "kind", Host: "corp.example.com", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["credentialsNotSupported"], Source: "Gradle's credentials for repository kind"},
+				{RepositoryID: "twice", Host: "other.example.org", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationTwice"], Source: "Gradle's credentials for repository twice"},
+				{RepositoryID: "info", Host: "info.example", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationWithoutCredentials/userinfo"], Source: "Gradle's credentials for repository info"},
+				{RepositoryID: "empty", Host: "empty.example", Fails: failReasons["headerWithEmptyName"], Source: "Gradle's credentials for repository empty"},
+				{RepositoryID: "twiceinfo", Host: "twice.example", Fails: "Gradle fails every resolution that uses this repository: " + resolutionFails["authenticationTwice"], Source: "Gradle's credentials for repository twiceinfo"},
+			},
+		},
+		{
 			name:    "local repository",
 			modules: []model.Module{{Repositories: []model.Repository{repo("maven", "file:/home/u/repo"), repo("maven", corp)}}},
 			entries: []repoCredential{cred("maven", corp, "u", "p")},
@@ -281,6 +322,54 @@ func TestBuildCredentials(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Gradle fails every resolution through a repository whose authentication
+// { } it refuses, the repositories before it too (observed with Gradle 8.5
+// and 9.9.4): the library dependencies of a module that resolves through it
+// are unchecked, its plugins are not (#147).
+func TestMarkUnresolvable(t *testing.T) {
+	const bad, good = "https://bad.example/m2", "https://good.example/m2/"
+	deps := func() []model.Dependency {
+		return []model.Dependency{{Group: "g", Artifact: "lib", Version: "1", Kind: model.KindLibrary},
+			{Group: "g", Artifact: "bom", Version: "1", Kind: model.KindBOM},
+			{Group: "g", Artifact: "plugin", Version: "1", Kind: model.KindPlugin}}
+	}
+	p := &model.Project{Modules: []model.Module{
+		{Name: ":a", Dependencies: deps(), Repositories: []model.Repository{{ID: "good", URL: good}, {ID: "bad", URL: bad + "/"}},
+			PluginRepositories: []model.Repository{{ID: "gradlePluginPortal", URL: "https://plugins.gradle.org/m2/"}}},
+		{Name: ":b", Dependencies: deps(), Repositories: []model.Repository{{ID: "good", URL: good}}},
+		// Another repository of that name at another URL.
+		{Name: ":c", Dependencies: deps(), Repositories: []model.Repository{{ID: "bad", URL: good}}},
+		// Without plugin repositories its plugins resolve through the same list.
+		{Name: ":d", Dependencies: deps(), Repositories: []model.Repository{{ID: "bad", URL: bad}}},
+	}}
+	markUnresolvable(p, []repoCredential{{ID: "bad", URL: bad, Fails: "authenticationWithoutCredentials", Schemes: []string{"header"}},
+		{ID: "good", URL: good, Fails: "userinfoWithHeader"}, {ID: "x", URL: good, Fails: "unknown"}})
+	const why = "Gradle cannot resolve the dependencies of this project through repository bad: its authentication { } needs credentials and it has none; give it the credentials its authentication { } takes, or remove the authentication { }"
+	for _, tc := range []struct {
+		module int
+		want   []string
+	}{
+		{0, []string{why, why, ""}},
+		{1, []string{"", "", ""}},
+		{2, []string{"", "", ""}},
+		{3, []string{why, why, why}},
+	} {
+		var got []string
+		for _, d := range p.Modules[tc.module].Dependencies {
+			got = append(got, d.UncheckedReason)
+		}
+		if !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", p.Modules[tc.module].Name, got, tc.want)
+		}
+	}
+	// Nothing refused: nothing changes.
+	q := &model.Project{Modules: []model.Module{{Dependencies: deps(), Repositories: []model.Repository{{ID: "bad", URL: bad}}}}}
+	markUnresolvable(q, nil)
+	if q.Modules[0].Dependencies[0].UncheckedReason != "" {
+		t.Error("marked without a refused repository")
 	}
 }
 
@@ -469,6 +558,15 @@ func TestIntegrationBuildCredentials(t *testing.T) {
 		// fails: Gradle fails every request to the repository; empty: it
 		// sends the header with an empty value.
 		fails, empty bool
+		// why is in the lookup's error when it fails, "Gradle fails every
+		// request to this repository" when empty.
+		why string
+		// refused is in the reason the dependency is unchecked for: Gradle
+		// refuses the repository's authentication { } (#147).
+		refused string
+		// basic: a username and password go with the first request, not
+		// after a 401; digest: only as Digest authentication (#147).
+		basic, digest bool
 	}{
 		{
 			name: "init.d script",
@@ -593,6 +691,85 @@ allprojects {
 			empty: true,
 		},
 		{
+			// Gradle sends the header line ": value" (#147).
+			name: "header credentials with an empty name",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = ''; value = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			fails: true, why: "whose name is empty",
+		},
+		{
+			name: "credentials(HttpHeaderCredentials) with an empty name property",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"GRADLE_OPTS": "-Dorg.gradle.project.corpAuthHeaderName= -Dorg.gradle.project.corpAuthHeaderValue=" + itPass},
+			fails: true, why: "whose name is empty",
+		},
+		{
+			// Not sent without an HttpHeaderAuthentication (#147).
+			name: "header credentials with an empty name, no HttpHeaderAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(HttpHeaderCredentials) { name = ''; value = System.getenv('JVMUP_IT_CORP_PASS') } } }`,
+			env:    map[string]string{"JVMUP_IT_CORP_PASS": itPass},
+			unsent: true,
+		},
+		{
+			// Gradle fails the resolution before any request (#147).
+			name: "HttpHeaderAuthentication without credentials",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			fails: true, refused: "needs credentials and it has none",
+		},
+		{
+			name: "HttpHeaderAuthentication with a username and password",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+			fails: true, refused: "not of the kind its authentication { } takes",
+		},
+		{
+			// The provider's kind, read without asking it.
+			name: "HttpHeaderAuthentication with credentials(PasswordCredentials)",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials(PasswordCredentials); authentication { header(HttpHeaderAuthentication) } } }`,
+			env:   map[string]string{"GRADLE_OPTS": "-Dorg.gradle.project.corpUsername=" + itUser + " -Dorg.gradle.project.corpPassword=" + itPass},
+			fails: true, refused: "not of the kind its authentication { } takes",
+		},
+		{
+			name: "HttpHeaderAuthentication without credentials, user information",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'.replace('://', '://u:p@')); allowInsecureProtocol = true
+    authentication { header(HttpHeaderAuthentication) } } }`,
+			fails: true, refused: "give it HttpHeaderCredentials and remove the user information from its URL",
+		},
+		{
+			name: "two BasicAuthentications",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+			fails: true, refused: "two schemes of the same kind",
+		},
+		{
+			// Sent with the first request (#147).
+			name: "BasicAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { basic(BasicAuthentication) } } }`,
+			env:   map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+			basic: true,
+		},
+		{
+			// Only as Digest authentication (#147).
+			name: "DigestAuthentication",
+			build: `repositories { maven { name = 'corp'; url = uri('@URL@'); allowInsecureProtocol = true
+    credentials { username = System.getenv('JVMUP_IT_CORP_USER'); password = System.getenv('JVMUP_IT_CORP_PASS') }
+    authentication { digest(DigestAuthentication) } } }`,
+			env:    map[string]string{"JVMUP_IT_CORP_USER": itUser, "JVMUP_IT_CORP_PASS": itPass},
+			unsent: true, digest: true,
+		},
+		{
 			name: "included build",
 			files: map[string]string{
 				"build.gradle":        "plugins { id 'java' }\n",
@@ -686,18 +863,34 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 			if c := p.Build.Credentials[0]; tc.fails != (c.Fails != "") || tc.empty != (len(c.Headers) == 1 && c.Headers["X-It-Token"] == "") {
 				t.Fatalf("Gradle's credentials: fails %q, headers %d", c.Fails, len(c.Headers))
 			}
+			if c := p.Build.Credentials[0]; c.Username != "" && !c.DigestOnly && c.AfterBasic == tc.basic || c.DigestOnly != tc.digest {
+				t.Fatalf("Gradle's credentials: after a 401 %v, only as Digest %v", c.AfterBasic, c.DigestOnly)
+			}
+			if tc.refused != "" {
+				for _, d := range p.Modules[0].Dependencies {
+					if d.Group == "com.example.private" && !strings.Contains(d.UncheckedReason, tc.refused) {
+						t.Errorf("unchecked for %q, want %q", d.UncheckedReason, tc.refused)
+					}
+				}
+				if status, _ := privateLatest(t, p, p.Build); status != "unchecked " {
+					t.Errorf("status %q", status)
+				}
+				return
+			}
 			if tc.fails || tc.empty {
 				status, errs := privateLatest(t, p, p.Build)
 				if status == "outdated 1.1" {
 					t.Errorf("found with credentials Gradle does not send")
 				}
-				if tc.fails && !strings.Contains(strings.Join(errs, "\n"), "Gradle fails every request to this repository") {
+				if tc.fails && !strings.Contains(strings.Join(errs, "\n"), cmp.Or(tc.why, "Gradle fails every request to this repository")) {
 					t.Errorf("errors %q", errs)
 				}
 				return
 			}
 			if tc.unsent {
-				if c := p.Build.Credentials[0]; !c.Empty() {
+				// Those for Digest alone keep theirs for JVMUP_REPO_<ID>_*
+				// alone to complete, and are not sent either.
+				if c := p.Build.Credentials[0]; !c.Empty() && !c.DigestOnly {
 					t.Errorf("unsent credentials carry values: %v", c)
 				}
 				if status, _ := privateLatest(t, p, p.Build); status == "outdated 1.1" {
@@ -814,13 +1007,15 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 // its repositories, set in the build or by credentials(HttpHeaderCredentials)
 // and credentials(AwsCredentials) from Gradle properties, and the password
 // of an Ivy repository and of a Maven repository with an
-// HttpHeaderAuthentication (#119): none is in the -v log, the error or the model,
+// HttpHeaderAuthentication (#119), of one whose authentication { } Gradle
+// refuses and of one with a DigestAuthentication alone (#147): none is in
+// the -v log, the error or the model,
 // whether the build succeeds or fails while Gradle configures it (#61).
 func TestIntegrationOtherCredentialsMasked(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
-	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119"}
+	secrets := []string{"fixed-header-61a", "fixed-aws-61b", "fixed-session-61c", "prop-header-61d", "ivy-password-61e", "prop-aws-61f", "prop-session-61g", "pw-with-header-119", "pw-twice-147", "pw-digest-147", "pw-nouser-147"}
 	build := `repositories {
   maven { name = 'fixHdr'; url = 'https://repo.example/h'; credentials(HttpHeaderCredentials) { name = 'Authorization'; value = 'Bearer fixed-header-61a' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'fixAws'; url = 's3://bucket.example/m'; credentials(AwsCredentials) { accessKey = 'AKIAEXAMPLE'; secretKey = 'fixed-aws-61b'; sessionToken = 'fixed-session-61c' } }
@@ -828,6 +1023,9 @@ func TestIntegrationOtherCredentialsMasked(t *testing.T) {
   ivy { name = 'ivyPw'; url = 'https://repo.example/ivy'; credentials { username = 'ivyuser'; password = 'ivy-password-61e' } }
   maven { name = 'pwHdr'; url = 'https://repo.example/ph'; credentials { username = 'phuser'; password = 'pw-with-header-119' }; authentication { header(HttpHeaderAuthentication) } }
   maven { name = 'propAws'; url = 's3://bucket.example/p'; credentials(AwsCredentials) }
+  maven { name = 'twice'; url = 'https://repo.example/t'; credentials { username = 'twuser'; password = 'pw-twice-147' }; authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } }
+  maven { name = 'digest'; url = 'https://repo.example/d'; credentials { username = 'dguser'; password = 'pw-digest-147' }; authentication { digest(DigestAuthentication) } }
+  maven { name = 'nouser'; url = 'https://repo.example/n'; credentials { password = 'pw-nouser-147' }; authentication { basic(BasicAuthentication); basic2(BasicAuthentication) } }
 }
 println "printed ` + strings.Join(secrets, " ") + `"
 if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + strings.Join(secrets, " ") + `")
@@ -867,7 +1065,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 					t.Errorf("%s is in the output:\n%s", s, text)
 				}
 			}
-			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** ***") {
+			if !strings.Contains(log.String(), "printed *** *** *** *** *** *** *** *** *** *** ***") {
 				t.Errorf("log %q", log.String())
 			}
 		})

@@ -48,7 +48,7 @@ overrides an earlier one:
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build |
-| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | every build but sbt and Gradle |
+| 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | builds that resolve with coursier (Mill, scala-cli, bleep, Pants, Bazel's coursier resolver) and models of other tools jvmup does not know |
 | 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
@@ -189,14 +189,18 @@ password=secret
 
 ### 3. Coursier credentials
 
-Mill and scala-cli download through
-[coursier](https://get-coursier.io/docs/other-credentials), so the
-credentials coursier reads are used for every build, matched by host,
-except sbt and Gradle builds. Gradle reads none of them: with Gradle 8.5
-and 9.9.4, `COURSIER_CREDENTIALS` naming the repository's host left its
-401 unanswered (checked against a local server), so jvmup does not use
-them for Gradle builds either; a 401 or 403 names the coursier entry for
-that host that was not used.
+Mill, scala-cli, bleep, Pants and Bazel's coursier resolver download
+through [coursier](https://get-coursier.io/docs/other-credentials), so
+the credentials coursier reads are used for their builds, matched by host,
+and for a model (`jvmup check --model`) of a tool jvmup does not know.
+The other builds read none of them, so jvmup does not use them there
+either: with Gradle 8.5 and 9.9.4 and with Maven 3.8.8 and 3.10.3,
+`COURSIER_CREDENTIALS` naming the repository's host left its 401
+unanswered (checked against a local server); Leiningen, the Clojure CLI,
+JBang, Kotlin scripts, Groovy Grape, Ant, JeKa, bld, Amper, Buck2 and
+Please resolve with maven-resolver, Ivy or a client of their own (from
+their sources, not checked on the wire). A 401 or 403 names the coursier
+entry for that host that was not used.
 sbt 1.3 and later download through coursier too, but
 send none of these credentials: with sbt 1.11.7 and 2.1.3, entries given
 by `COURSIER_CREDENTIALS`, inline or as a file, or in
@@ -305,9 +309,9 @@ corp.pass-on-redirect=false
   before 2.1.26 also holds an entry it picks at a 4xx back for one more
   request, and asks once more without credentials when a 4xx names a
   realm it had not seen; jvmup does the same for those versions
-  (observed with Mill 1.1.10; Mill 1.4.1 does neither). For other
-  builds, entries without a realm go with the first request; sbt and
-  Gradle builds use none (above).
+  (observed with Mill 1.1.10; Mill 1.4.1 does neither). For a model
+  of a tool jvmup does not know, entries without a realm go with the first
+  request; the builds that do not resolve with coursier use none (above).
 * `auto=false`: the entry is never matched by host, so jvmup does not use it.
 * `pass-on-redirect` (default `false`): see [redirects](#redirects).
 
@@ -1090,7 +1094,7 @@ nothing:
   are reported when it has an `authentication { header(HttpHeaderAuthentication) }`,
   set in the build or taken from the Gradle properties `<name>AuthHeaderName`
   and `<name>AuthHeaderValue` by `credentials(HttpHeaderCredentials)` (read
-  only when both exist). jvmup sends the header as Gradle does: with every
+  only when both exist; an empty `<name>AuthHeaderName` counts). jvmup sends the header as Gradle does: with every
   request to the repository's host and port, through a proxy too, but not
   on a CONNECT, and not to another host or port after a redirect. A header
   without a value goes with an empty one. In the request that answers an
@@ -1105,13 +1109,77 @@ nothing:
   Gradle 8.5 and 9.9.4 through a logging server).
 * Gradle fails every request to a repository, before it sends anything,
   when its URL has user information (`https://user:password@host/...`) and
-  its `authentication { }` an `HttpHeaderAuthentication`, whatever its
-  credentials ("Only HttpClientHttpHeaderCredentials supported ... got
-  UsernamePasswordCredentials"), and when its `HttpHeaderCredentials` have
-  no name, with an `HttpHeaderAuthentication` or without ("Name may not be
-  null"; both observed with Gradle 8.5 and 9.9.4 through a logging
-  server). jvmup sends nothing to such a repository either, and its
-  lookups fail with the reason, unless `JVMUP_REPO_<ID>_*` is set.
+  its `authentication { }` an `HttpHeaderAuthentication` with
+  `HttpHeaderCredentials` ("Only HttpClientHttpHeaderCredentials supported
+  ... got UsernamePasswordCredentials"), and when its
+  `HttpHeaderCredentials` have no name, with an `HttpHeaderAuthentication`
+  or without ("Name may not be null"; both observed with Gradle 8.5 and
+  9.9.4 through a logging server). `HttpHeaderCredentials` with an empty
+  name (`name = ''`, or an empty `<name>AuthHeaderName`) and an
+  `HttpHeaderAuthentication` go as the header line `: value`, which HTTP
+  does not allow and jvmup cannot send (observed with Gradle 8.5 and
+  9.9.4; a server that follows HTTP answers it with 400). jvmup sends
+  nothing to such a repository either, and its lookups fail with the
+  reason, unless `JVMUP_REPO_<ID>_*` is set. Without an
+  `HttpHeaderAuthentication`, an empty name is held and not sent, as any
+  other header.
+* Gradle refuses a repository's `authentication { }` when it first
+  resolves through it, and then fails the whole resolution, before any
+  request, also to the repositories listed before it: a scheme without
+  credentials ("You cannot configure authentication schemes for this
+  repository type if no credentials are provided"), credentials of a kind
+  the scheme does not take (a username and password next to an
+  `HttpHeaderAuthentication`, `HttpHeaderCredentials` next to a
+  `BasicAuthentication`: "Credentials type of ... is not supported by
+  authentication scheme ..."), or two schemes of one kind (observed with
+  Gradle 8.5 and 9.9.4 through a logging server, also with user
+  information in the URL, which fails later). jvmup then checks none of
+  the library dependencies of a project that resolves through such a
+  repository: they are unchecked with the reason, for example `Gradle
+  cannot resolve the dependencies of this project through repository
+  corp: its authentication { } needs credentials and it has none; give it
+  the credentials its authentication { } takes, or remove the
+  authentication { }`; `JVMUP_REPO_<ID>_*` does not change that, as
+  Gradle would fail all the same. Its
+  plugins and buildscript classpath resolve through repositories of their
+  own while Gradle configures the build, where such a repository fails the
+  export itself. The kind of `credentials(PasswordCredentials)` and
+  `credentials(HttpHeaderCredentials)` is read from Gradle internals
+  (checked with Gradle 8.5 and 9.9.4), never by asking for the
+  credentials; where that fails, nothing is marked.
+* When Gradle sends a username and password depends on the repository's
+  `authentication { }` (observed with Gradle 8.5 and 9.9.4 through a
+  logging server), and jvmup sends them the same way:
+  * With a `BasicAuthentication` (`authentication { basic(BasicAuthentication) }`),
+    with the first request.
+  * Without `authentication { }`, only after a 401 that asks for Basic
+    authentication as Apache HttpClient 4.5 reads it, on any realm, to the
+    URL that asked on the repository's own scheme, host and port: a 401
+    from another port after a redirect gets nothing. Once a 401 was
+    answered, the later requests to that repository carry them at once,
+    until one is refused, as Gradle shares an HTTP context between the
+    requests to a repository with credentials (Gradle keeps it within one
+    dependency resolution; jvmup, which has none, for the run). A 401
+    without a challenge goes unanswered, and one that asks for Digest
+    authentication, which Gradle answers, is not answered by jvmup either:
+    the lookup fails, and says so. Gradle answers a 401 with both a Basic
+    and a Digest challenge, in either order, with Digest, and falls back to
+    Basic only when it cannot answer the Digest one (one without a
+    `nonce`), so jvmup sends nothing to the first and Basic to the second.
+    `<name>Username` and `<name>Password` that jvmup reads from the Gradle
+    properties itself (when the export did not report the repository's
+    credentials, as for `jvmup check --model`) wait for such a 401 too.
+  * With a `DigestAuthentication` and no `BasicAuthentication`, only as
+    Digest authentication, which jvmup cannot send: nothing goes, and a
+    401 says to add `basic(BasicAuthentication)` or to set
+    `JVMUP_REPO_<ID>_*`; either variable alone keeps the build's other
+    value.
+
+  The user and password in a repository URL follow the same rule: with
+  the first request next to a `BasicAuthentication`, else after a 401 that
+  asks for Basic authentication, also next to a `DigestAuthentication`
+  alone; without credentials of the repository's own, Gradle waits for a
+  401 at each request. `JVMUP_REPO_<ID>_*` goes with the first request.
 * AWS credentials are not reported; use `JVMUP_REPO_<ID>_*` for such
   repositories. Their values (the AWS secret key and session token), set
   in the build or taken from the Gradle properties `<name>SecretKey` and
@@ -2126,7 +2194,7 @@ wire):
 
 | Tool | Userinfo |
 |---|---|
-| Gradle (9.9.4) | percent-decoded, US-ASCII; it wins over the repository's `credentials` |
+| Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
 | Maven 3.9 and later (3.9.11, 3.10.3) | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
@@ -2145,11 +2213,13 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
-Leiningen, the Clojure CLI and JBang send the userinfo after a 401 whose
-`WWW-Authenticate` header starts with `Basic` and white space, as Apache
-HttpClient 4.5 reads it (also a Basic challenge without its end quote,
-not `Negotiate, Basic realm="x"` in one header), and only to the
-repository's own scheme, host and port.
+Leiningen, the Clojure CLI, JBang and Gradle send the userinfo after a 401
+whose `WWW-Authenticate` header starts with `Basic` and white space, as
+Apache HttpClient 4.5 reads it (also a Basic challenge without its end
+quote, not `Negotiate, Basic realm="x"` in one header), and only to the
+repository's own scheme, host and port; Gradle with the first request
+when the repository's `authentication { }` has a `BasicAuthentication`
+(see [credentials Gradle and sbt resolved](#credentials-gradle-and-sbt-resolved)).
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,

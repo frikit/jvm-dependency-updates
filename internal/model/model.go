@@ -219,11 +219,24 @@ type Credential struct {
 	// their place, but Gradle keeps a proxy's answer for the repository as
 	// it does for one with credentials it sends.
 	Unsent bool
-	// Fails, when set, says why the build tool fails every request to the
-	// repository before it sends anything, such as Gradle with an
-	// HttpHeaderAuthentication and user information in the repository URL.
-	// Nothing goes, and no other source takes their place: the lookup fails
-	// with this reason. Never a secret.
+	// DigestOnly, with Unsent, says why nothing goes: the build tool
+	// answers only a Digest challenge with them (Gradle with a
+	// DigestAuthentication and no BasicAuthentication), which jvmup cannot
+	// send.
+	DigestOnly bool
+	// AfterBasic holds the username and password back from the first
+	// request until the repository answers with a 401 that asks for Basic
+	// authentication, as the tool reads challenges; they then go to the URL
+	// that asked, on the repository's scheme, host and port only: Gradle's
+	// for a repository whose authentication { } has no BasicAuthentication.
+	AfterBasic bool
+	// Fails, when set, says why every request of the build tool to the
+	// repository fails, or goes in a form jvmup cannot send: Gradle with an
+	// HttpHeaderAuthentication and user information in the repository URL
+	// fails before it sends anything, and sends HTTP header credentials with
+	// an empty name as a header line HTTP does not allow. Nothing goes, and
+	// no other source takes their place: the lookup fails with this reason.
+	// Never a secret.
 	Fails string
 }
 
@@ -234,7 +247,8 @@ func (c Credential) Equal(o Credential) bool {
 		c.ExtraAuthorization == o.ExtraAuthorization && c.Realm == o.Realm && c.Optional == o.Optional &&
 		c.Ivy == o.Ivy && c.Client == o.Client && c.RepositoryScope == o.RepositoryScope && c.RepositoryURL == o.RepositoryURL && c.RepositoryURLCredentials == o.RepositoryURLCredentials &&
 		c.CoursierRedirects == o.CoursierRedirects && c.PassOnRedirect == o.PassOnRedirect && c.HTTPSOnly == o.HTTPSOnly &&
-		c.FromURL == o.FromURL && c.Query == o.Query && c.Unsent == o.Unsent && c.Fails == o.Fails
+		c.FromURL == o.FromURL && c.Query == o.Query && c.Unsent == o.Unsent && c.DigestOnly == o.DigestOnly &&
+		c.AfterBasic == o.AfterBasic && c.Fails == o.Fails
 }
 
 // Empty reports whether nothing would be sent: no username and no header.

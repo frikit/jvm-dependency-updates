@@ -380,6 +380,11 @@ func TestCredentialPrecedence(t *testing.T) {
 			if got := c.Username + " from " + c.source; got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
+			// Gradle sends its properties' username and password, without
+			// the repository's authentication { }, after a Basic 401 (#147).
+			if fromGradle := strings.HasPrefix(c.source, "Gradle properties"); c.afterBasic != fromGradle {
+				t.Errorf("afterBasic %v", c.afterBasic)
+			}
 		})
 	}
 }
