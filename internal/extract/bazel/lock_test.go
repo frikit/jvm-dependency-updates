@@ -3,6 +3,7 @@ package bazel
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"os"
@@ -76,7 +77,12 @@ maven.install(artifacts = ["a:b:1"])
 ` + module, registry("7.1"), "6.9", ""},
 		{"archive_override: unknown", module + `archive_override(module_name = "rules_jvm_external", urls = ["https://example.com/rje.zip"])
 `, registry("7.1"), "", ""},
-		{"not JSON", module, "{", "6.7", "MODULE.bazel.lock cannot be read"},
+		// Bazel takes lockFileVersion from the text: without it, the file
+		// is of another schema, and Bazel does not parse it (#129).
+		{"not JSON, without lockFileVersion", module, "{", "6.7", "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion -1, not 28)"},
+		// Valid JSON of a shape jvmup cannot read: Bazel reads it, or
+		// stops, but jvmup cannot tell which.
+		{"a shape jvmup cannot read", module, `{"lockFileVersion": 28, "flags": 1}`, "6.7", "MODULE.bazel.lock cannot be read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The Bazel release that wrote the lock file (#118).
@@ -466,5 +472,278 @@ func TestNoBazelVersionAboveTheTempRoot(t *testing.T) {
 	}
 	if v, stop := metadata.BazelVersion(t.TempDir(), t.TempDir()); v != "" || stop != "" {
 		t.Errorf("version %q, stop %q", v, stop)
+	}
+}
+
+// Bazel finds lockFileVersion with a regex on the text, the first match
+// anywhere, and parses the JSON only when that is its own schema; it stops
+// at a file of its schema that it cannot parse, or whose lockFileVersion
+// is beyond Java's int range, in every mode in which it reads the file
+// (checked with Bazel 7.0.2, 7.1.2, 7.2.1, 7.7.3, 8.9.0, 9.2.0 and 9.3.3:
+// bazel mod graph with each --lockfile_mode; #129).
+func TestLockedVersionUnparsable(t *testing.T) {
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	// A merge conflict, as git leaves it.
+	conflict := func(schema int) string {
+		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {},\n=======\n  \"registryFileHashes\": {\"a\": \"b\"},\n>>>>>>> theirs\n  \"moduleExtensions\": {}\n}\n", schema)
+	}
+	const truncated = "{\n  \"lockFileVersion\": 28,\n  \"registryFileHashes\": {\n"
+	const tooLarge = `{"lockFileVersion": 2147483648, "registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}}`
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (invalid character '<' looking for beginning of object key string). " +
+		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
+	const tooLargeStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: its lockFileVersion 2147483648 is too large for Bazel to read. Try deleting it and rerun the build."
+	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
+	const bazelDep = "the rules_jvm_external version is the root module's bazel_dep"
+	const offWarning = "--lockfile_mode=off: MODULE.bazel.lock is not used; " + bazelDep
+	notKnown := func(shown string) string {
+		return "the exact Bazel version is not known (" + shown + "), so jvmup cannot tell whether Bazel stops: set an exact version in .bazelversion or USE_BAZEL_VERSION; " + bazelDep
+	}
+	const conflictJSON = "it is not valid JSON (invalid character '<' looking for beginning of object key string)"
+	for _, tc := range []struct {
+		name, bazel, lock, mode string
+		stop, rje, warning      string
+	}{
+		{name: "a merge conflict", bazel: "9.3.3", lock: conflict(28), stop: conflictStop},
+		{name: "a merge conflict, error mode", bazel: "9.3.3", lock: conflict(28), mode: "error", stop: conflictStop},
+		{name: "a merge conflict, refresh mode", bazel: "8.9.0", lock: conflict(28), mode: "refresh", stop: conflictStop},
+		// Bazel 7.0 and 7.1 name no merge conflict.
+		{name: "Bazel 7.1 and a merge conflict", bazel: "7.1.2", lock: conflict(6),
+			stop: "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: " + conflictJSON + ". Try deleting it and rerun the build."},
+		{name: "a truncated file", bazel: "9.3.3", lock: truncated,
+			stop: "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (unexpected end of JSON input). Try deleting it and rerun the build."},
+		// --lockfile_mode=off: Bazel 7.0, 7.1 and 9.3 do not read the file,
+		// 7.2 to 9.2 do.
+		{name: "off, Bazel 9.3", bazel: "9.3.3", lock: conflict(28), mode: "off", rje: "6.7", warning: offWarning},
+		{name: "off, Bazel 7.1", bazel: "7.1.2", lock: conflict(6), mode: "off", rje: "6.7", warning: offWarning},
+		{name: "off, Bazel 9.2", bazel: "9.2.0", lock: conflict(28), mode: "off", stop: conflictStop},
+		{name: "off, Bazel 8.9", bazel: "8.9.0", lock: conflict(28), mode: "off", stop: conflictStop},
+		{name: "off, Bazel 7.2", bazel: "7.2.1", lock: conflict(11), mode: "off",
+			stop: "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: " + conflictJSON + ". This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."},
+		{name: "off, Bazel 9.2, a valid file", bazel: "9.2.0", lock: `{"lockFileVersion": 28, ` + registry + `}`, mode: "off", rje: "6.7", warning: offWarning},
+		// A file of another schema is not parsed.
+		{name: "another schema", bazel: "9.3.3", lock: conflict(13), rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion 13, not 28), so Bazel does not use it; " + bazelDep},
+		{name: "another schema, error mode", bazel: "9.3.3", lock: conflict(13), mode: "error",
+			stop: "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel." + update},
+		{name: "another schema, off, Bazel 8.9", bazel: "8.9.0", lock: conflict(13), mode: "off", rje: "6.7", warning: offWarning},
+		// Integer.parseInt fails before the schema is compared.
+		{name: "lockFileVersion too large", bazel: "9.3.3", lock: tooLarge, stop: tooLargeStop},
+		{name: "lockFileVersion too large, Bazel 7.0", bazel: "7.0.2", lock: tooLarge, stop: tooLargeStop},
+		{name: "lockFileVersion too large, a track", bazel: "8.x", lock: tooLarge, stop: tooLargeStop},
+		{name: "lockFileVersion too large, off, Bazel 9.3", bazel: "9.3.3", lock: tooLarge, mode: "off", rje: "6.7", warning: offWarning},
+		{name: "lockFileVersion too large, off, a fork", bazel: "fork/8.4.2", lock: tooLarge, mode: "off", rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: its lockFileVersion 2147483648 is too large for Bazel to read. With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it, and stop; " + notKnown("fork/8.4.2")},
+		{name: "the largest int", bazel: "9.3.3", lock: `{"lockFileVersion": 2147483647}`, rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion 2147483647, not 28)"},
+		// The first match of the regex, not the top-level field.
+		{name: "the first match is nested", bazel: "9.3.3", lock: `{"moduleExtensions": {"x": {"lockFileVersion": 1}}, "lockFileVersion": 28, ` + registry + `}`, rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion 1, not 28), so Bazel does not use it; " + bazelDep},
+		{name: "the first match is nested, error mode", bazel: "9.3.3", lock: `{"moduleExtensions": {"x": {"lockFileVersion": 1}}, "lockFileVersion": 28, ` + registry + `}`, mode: "error",
+			stop: "Bazel stops: The version of MODULE.bazel.lock is not supported by this version of Bazel." + update},
+		{name: "the first match is nested and Bazel's own", bazel: "9.3.3", lock: `{"x": {"lockFileVersion": 28}, "lockFileVersion": 1, ` + registry + `}`, rje: "7.1",
+			warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7"},
+		// No space before the colon, nor an escaped name.
+		{name: "a space before the colon", bazel: "9.3.3", lock: `{"lockFileVersion" : 28, ` + registry + `}`, rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion -1, not 28)"},
+		{name: "an escaped name", bazel: "9.3.3", lock: `{"lock` + "\\" + `u0046ileVersion": 28, ` + registry + `}`, rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 9.3.3 reads (lockFileVersion -1, not 28)"},
+		{name: "a newline after the colon", bazel: "9.3.3", lock: "{\"lockFileVersion\":\n\t28, " + registry + "}", rje: "7.1",
+			warning: "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7"},
+		// A Bazel version jvmup cannot tell: it may parse the file.
+		{name: "a track and a merge conflict", bazel: "9.x", lock: conflict(28), rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: " + conflictJSON + ". Bazel stops at it when its schema (lockFileVersion 28) is the one Bazel reads; " + notKnown("9.x")},
+		{name: "a track and a merge conflict of an older schema", bazel: "8.x", lock: conflict(13), rje: "6.7",
+			warning: "MODULE.bazel.lock is not of the schema Bazel 8.x reads (lockFileVersion 13, not 28 or later), so Bazel does not use it; " + bazelDep},
+		{name: "none set, a merge conflict, error mode", lock: conflict(28), mode: "error",
+			stop: "jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, or one it cannot parse, and the exact Bazel version is not known (none set); " +
+				"set an exact version in .bazelversion or USE_BAZEL_VERSION"},
+		{name: "off, a track that reads the file", bazel: "8.x", lock: conflict(28), mode: "off", rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: " + conflictJSON + ". With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it, and stop when its schema (lockFileVersion 28) is theirs; " + notKnown("8.x")},
+		{name: "off, a track that does not", bazel: "9.x", lock: conflict(28), mode: "off", rje: "6.7", warning: offWarning},
+		{name: "off, none set", lock: conflict(28), mode: "off", rje: "6.7", warning: offWarning},
+		{name: "off, a fork", bazel: "fork/9.2.0", lock: conflict(28), mode: "off", rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: " + conflictJSON + ". With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it, and stop when its schema (lockFileVersion 28) is theirs; " + notKnown("fork/9.2.0")},
+		{name: "a Bazelisk stop", bazel: "a/b/c", lock: conflict(28), rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: " + conflictJSON + ". Bazel stops at it when its schema (lockFileVersion 28) is the one Bazel reads; " + notKnown("Bazelisk stops")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			rc := ""
+			if tc.mode != "" {
+				rc = "common --lockfile_mode=" + tc.mode + "\n"
+			}
+			p, dir := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": tc.lock, ".bazelrc": rc})
+			if p.Build.Stop != tc.stop && !strings.HasPrefix(p.Build.Stop, "Bazelisk stops") {
+				t.Errorf("stop %q, want %q", p.Build.Stop, tc.stop)
+			}
+			// The model carries the stop, also from jvmup export.
+			exported, err := Extractor{}.Extract(t.Context(), dir, extract.Options{SkipBuildConfig: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.Stop != tc.stop || exported.Stop != tc.stop {
+				t.Errorf("model stop %q, exported %q, want %q", p.Stop, exported.Stop, tc.stop)
+			}
+			if tc.stop == "" && p.RulesJVMExternal != tc.rje {
+				t.Errorf("rules_jvm_external %q, want %q", p.RulesJVMExternal, tc.rje)
+			}
+			var warnings []string
+			for _, w := range p.Warnings {
+				if strings.Contains(w, "MODULE.bazel.lock") {
+					warnings = append(warnings, w)
+				}
+			}
+			if tc.warning == "" && len(warnings) != 0 || tc.warning != "" && (len(warnings) != 1 || !strings.Contains(warnings[0], tc.warning)) {
+				t.Errorf("warnings %q, want %q", warnings, tc.warning)
+			}
+		})
+	}
+}
+
+// BazelLockFileFunction's LOCKFILE_VERSION_PATTERN: Java's \s matches
+// \x0B too, and its \d only ASCII digits (#129).
+func TestLockFileVersionIn(t *testing.T) {
+	for _, tc := range []struct {
+		text, tooLarge string
+		have           int
+	}{
+		{text: `{"lockFileVersion": 28}`, have: 28},
+		{text: "{\"lockFileVersion\":\x0B\f\r 13}", have: 13},
+		{text: `{"lockFileVersion":007}`, have: 7},
+		{text: `{"lockFileVersion": -3}`, have: -1},
+		{text: `{"lockFileVersion": "28"}`, have: -1},
+		{text: `{"lockFileVersion": ٢٨}`, have: -1},
+		{text: `{"lockFileVersion": 99999999999}`, have: -1, tooLarge: "99999999999"},
+		{text: `{"a": {"lockFileVersion": 3}, "lockFileVersion": 28}`, have: 3},
+	} {
+		if have, tooLarge := lockFileVersionIn([]byte(tc.text)); have != tc.have || tooLarge != tc.tooLarge {
+			t.Errorf("%q: %d %q, want %d %q", tc.text, have, tooLarge, tc.have, tc.tooLarge)
+		}
+	}
+}
+
+// Which Bazel versions read the lock file with --lockfile_mode=off (#129).
+func TestOffReads(t *testing.T) {
+	for _, tc := range []struct {
+		v         string
+		reads, ok bool
+	}{
+		{"", false, true}, {"latest", false, true},
+		{"7.0.2", false, true}, {"7.1.2", false, true}, {"7.2.1", true, true}, {"7.7.3", true, true},
+		{"8.0.0", true, true}, {"8.9.0", true, true}, {"9.0.0", true, true}, {"9.2.0", true, true}, {"9.3.3", false, true},
+		{"7.x", true, true}, {"8.*", true, true}, {"9.x", false, true},
+		{"6.x", false, false}, {"10.x", false, false}, {"9.4.0", false, false}, {"6.5.0", false, false},
+		{"8.4.0rc1", false, false}, {"latest-1", false, false}, {"fork/8.4.2", false, false},
+	} {
+		if reads, ok := offReads(tc.v); reads != tc.reads || ok != tc.ok {
+			t.Errorf("offReads(%q) = %v, %v, want %v, %v", tc.v, reads, ok, tc.reads, tc.ok)
+		}
+	}
+}
+
+// Bazel reads the lock file of a WORKSPACE build too, so it stops there
+// as well; a warning names no bazel_dep the root does not have (#129).
+func TestLockedVersionUnparsableWorkspace(t *testing.T) {
+	const workspace = `http_archive(name = "rules_jvm_external", strip_prefix = "rules_jvm_external-5.3", url = "https://example.com/rje-5.3.tar.gz")
+load("@rules_jvm_external//:defs.bzl", "maven_install")
+maven_install(artifacts = ["a:b:1"])
+`
+	const conflict = "{\n  \"lockFileVersion\": 28,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n"
+	t.Setenv("USE_BAZEL_VERSION", "9.3.3")
+	p, _ := run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	if !strings.HasPrefix(p.Build.Stop, "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON") {
+		t.Errorf("stop %q", p.Build.Stop)
+	}
+	t.Setenv("USE_BAZEL_VERSION", "9.x")
+	p, _ = run(t, map[string]string{"MODULE.bazel": "", "WORKSPACE": workspace, "MODULE.bazel.lock": conflict})
+	got := strings.Join(p.Warnings, "\n")
+	if p.Build.Stop != "" || p.Build.RulesJVMExternal != "5.3" || !strings.Contains(got, "MODULE.bazel.lock cannot be parsed") || strings.Contains(got, "bazel_dep") {
+		t.Errorf("stop %q, version %q, warnings %q", p.Build.Stop, p.Build.RulesJVMExternal, got)
+	}
+}
+
+// Bazel 7 and 8 do not read the lock file with --noenable_bzlmod, 9.0 and
+// later do; Gson skips a byte order mark and reads the top-level
+// lockFileVersion as a Java int (checked with Bazel 7.1.2, 7.7.3, 8.9.0,
+// 9.0.0 and 9.3.3; #129).
+func TestLockedVersionUnparsableMore(t *testing.T) {
+	t.Setenv("BZLMOD_ALLOW_YANKED_VERSIONS", "")
+	const module = `bazel_dep(name = "rules_jvm_external", version = "6.7")
+maven = use_extension("@rules_jvm_external//:extensions.bzl", "maven")
+maven.install(artifacts = ["a:b:1"])
+`
+	conflict := func(schema int) string {
+		return fmt.Sprintf("{\n  \"lockFileVersion\": %d,\n<<<<<<< ours\n  \"registryFileHashes\": {}\n=======\n>>>>>>> theirs\n}\n", schema)
+	}
+	const registry = `"registryFileHashes": {"https://bcr.bazel.build/modules/rules_jvm_external/7.1/source.json": "bb"}`
+	const conflictStop = "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: it is not valid JSON (invalid character '<' looking for beginning of object key string). " +
+		"This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
+	const noBzlmod = "--noenable_bzlmod: MODULE.bazel.lock is not used; the rules_jvm_external version is the root module's bazel_dep"
+	const above = "rules_jvm_external 7.1 comes from MODULE.bazel.lock, above the root module's bazel_dep 6.7"
+	for _, tc := range []struct {
+		name, bazel, lock, rc string
+		stop, rje, warning    string
+	}{
+		{name: "no Bzlmod, Bazel 8.9", bazel: "8.9.0", lock: conflict(28), rc: "common --enable_workspace --noenable_bzlmod\n", rje: "6.7", warning: noBzlmod},
+		{name: "no Bzlmod, Bazel 7.1, error mode", bazel: "7.1.2", lock: conflict(3), rc: "common --noenable_bzlmod --lockfile_mode=error\n", rje: "6.7", warning: noBzlmod},
+		{name: "no Bzlmod, a 7.x track", bazel: "7.x", lock: conflict(13), rc: "common --enable_bzlmod=false\n", rje: "6.7", warning: noBzlmod},
+		{name: "no Bzlmod, Bazel 9.3", bazel: "9.3.3", lock: conflict(28), rc: "common --noenable_bzlmod\n", stop: conflictStop},
+		{name: "no Bzlmod, Bazel 9.0, off", bazel: "9.0.0", lock: conflict(26), rc: "common --noenable_bzlmod --lockfile_mode=off\n", stop: conflictStop},
+		{name: "no Bzlmod and back", bazel: "8.9.0", lock: conflict(28), rc: "common --noenable_bzlmod\nbuild --enable_bzlmod\n", stop: conflictStop},
+		{name: "no Bzlmod, a fork", bazel: "fork/8.9.0", lock: conflict(28), rc: "common --noenable_bzlmod\n", rje: "6.7",
+			warning: "MODULE.bazel.lock cannot be parsed: it is not valid JSON (invalid character '<' looking for beginning of object key string). " +
+				"With --noenable_bzlmod, Bazel 9.0 and later still read it, and stop when its schema (lockFileVersion 28) is theirs; the exact Bazel version is not known (fork/8.9.0)"},
+		{name: "a byte order mark", bazel: "9.3.3", lock: "\uFEFF{\"lockFileVersion\": 28, " + registry + "}", rje: "7.1", warning: above},
+		{name: "a top-level lockFileVersion beyond int", bazel: "9.3.3", lock: `{"x": {"lockFileVersion": 28}, "lockFileVersion": 2147483648}`,
+			stop: "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: its top-level lockFileVersion 2147483648 is not an int Bazel can read. Try deleting it and rerun the build."},
+		{name: "a top-level lockFileVersion of another schema", bazel: "9.3.3", lock: `{"x": {"lockFileVersion": 28}, "lockFileVersion": 1, ` + registry + `}`, rje: "7.1", warning: above},
+		{name: "a long lockFileVersion", bazel: "9.3.3", lock: `{"lockFileVersion": ` + strings.Repeat("9", 1000) + `}`,
+			stop: "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: its lockFileVersion 999999999999999999999999... is too large for Bazel to read. Try deleting it and rerun the build."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("USE_BAZEL_VERSION", tc.bazel)
+			p, _ := run(t, map[string]string{"MODULE.bazel": module, "MODULE.bazel.lock": tc.lock, ".bazelrc": tc.rc})
+			if p.Build.Stop != tc.stop || p.Stop != tc.stop {
+				t.Errorf("stop %q, model stop %q, want %q", p.Build.Stop, p.Stop, tc.stop)
+			}
+			if tc.stop == "" && p.RulesJVMExternal != tc.rje {
+				t.Errorf("rules_jvm_external %q, want %q", p.RulesJVMExternal, tc.rje)
+			}
+			got := strings.Join(p.Warnings, "\n")
+			if tc.warning == "" && strings.Contains(got, "MODULE.bazel.lock") || !strings.Contains(got, tc.warning) {
+				t.Errorf("warnings %q, want %q", got, tc.warning)
+			}
+		})
+	}
+}
+
+// Gson's JsonReader.nextInt: an integral number within int's range.
+func TestJavaInt(t *testing.T) {
+	for raw, want := range map[string]bool{
+		"28": true, "-1": true, "2147483647": true, "-2147483648": true, "28.0": true, "2.8e1": true,
+		"2147483648": false, "28.5": false, "1e10": false, "": true, `"x"`: true, "null": true,
+	} {
+		if got := javaInt(json.RawMessage(raw)); got != want {
+			t.Errorf("javaInt(%q) = %v", raw, got)
+		}
+	}
+}
+
+func TestBzlmodOffReads(t *testing.T) {
+	for _, tc := range []struct {
+		v         string
+		reads, ok bool
+	}{
+		{"", true, true}, {"latest", true, true}, {"7.1.2", false, true}, {"8.9.0", false, true}, {"9.0.0", true, true}, {"9.3.3", true, true},
+		{"7.x", false, true}, {"8.*", false, true}, {"9.x", true, true}, {"10.x", false, false}, {"9.4.0", false, false}, {"fork/8.9.0", false, false},
+	} {
+		if reads, ok := bzlmodOffReads(tc.v); reads != tc.reads || ok != tc.ok {
+			t.Errorf("bzlmodOffReads(%q) = %v, %v, want %v, %v", tc.v, reads, ok, tc.reads, tc.ok)
+		}
 	}
 }

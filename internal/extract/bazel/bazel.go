@@ -4,6 +4,7 @@
 package bazel
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -12,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -1001,6 +1003,13 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // keeps its version, with a warning when it is above the root's bazel_dep
 // (#118).
 //
+// Bazel takes lockFileVersion from the text, not the JSON: the first match
+// of its regex anywhere in the file, -1 without one. It parses the JSON
+// only when that is its own schema, and stops at a file it cannot parse
+// then, or whose lockFileVersion is beyond Java's int range, in every mode
+// in which it reads the file. With --lockfile_mode=off, Bazel 7.0, 7.1 and
+// 9.3 or later do not read it, while 7.2 to 9.2 do (#129).
+//
 // bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
 // none, makes it a version jvmup cannot tell.
 func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
@@ -1009,9 +1018,9 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		return
 	}
 	relevant := r.rjeDep && !r.rjeOverridden
+	const bazelDep = "the rules_jvm_external version is the root module's bazel_dep"
 	var lock struct {
-		LockFileVersion *int `json:"lockFileVersion"`
-		ModuleDepGraph  map[string]struct {
+		ModuleDepGraph map[string]struct {
 			Version string            `json:"version"`
 			Deps    map[string]string `json:"deps"`
 		} `json:"moduleDepGraph"`
@@ -1019,27 +1028,31 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		ModuleFileHash      string                     `json:"moduleFileHash"`
 		LocalOverrideHashes map[string]string          `json:"localOverrideHashes"`
 		Flags               *lockFlags                 `json:"flags"`
+		LockFileVersion     json.RawMessage            `json:"lockFileVersion"`
 	}
-	if err := json.Unmarshal(data, &lock); err != nil {
-		if relevant {
-			r.warnings = append(r.warnings, "MODULE.bazel.lock cannot be read; the rules_jvm_external version is the root module's bazel_dep")
-		}
-		return
+	// The schema: BazelLockFileFunction reads only its own lockFileVersion;
+	// with --lockfile_mode=error it stops at another.
+	have, tooLarge := lockFileVersionIn(data)
+	// Gson skips a byte order mark at the start (checked with Bazel 7.7.3,
+	// 8.9.0 and 9.3.3).
+	jsonErr := json.Unmarshal(bytes.TrimPrefix(data, []byte("\uFEFF")), &lock)
+	// broken says why Bazel cannot read the file once it parses it, "" when
+	// it can. Only a syntax error counts: Bazel's Gson reads leniently
+	// (comments and unquoted names pass, checked with Bazel 7.7.3 and
+	// 9.3.3), which jvmup does not. Gson reads the top-level
+	// lockFileVersion as a Java int too, which a nested first match leaves
+	// unchecked.
+	broken := ""
+	var syntaxErr *json.SyntaxError
+	switch {
+	case tooLarge != "":
+		broken = "its lockFileVersion " + shortDigits(tooLarge) + " is too large for Bazel to read"
+	case errors.As(jsonErr, &syntaxErr):
+		broken = "it is not valid JSON (" + jsonErr.Error() + ")"
+	case jsonErr == nil && !javaInt(lock.LockFileVersion):
+		broken = "its top-level lockFileVersion " + shortDigits(string(lock.LockFileVersion)) + " is not an int Bazel can read"
 	}
 	flags, mode, maybeError := currentLockFlags(r.root)
-	if mode == "off" && maybeError == "" {
-		// --lockfile_mode=off: Bazel neither reads nor writes the file.
-		if relevant {
-			r.warnings = append(r.warnings, "--lockfile_mode=off: MODULE.bazel.lock is not used; the rules_jvm_external version is the root module's bazel_dep")
-		}
-		return
-	}
-	// The schema: BazelLockFileFunction reads only its own lockFileVersion
-	// (-1 without one); with --lockfile_mode=error it stops at another.
-	have := -1
-	if lock.LockFileVersion != nil {
-		have = *lock.LockFileVersion
-	}
 	// Bazelisk takes the fork bazelbuild to be no fork (versions.go
 	// isFork).
 	selector := strings.TrimPrefix(bazel, "bazelbuild/")
@@ -1050,8 +1063,89 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 	if bazeliskStop != "" {
 		shown = "Bazelisk stops"
 	}
+	off := mode == "off" && maybeError == ""
+	// reads says whether Bazel reads the file at all; readsKnown is false
+	// when jvmup cannot tell. skipped names the flag with which it does
+	// not, and whoReads the releases that read it all the same.
+	reads, readsKnown := true, true
+	skipped, whoReads := "--lockfile_mode=off", "With --lockfile_mode=off, Bazel 7.2 to 9.2 still read it"
+	if off {
+		reads, readsKnown = offReads(selector)
+	}
+	if flags.NoBzlmod {
+		r2, k2 := bzlmodOffReads(selector)
+		switch {
+		case k2 && !r2:
+			reads, readsKnown, skipped = false, true, "--noenable_bzlmod"
+		case readsKnown && !reads:
+		case !k2:
+			readsKnown = false
+		}
+		whoReads = "With --noenable_bzlmod, Bazel 9.0 and later still read it"
+		if off {
+			whoReads = "With --lockfile_mode=off and --noenable_bzlmod, Bazel 9.0 to 9.2 still read it"
+		}
+	}
+	if (off || flags.NoBzlmod) && bazeliskStop != "" {
+		readsKnown = false
+	}
+	// The suffix of Bazel's message: from 7.2 it names a merge conflict.
+	hint := " Try deleting it and rerun the build."
+	if (!known || want > 6) && mergeConflict.Match(data) {
+		hint = " This looks like a merge conflict. See https://bazel.build/external/lockfile#merge-conflicts for advice."
+	}
+	brokenStop := "Bazel stops: Failed to read and parse the MODULE.bazel.lock file: " + broken + "." + hint
+	// mayParse is set when a Bazel version jvmup cannot tell may parse the
+	// file: one with a lockFileVersion, of no older schema than the newest
+	// release of a track reads.
+	mayParse := have != -1
+	if floor, ok := trackSchema(selector); ok && bazeliskStop == "" && have < floor {
+		mayParse = false
+	}
+	// fallback names the version jvmup takes instead, for a root that
+	// depends on rules_jvm_external; these warnings are shown for any
+	// root, as Bazel may stop.
+	fallback := ""
+	if relevant {
+		fallback = "; " + bazelDep
+	}
+	notKnown := fmt.Sprintf("the exact Bazel version is not known (%s), so jvmup cannot tell whether Bazel stops: set an exact version in .bazelversion or USE_BAZEL_VERSION", shown)
+	// unparsed names, in a stop for a Bazel version jvmup cannot tell, a
+	// file Bazel may stop at in its own schema too.
+	unparsed := ""
+	if broken != "" && mayParse {
+		unparsed = ", or one it cannot parse,"
+	}
 	const update = " Please run `bazel mod deps --lockfile_mode=update` to update your lockfile."
 	switch {
+	case readsKnown && !reads:
+		// This Bazel neither reads nor writes the file.
+		if relevant {
+			r.warnings = append(r.warnings, skipped+": MODULE.bazel.lock is not used; "+bazelDep)
+		}
+		return
+	case tooLarge != "" && readsKnown:
+		// Every Bazel that reads the file stops at it: Integer.parseInt
+		// fails, which Bazel 7.0 and 7.1 do not catch.
+		r.stop = brokenStop
+		return
+	case known && have == want && broken != "":
+		r.stop = brokenStop
+		return
+	case (off || !readsKnown) && broken != "" && !known && (tooLarge != "" || mayParse):
+		// A Bazel version jvmup cannot tell may be one that reads the file.
+		when := ", and stop"
+		if tooLarge == "" {
+			when = fmt.Sprintf(", and stop when its schema (lockFileVersion %d) is theirs", have)
+		}
+		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. %s%s; %s%s",
+			broken, whoReads, when, notKnown, fallback))
+		return
+	case off:
+		if relevant {
+			r.warnings = append(r.warnings, "--lockfile_mode=off: MODULE.bazel.lock is not used; "+bazelDep)
+		}
+		return
 	case bazeliskStop != "" && (mode == "error" || maybeError != ""):
 		// Shown only by a model checked once Bazelisk no longer stops
 		// (#106).
@@ -1059,12 +1153,12 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 		if mode != "error" {
 			why = "Bazel may run with --lockfile_mode=error (" + maybeError + ") and stop"
 		}
-		r.stop = "jvmup stops: " + why + " at a MODULE.bazel.lock of another schema, and the Bazel version was not known " +
+		r.stop = "jvmup stops: " + why + " at a MODULE.bazel.lock of another schema" + cmp.Or(unparsed, ",") + " and the Bazel version was not known " +
 			"when the model was exported (" + bazeliskStop + "); export it again"
 		return
 	case !known && mode == "error":
-		r.stop = fmt.Sprintf("jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema, and the exact Bazel version is not known (%s); "+
-			"set an exact version in .bazelversion or USE_BAZEL_VERSION", shown)
+		r.stop = fmt.Sprintf("jvmup stops: with --lockfile_mode=error Bazel stops at a MODULE.bazel.lock of another schema%s and the exact Bazel version is not known (%s); "+
+			"set an exact version in .bazelversion or USE_BAZEL_VERSION", cmp.Or(unparsed, ","), shown)
 		return
 	case known && have != want && mode == "error":
 		if want <= 6 {
@@ -1103,6 +1197,19 @@ func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
 			}
 			return
 		}
+	}
+	if broken != "" {
+		// A Bazel version jvmup cannot tell parses the file when its
+		// schema is the one that Bazel reads.
+		r.warnings = append(r.warnings, fmt.Sprintf("MODULE.bazel.lock cannot be parsed: %s. Bazel stops at it when its schema (lockFileVersion %d) is the one Bazel reads; %s%s",
+			broken, have, notKnown, fallback))
+		return
+	}
+	if jsonErr != nil {
+		if relevant {
+			r.warnings = append(r.warnings, "MODULE.bazel.lock cannot be read; "+bazelDep)
+		}
+		return
 	}
 	var locked []string
 	for _, key := range lock.ModuleDepGraph["<root>"].Deps {
@@ -1184,6 +1291,120 @@ var lockFileVersions = map[string]int{
 	"9.0": 26, "9.1": 26, "9.2": 28, "9.3": 28,
 }
 
+// lockFileVersionPattern is BazelLockFileFunction's LOCKFILE_VERSION_PATTERN
+// in 7.0 to 9.3, "lockFileVersion":\s*(\d+), with Java's \s written out
+// (it matches \x0B too, Go's does not).
+var lockFileVersionPattern = regexp.MustCompile(`"lockFileVersion":[ \t\n\x0B\f\r]*([0-9]+)`)
+
+// lockFileVersionIn is the lockFileVersion Bazel finds in a lock file's
+// text: the first match of its pattern anywhere, nested or in a string
+// too, -1 without one. tooLarge holds the digits when they are beyond
+// Java's int range, at which Integer.parseInt fails.
+func lockFileVersionIn(data []byte) (have int, tooLarge string) {
+	m := lockFileVersionPattern.FindSubmatch(data)
+	if m == nil {
+		return -1, ""
+	}
+	n, err := strconv.ParseInt(string(m[1]), 10, 32)
+	if err != nil {
+		return -1, string(m[1])
+	}
+	return int(n), ""
+}
+
+// mergeConflict matches the markers of a merge conflict at the start of a
+// line (Bazel's POSSIBLE_MERGE_CONFLICT_PATTERN, which it looks for in
+// Gson's error).
+var mergeConflict = regexp.MustCompile(`(?m)^(<<<<<<<|=======|\|\|\|\|\|\|\||>>>>>>>)`)
+
+// offReads says whether the Bazel version v reads MODULE.bazel.lock with
+// --lockfile_mode=off; ok is false when jvmup cannot tell. Bazel 7.0 and
+// 7.1 do not (BazelDepGraphFunction), 9.3 and later neither
+// (BazelLockFileFunction), while 7.2 to 9.2 read it, and stop at one they
+// cannot parse (checked with Bazel 7.0.2, 7.1.2, 7.2.1, 7.7.3, 8.9.0, 9.2.0
+// and 9.3.3). A track N.x or N.* is its newest release, latest, and no
+// version, the latest release (#129).
+func offReads(v string) (reads, ok bool) {
+	if v == "" || v == "latest" {
+		return false, true
+	}
+	if m := bazelTrack.FindStringSubmatch(v); m != nil {
+		switch atoi(m[1]) {
+		case 7, 8:
+			return true, true
+		case 9:
+			return false, true
+		}
+		return false, false
+	}
+	m := exactBazelVersion.FindStringSubmatch(v)
+	if m == nil {
+		return false, false
+	}
+	if _, known := lockFileVersions[m[1]]; !known {
+		return false, false
+	}
+	major, minor, _ := strings.Cut(m[1], ".")
+	switch atoi(major) {
+	case 7:
+		return atoi(minor) >= 2, true
+	case 8:
+		return true, true
+	}
+	return atoi(minor) <= 2, true
+}
+
+// bzlmodOffReads says whether the Bazel version v reads MODULE.bazel.lock
+// with --noenable_bzlmod; ok is false when jvmup cannot tell. Bazel 7 and
+// 8 do not, while 9.0 and later, which dropped WORKSPACE, do (checked with
+// Bazel 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3: bazel query with a lock file
+// it cannot parse, also with --lockfile_mode=error).
+func bzlmodOffReads(v string) (reads, ok bool) {
+	if v == "" || v == "latest" {
+		return true, true
+	}
+	major := ""
+	if m := bazelTrack.FindStringSubmatch(v); m != nil {
+		major = m[1]
+	} else if m := exactBazelVersion.FindStringSubmatch(v); m != nil {
+		if _, known := lockFileVersions[m[1]]; !known {
+			return false, false
+		}
+		major, _, _ = strings.Cut(m[1], ".")
+	}
+	switch atoi(major) {
+	case 7, 8:
+		return false, true
+	case 9:
+		return true, true
+	}
+	return false, false
+}
+
+// javaInt says whether Gson reads the JSON value raw as a Java int, as
+// BazelLockFileValue's lockFileVersion: an integral number within its
+// range. Anything but a number, or no value, counts as one: jvmup cannot
+// tell.
+func javaInt(raw json.RawMessage) bool {
+	s := string(raw)
+	if s == "" || s[0] != '-' && (s[0] < '0' || s[0] > '9') {
+		return true
+	}
+	if _, err := strconv.ParseInt(s, 10, 32); err == nil {
+		return true
+	}
+	f, err := strconv.ParseFloat(s, 64)
+	return err == nil && f == math.Trunc(f) && f >= math.MinInt32 && f <= math.MaxInt32
+}
+
+// shortDigits keeps a number from the lock file short in a message.
+func shortDigits(s string) string {
+	if len(s) > 24 {
+		return s[:24] + "..."
+	}
+	return s
+}
+
 var exactBazelVersion = regexp.MustCompile(`^(\d+\.\d+)\.\d+$`)
 
 // bazelTrack matches Bazelisk 1.31.0's track selectors, N.x and N.* (its
@@ -1248,6 +1469,8 @@ type lockFlags struct {
 	IgnoreDevDependency         bool              `json:"ignoreDevDependency"`
 	DirectDependenciesMode      string            `json:"directDependenciesMode"`
 	CompatibilityMode           string            `json:"compatibilityMode"`
+	// NoBzlmod is set by --noenable_bzlmod, which no lock file records.
+	NoBzlmod bool `json:"-"`
 }
 
 // currentLockFlags are the resolution flags of a build of root, from its
@@ -1286,6 +1509,10 @@ func parseLockFlags(args []string) (f lockFlags, mode string) {
 			continue
 		}
 		// Bazel's BooleanConverter: true, t, yes, y or 1 in any case.
+		if v, ok := metadata.BazelBool(args[i], "enable_bzlmod"); ok {
+			f.NoBzlmod = !v
+			continue
+		}
 		if v, ok := metadata.BazelBool(args[i], "ignore_dev_dependency"); ok {
 			f.IgnoreDevDependency = v
 			continue

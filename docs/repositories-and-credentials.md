@@ -2587,11 +2587,27 @@ checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
 `yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
 7.1 stop at such a lock file, also when an override sets the
 rules_jvm_external version, and so does every lookup, with Bazel's
-message; with `--lockfile_mode=off` jvmup does not read the lock file.
+message; with `--lockfile_mode=off` jvmup does not use the lock file.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. jvmup knows the schema of each release from 7.0
+every lookup does then. Bazel takes `lockFileVersion` from the file's
+text, as jvmup does: the first `"lockFileVersion":`
+followed by digits anywhere in the file, also in a nested object, with
+no space before the colon; without one it is -1. It parses the JSON only
+when that is its own schema, and stops at a file it cannot parse then,
+such as a merge conflict or a cut-off file, or at a `lockFileVersion`
+beyond Java's `int` range (the first match, or the top-level field),
+in every `--lockfile_mode` in which it reads
+the file: jvmup stops with it, and so does every lookup. With
+`--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
+file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
+7.7.3, 8.9.0, 9.2.0 and 9.3.3); with `--noenable_bzlmod` in the
+`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3). A byte order mark at
+the start is skipped, as Bazel does. jvmup's JSON check is strict, while
+Bazel's parser also takes comments and unquoted names, which Bazel never
+writes. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
@@ -2600,7 +2616,9 @@ selector can mean reads: one without `lockFileVersion`, or, for a
 Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
 release of Bazel N that jvmup knows, and for `latest` or no version at
 all, than the newest release jvmup knows (`bazelbuild/` before a version
-is Bazel's own, as for Bazelisk). For another it keeps the lock file's
+is Bazel's own, as for Bazelisk); and for a lock file it cannot parse,
+which Bazel stops at when the schema is its own. For
+another it keeps the lock file's
 version and, when that is above the `bazel_dep`, warns that it cannot
 tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as

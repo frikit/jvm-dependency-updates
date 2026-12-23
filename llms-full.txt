@@ -4160,11 +4160,27 @@ checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
 `yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
 7.1 stop at such a lock file, also when an override sets the
 rules_jvm_external version, and so does every lookup, with Bazel's
-message; with `--lockfile_mode=off` jvmup does not read the lock file.
+message; with `--lockfile_mode=off` jvmup does not use the lock file.
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. jvmup knows the schema of each release from 7.0
+every lookup does then. Bazel takes `lockFileVersion` from the file's
+text, as jvmup does: the first `"lockFileVersion":`
+followed by digits anywhere in the file, also in a nested object, with
+no space before the colon; without one it is -1. It parses the JSON only
+when that is its own schema, and stops at a file it cannot parse then,
+such as a merge conflict or a cut-off file, or at a `lockFileVersion`
+beyond Java's `int` range (the first match, or the top-level field),
+in every `--lockfile_mode` in which it reads
+the file: jvmup stops with it, and so does every lookup. With
+`--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
+file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
+7.7.3, 8.9.0, 9.2.0 and 9.3.3); with `--noenable_bzlmod` in the
+`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3). A byte order mark at
+the start is skipped, as Bazel does. jvmup's JSON check is strict, while
+Bazel's parser also takes comments and unquoted names, which Bazel never
+writes. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
@@ -4173,7 +4189,9 @@ selector can mean reads: one without `lockFileVersion`, or, for a
 Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
 release of Bazel N that jvmup knows, and for `latest` or no version at
 all, than the newest release jvmup knows (`bazelbuild/` before a version
-is Bazel's own, as for Bazelisk). For another it keeps the lock file's
+is Bazel's own, as for Bazelisk); and for a lock file it cannot parse,
+which Bazel stops at when the schema is its own. For
+another it keeps the lock file's
 version and, when that is above the `bazel_dep`, warns that it cannot
 tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as
@@ -5552,7 +5570,7 @@ easiest way to see real examples.
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `rulesJvmExternal` | no | with `"tool": "bazel"`, the rules_jvm_external version the build names (`bazel_dep`, an override, the lock file, or `WORKSPACE`). It decides which proxies, mirrors and retries the lookups follow, as for `jvmup check`: before 6.8 coursier runs in `JAVA_HOME`'s JDK (or the `java` on `PATH`), whose `net.properties` may name a proxy. A model without it takes the latest version. Not a secret; `jvmup export` writes it. |
-| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
+| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
