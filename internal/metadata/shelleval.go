@@ -29,6 +29,8 @@ type evalState struct {
 	// unknown are the variables an assignment jvmup could not evaluate
 	// set.
 	unknown map[string]bool
+	// assignments counts the assignments made.
+	assignments int
 }
 
 func (st *evalState) lookup(name string) (string, bool, bool) {
@@ -56,29 +58,41 @@ type evalStop struct{ text, reason string }
 // kept as written, up to where the shell ends it (wordEnd); stop is the
 // first expansion on which the shell stops. The raw text of an argument
 // jvmup evaluated is its value in single quotes, which the script's eval
-// gives back when the argument goes into MAVEN_ARGS again.
-func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalStop) {
+// gives back when the argument goes into MAVEN_ARGS again. That eval no
+// longer makes the assignments of such an argument (${NAME:=word}), so
+// whole is set when a word kept as written follows one that assigned
+// (also one that is not an argument any more, as an -s jvmup took out): the
+// word, a $(...) in it, may read the variable, so MAVEN_ARGS must stay as
+// written (#154).
+func evalArgs(s string, vars shellVars, dir string) (args []argToken, stop evalStop, whole bool) {
 	st := &evalState{vars: vars, assigned: map[string]string{}, unknown: map[string]bool{}}
+	assigned := false
 	for {
 		s = strings.TrimLeft(s, " \t\n;")
 		if s == "" {
-			return args, stop
+			return args, stop, whole
 		}
+		before := st.assignments
 		fields, n, status, refused := evalWord(s, st)
 		if status != evalOK {
+			whole = whole || assigned
 			n = wordEnd(s)
 			if status == evalBad && stop.text == "" {
 				stop = refused
 			}
-			// What the word assigns is not known either.
+			// What the word assigns is not known either; a later word kept
+			// as written may read it too, also when jvmup takes this one out
+			// (a second -s).
 			for _, m := range assignment.FindAllStringSubmatch(s[:n], -1) {
 				st.unknown[m[1]] = true
+				assigned = true
 			}
 			args = append(args, argToken{s[:n], s[:n]})
 			s = s[n:]
 			continue
 		}
 		s = s[n:]
+		assigned = assigned || st.assignments > before
 		for _, f := range fields {
 			for _, name := range f.names(dir) {
 				args = append(args, argToken{name, shellQuote(name)})
@@ -414,6 +428,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 				b.WriteString(p.text)
 			}
 			st.assigned[name] = b.String()
+			st.assignments++
 			return value(b.String())
 		}
 	case "+":

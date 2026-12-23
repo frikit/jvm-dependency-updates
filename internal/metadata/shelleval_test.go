@@ -37,7 +37,7 @@ func TestEvalArgsOperators(t *testing.T) {
 		{`-Dx="${U:-$(cmd) -s fake.xml}" -s real.xml`, []string{`-Dx="${U:-$(cmd) -s fake.xml}"`, "-s", "real.xml"}},
 		{`"$1 -s fake.xml" ${U:-` + "`echo x`" + `} '$@' "$@" ~root/z`, []string{`"$1 -s fake.xml"`, "${U:-`echo x`}", "$@", `"$@"`, "~root/z"}},
 	} {
-		args, stop := evalArgs(tc.in, vars, t.TempDir())
+		args, stop, _ := evalArgs(tc.in, vars, t.TempDir())
 		var got []string
 		for _, a := range args {
 			got = append(got, a.value)
@@ -58,7 +58,7 @@ func TestEvalArgsStops(t *testing.T) {
 		{`${X:?msg} ${U?} -s x`, `${U?}`, "parameter not set"},
 		{`${X?} -s x`, "", ""},
 	} {
-		args, stop := evalArgs(tc.in, vars, t.TempDir())
+		args, stop, _ := evalArgs(tc.in, vars, t.TempDir())
 		if stop.text != tc.text || stop.reason != tc.reason {
 			t.Errorf("%s: stop %q", tc.in, stop)
 		}
@@ -162,7 +162,7 @@ func TestEvalArgsEdges(t *testing.T) {
 		{`${L#*b*b*b*b*b*b*b*b*b*b*b*b*z}`, []string{long}},
 		{`${X#café/} ${X%.x?l}`, []string{"ci.xml", "café/ci"}},
 	} {
-		args, _ := evalArgs(tc.in, vars, t.TempDir())
+		args, _, _ := evalArgs(tc.in, vars, t.TempDir())
 		var got []string
 		for _, a := range args {
 			got = append(got, a.value)
@@ -184,5 +184,77 @@ func TestEvalSettingsPathKeptInMavenArgs(t *testing.T) {
 	f := mavenSettingsFiles(true, dir, t.TempDir(), env)
 	if f.user != filepath.Join(dir, "cfg", "$CI.xml") || len(f.args) != 0 || f.rest != `'-s' 'cfg/$CI.xml' '-B'` {
 		t.Errorf("user %q args %q rest %s", f.user, f.args, f.rest)
+	}
+}
+
+// The script's eval of MAVEN_ARGS without its -s no longer makes the
+// assignments of a word jvmup gave back single-quoted, or took out: a later
+// word kept as written then reads the variable unset (the scripts of rc-4
+// and rc-5 under macOS's sh and dash gave -Dy=x -Dz=conf/ci.xml for the
+// variable as written, -Dy= -Dz= for '-Dx=x' -Dy=$(echo $U) -Dz=$(echo $S)
+// and -s passed on its own). MAVEN_ARGS then stays as written, with its
+// -s; an assignment that only evaluated words follow, or that a kept word
+// makes itself, still lets jvmup pass -s (#154).
+func TestEvalAssignmentBeforeWordKeptAsWritten(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"conf/ci.xml": "<settings/>"})
+	user := filepath.Join(dir, "conf", "ci.xml")
+	for _, tc := range []struct {
+		args  string
+		whole bool
+		rest  string
+	}{
+		{`-s ${S:=conf/ci.xml} -Dx=${U:=x} -Dy=$(echo $U) -Dz=$(echo $S)`, true, ""},
+		{`-s ${S:=conf/ci.xml} -Dz="$(echo $S)"`, true, ""},
+		{`-Dx=${U:=x} -s conf/ci.xml -Dy=$(echo $U)`, true, ""},
+		// An assignment in a word kept as written, taken out as a second
+		// -s: the scripts gave -Dx=other.xml as written, -Dx= without it.
+		{`-s conf/ci.xml -s ${U:=$(printf other.xml)} -Dx=$U`, true, ""},
+		{`-s ${S:=conf/ci.xml} -Dz=$S`, false, `'-Dz=conf/ci.xml'`},
+		{`-Dy=$(echo $U) -s ${S:=conf/ci.xml} -Dx=${U:=x}`, false, `-Dy=$(echo $U) '-Dx=x'`},
+		{`-s conf/ci.xml ${U:=x}$(echo $U)`, false, `${U:=x}$(echo $U)`},
+	} {
+		for _, version := range []string{"4.0.0-rc-4", "4.0.0-rc-5"} {
+			env := mavenEnv{getenv: func(k string) string { return map[string]string{"MAVEN_ARGS": tc.args}[k] },
+				lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: version, goos: "linux"}
+			f := mavenSettingsFiles(true, dir, t.TempDir(), env)
+			if f.user != user {
+				t.Errorf("%s %s: user %q", version, tc.args, f.user)
+			}
+			if tc.whole && len(f.args) != 0 || !tc.whole && (!slices.Equal(f.args, []string{"-s", user}) || f.rest != tc.rest) {
+				t.Errorf("%s %s: args %q rest %s", version, tc.args, f.args, f.rest)
+			}
+			if _, _, whole := evalArgs(tc.args, envVars(func(string) string { return "" }), dir); whole != tc.whole {
+				t.Errorf("%s: whole %v", tc.args, whole)
+			}
+		}
+	}
+	// Maven 3 and rc-7 do not eval MAVEN_ARGS.
+	env := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": `-s conf/ci.xml -Dx=${U:=x} $(echo $U)`}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: "4.0.0-rc-7", goos: "linux"}
+	if f := mavenSettingsFiles(true, dir, t.TempDir(), env); !slices.Equal(f.args, []string{"-s", user}) {
+		t.Errorf("rc-7: args %q", f.args)
+	}
+}
+
+// Positional and special parameters are kept as written: under the
+// scripts of rc-4 and rc-5 they are the arguments jvmup runs mvn with ($1
+// is -v for the version probe, -q for the export run; $# and $@ differ
+// between the effective-pom and effective-settings runs and hold the -s
+// this parse decides), $0 the script's path, $$ its process, and $- the
+// shell's flags (hB under macOS's sh, empty under dash) (#154).
+func TestEvalArgsPositionalKeptAsWritten(t *testing.T) {
+	words := []string{`$0`, `$$`, `$-`, `$*`, `${1}`, `${#}`, `${10}`, `${1:-x}`, `-D1=$1`, `"$@"`, `$#`, `${#1}`, `${@}`}
+	args, stop, _ := evalArgs(strings.Join(words, " "), envVars(func(string) string { return "x" }), t.TempDir())
+	var got []string
+	for _, a := range args {
+		if a.raw != a.value {
+			t.Errorf("%s: raw %s", a.value, a.raw)
+		}
+		got = append(got, a.value)
+	}
+	if !slices.Equal(got, words) || stop.text != "" {
+		t.Errorf("got %q (stop %q), want %q", got, stop, words)
 	}
 }
