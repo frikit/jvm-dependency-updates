@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.51.0 — 2026-12-23
+
+### Fixed
+
+- Bazel: a `.bazelrc` stop (such as a `BAZELRC` file or an `import` that
+  cannot be read) is now reported before the lock file's stop in
+  `jvmup check` and `check --model`, because Bazel's client reads the
+  `.bazelrc` files before the server reads `MODULE.bazel.lock`. Before, the
+  lock file's stop that the check or the model kept was reported instead
+  (#118).
+- Bazel: without an exact Bazel version and without
+  `--lockfile_mode=error`, jvmup now checks the lock file's schema where
+  it can tell. A lock file without `lockFileVersion` is not used. Nor is
+  one of an older schema than the newest known release reads, for a
+  track `N.x`/`N.*` (that track's newest) or for `latest` or no version
+  set (the newest overall). In those cases jvmup warns and takes the root
+  module's `bazel_dep`. `bazelbuild/` before a version counts as Bazel's
+  own, as in Bazelisk. For other selectors (`latest-N`, release
+  candidates, forks, local binaries, or after a Bazelisk stop), jvmup
+  keeps the lock file's rules_jvm_external version. When that version is
+  above the `bazel_dep`, it warns that it cannot tell whether Bazel reads
+  the lock file (#118).
+
 ## 0.50.0 — 2026-12-23
 
 ### Changed

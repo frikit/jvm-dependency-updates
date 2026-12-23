@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.50.0
+VERSION=0.51.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.50.1-0.20261223120000-abcdef123456`.
+`0.51.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -4039,7 +4039,11 @@ repository rule, which Bazel builds from its own environment and the
   `.netrc` of Bazel's archive downloads, a lock file Bazel refuses) is
   one error of the report, and every dependency is unchecked with it,
   also those a BOM manages, which are otherwise reported as managed.
-  jvmup looks nothing up then.
+  jvmup looks nothing up then. When there are several, the report names
+  the first in Bazel's order: Bazelisk, the `.bazelrc` files (which
+  Bazel's client reads before the server reads the lock file), the lock
+  file, then the archive downloads; `check --model` too, whose model
+  keeps the lock file's stop.
 * `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
   value of Bazel's environment if it has one, and `--repo_env==NAME`
   removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it
@@ -4143,6 +4147,15 @@ not use another, and with `--lockfile_mode=error` it stops at one, as
 every lookup does then. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
+Without an exact version and without `--lockfile_mode=error`, jvmup
+takes the `bazel_dep`, with a warning, for a lock file that no Bazel the
+selector can mean reads: one without `lockFileVersion`, or, for a
+Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
+release of Bazel N that jvmup knows, and for `latest` or no version at
+all, than the newest release jvmup knows (`bazelbuild/` before a version
+is Bazel's own, as for Bazelisk). For another it keeps the lock file's
+version and, when that is above the `bazel_dep`, warns that it cannot
+tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as
 `stop`, so `check --model` stops the same way: one report error, and every
 dependency unchecked with it, BOM-managed ones too (a model from an older
@@ -5367,7 +5380,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.50.0
+          VERSION: 0.51.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5432,8 +5445,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.50.0/jvmup_0.50.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.50.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.50.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.51.0/jvmup_0.51.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.51.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.51.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7189,6 +7202,29 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.51.0 — 2026-12-23
+
+### Fixed
+
+- Bazel: a `.bazelrc` stop (such as a `BAZELRC` file or an `import` that
+  cannot be read) is now reported before the lock file's stop in
+  `jvmup check` and `check --model`, because Bazel's client reads the
+  `.bazelrc` files before the server reads `MODULE.bazel.lock`. Before, the
+  lock file's stop that the check or the model kept was reported instead
+  (#118).
+- Bazel: without an exact Bazel version and without
+  `--lockfile_mode=error`, jvmup now checks the lock file's schema where
+  it can tell. A lock file without `lockFileVersion` is not used. Nor is
+  one of an older schema than the newest known release reads, for a
+  track `N.x`/`N.*` (that track's newest) or for `latest` or no version
+  set (the newest overall). In those cases jvmup warns and takes the root
+  module's `bazel_dep`. `bazelbuild/` before a version counts as Bazel's
+  own, as in Bazelisk. For other selectors (`latest-N`, release
+  candidates, forks, local binaries, or after a Bazelisk stop), jvmup
+  keeps the lock file's rules_jvm_external version. When that version is
+  above the `bazel_dep`, it warns that it cannot tell whether Bazel reads
+  the lock file (#118).
 
 ## 0.50.0 — 2026-12-23
 

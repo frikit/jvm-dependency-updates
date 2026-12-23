@@ -44,6 +44,10 @@ func TestMain(m *testing.M) {
 		os.Setenv(name, empty)
 	}
 	os.Unsetenv("COURSIER_CREDENTIALS")
+	// A coursier launcher of the developer's, whose URL may name no
+	// version jvmup reads, and so add a warning (#118).
+	os.Unsetenv("COURSIER_URL")
+	os.Unsetenv("COURSIER_SHA256")
 	// The developer's Bazelisk settings too.
 	os.Unsetenv("USE_BAZEL_VERSION")
 	os.Unsetenv("USE_BAZEL_FALLBACK_VERSION")

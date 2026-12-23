@@ -2466,7 +2466,11 @@ repository rule, which Bazel builds from its own environment and the
   `.netrc` of Bazel's archive downloads, a lock file Bazel refuses) is
   one error of the report, and every dependency is unchecked with it,
   also those a BOM manages, which are otherwise reported as managed.
-  jvmup looks nothing up then.
+  jvmup looks nothing up then. When there are several, the report names
+  the first in Bazel's order: Bazelisk, the `.bazelrc` files (which
+  Bazel's client reads before the server reads the lock file), the lock
+  file, then the archive downloads; `check --model` too, whose model
+  keeps the lock file's stop.
 * `--repo_env=NAME=VALUE` sets a variable, `--repo_env=NAME` takes the
   value of Bazel's environment if it has one, and `--repo_env==NAME`
   removes it (Bazel 9). Before Bazel 9 `--action_env=NAME=VALUE` sets it
@@ -2570,6 +2574,15 @@ not use another, and with `--lockfile_mode=error` it stops at one, as
 every lookup does then. jvmup knows the schema of each release from 7.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
+Without an exact version and without `--lockfile_mode=error`, jvmup
+takes the `bazel_dep`, with a warning, for a lock file that no Bazel the
+selector can mean reads: one without `lockFileVersion`, or, for a
+Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
+release of Bazel N that jvmup knows, and for `latest` or no version at
+all, than the newest release jvmup knows (`bazelbuild/` before a version
+is Bazel's own, as for Bazelisk). For another it keeps the lock file's
+version and, when that is above the `bazel_dep`, warns that it cannot
+tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as
 `stop`, so `check --model` stops the same way: one report error, and every
 dependency unchecked with it, BOM-managed ones too (a model from an older

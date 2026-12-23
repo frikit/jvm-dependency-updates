@@ -45,8 +45,11 @@ type bazelSetup struct {
 	// coursier, and of coursier: jvmup's own with the --repo_env (and,
 	// before Bazel 9, --action_env) options of the .bazelrc files.
 	lookupEnv func(string) (string, bool)
-	// warnings are .bazelrc problems, and stop why Bazel stops at those
-	// files ("" when it does not): every lookup then fails.
+	// warnings are .bazelrc problems, and stop why Bazelisk or Bazel stops
+	// at those files, or jvmup at the repository environment they give
+	// ("" when none does): every lookup then fails. Bazel reads the lock
+	// file after them, and then fetches: archiveNetrcStop, which reads
+	// the .netrc of the downloads, comes last (#118).
 	warnings []string
 	stop     string
 	// uncertain says why jvmup cannot tell the repository environment: it
@@ -130,9 +133,6 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	b.lookupEnv = env
 	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
 	b.overrideCoursier()
-	if b.stop == "" {
-		b.stop = b.archiveNetrcStop()
-	}
 	return b
 }
 
