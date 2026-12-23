@@ -422,6 +422,11 @@ type settings struct {
 	// tool names it in messages.
 	mirrorMode mirrorMode
 	tool       string
+	// jekaJDK: JeKa's native engine, whose JDK HttpClient does not take
+	// the JVM's SOCKS proxy, as Maven's JDK transport does not (observed
+	// with 4.0.0-rc-5); its Ivy engine, over HttpURLConnection, takes it
+	// (#153).
+	jekaJDK bool
 	// bazel is how a Bazel build resolves; nil for other tools.
 	bazel *bazelSetup
 }
@@ -691,17 +696,22 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenResolver = s.resolverProfileProperties(opts.ProjectDir, mavenEnv)
 		maps.Copy(s.mavenResolver, mavenResolverProperties(opts.ProjectDir, mavenEnv))
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
-		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect
-		// from the JDK's conf/net.properties when no system property sets
-		// it (NetProperties).
-		if _, set := s.mavenWagon[jdkDisableRetryConnect]; !set && opts.Build != nil {
+		// The JDK's HttpClient reads jdk.httpclient.disableRetryConnect and
+		// jdk.httpclient.redirects.retrylimit from the JDK's
+		// conf/net.properties when no system property sets them
+		// (NetProperties).
+		if opts.Build != nil {
 			net := map[string]jvmProperty{}
 			addNetProperties(net, opts.Build.ProxyProperties["java.home"])
-			if v, ok := net[jdkDisableRetryConnect]; ok {
+			for _, k := range []string{jdkDisableRetryConnect, jdkRetryLimit} {
+				v, ok := net[k]
+				if _, set := s.mavenWagon[k]; set || !ok {
+					continue
+				}
 				if s.mavenWagon == nil {
 					s.mavenWagon = map[string]string{}
 				}
-				s.mavenWagon[jdkDisableRetryConnect] = v.value
+				s.mavenWagon[k] = v.value
 			}
 		}
 		// Wagon loads the classes its options name from Maven's own
@@ -736,6 +746,7 @@ func readSettings(opts Options) (s settings, err error) {
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
+	s.jekaJDK = opts.Tool == "jeka" && opts.JekaEngine != "ivy"
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
 	if s.mirrorMode == coursierMirrors {
 		s.coursierSettingsMirrors(home)
@@ -1898,8 +1909,12 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// Maven's JVM proxies serve the repositories no settings.xml proxy
 		// serves, when it uses system properties for them (mavenJVM);
 		// SOCKS is left to the socket.
-		s.mavenJVM = &mavenJVM{version: opts.ToolVersion, wagon: s.mavenTransport.kind == transportWagon,
-			jdk: s.mavenTransport.kind == transportJDK, props: props}
+		s.mavenJVM = newMavenJVM(opts.ToolVersion, s.mavenTransport.kind, props)
+		if q := s.mavenTransport.query; q != nil {
+			// A repository the transport refuses is read by another, which
+			// routes it as that transport does (mavenTransport.forURL).
+			s.mavenJVM.query = newMavenJVM(opts.ToolVersion, q.kind, props)
+		}
 		for _, d := range jvmProxies(props, "") {
 			if d.scheme == "socket" || d.socks() {
 				continue
@@ -1907,23 +1922,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 			d.proxy.User, d.challenge = mavenJVMProxyAuth(props, d.scheme, d.proxy), challengeEach
 			s.jvmProxies = append(s.jvmProxies, d)
 		}
-		// The native transport answers a 407 with settings.xml proxy
-		// credentials and keeps sending them to that repository; Wagon
-		// sends them at once (observed with Maven 3.8.8, 3.9.11, 3.10.3
-		// and 4.0.0-rc-7). The JDK
-		// transport's wait for the 407 is the wire's (proxyHeld), which
-		// also follows the charset the 407 asks for.
-		if s.mavenTransport.kind == transportNative {
-			for i := range s.proxies {
-				s.proxies[i].challenge = challengeOnce
-			}
-		}
-		// Maven's HTTP clients (Apache HttpClient in Maven 3 and 4, Wagon)
-		// open plain sockets, which go through -DsocksProxyHost, also to an
-		// HTTP proxy (checked with Maven 3.8.8, 3.9.11, 3.10.3 and
-		// 4.0.0-rc-7). The JDK transport's HttpClient opens socket
-		// channels, which do not (observed with 4.0.0-rc-5 on JDK 21).
-		if d, ok := jvmSocketProxy(props); ok && s.mavenTransport.kind != transportJDK {
+		// The native transport's wait for a settings.xml proxy's 407, and
+		// the JDK transport's own way past -DsocksProxyHost, are taken per
+		// repository (route, mavenJVM).
+		if d, ok := jvmSocketProxy(props); ok {
 			s.proxies = append(s.proxies, d)
 		}
 		s.socksForProxy = true

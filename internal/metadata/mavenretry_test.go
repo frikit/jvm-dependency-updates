@@ -1242,8 +1242,23 @@ func TestMavenTransportForURL(t *testing.T) {
 		{"native off, Wagon cannot load", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"aether.priority.ApacheTransporterFactory": "NaN"}, broken, transportJDK,
 			"Maven 4.0.0-rc-5 has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment"},
 		{"Wagon first", "4.0.0-rc-5", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "wagon"}, nil, transportWagon, ""},
-		{"rc-7", "4.0.0-rc-7", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
-		{"3.10", "3.10.3", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		// From resolver 2.0.18 the native transport refuses it too, and
+		// Wagon reads it (observed with 3.10.3 and rc-7 through mvn -X)
+		// (#153).
+		{"rc-7", "4.0.0-rc-7", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"rc-7 plain", "4.0.0-rc-7", "https://repo.example/m2", nil, nil, transportNative, ""},
+		{"rc-6", "4.0.0-rc-6", "https://repo.example/m2#f", nil, nil, transportWagon, ""},
+		{"3.10", "3.10.3", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"3.10.0", "3.10.0", "https://repo.example/m2?", nil, nil, transportWagon, ""},
+		{"3.10 plain", "3.10.3", "https://repo.example/m2", nil, nil, transportNative, ""},
+		{"a version not known", "", "https://repo.example/m2?x=1", nil, nil, transportWagon, ""},
+		{"3.10 native asked for", "3.10.3", "https://repo.example/m2?x=1", map[string]string{"maven.resolver.transport": "native"}, nil, transportWagon, ""},
+		{"3.10, Wagon cannot load", "3.10.3", "https://repo.example/m2?x=1", nil, broken, transportNative,
+			"Maven 3.10.3 has no transport for the repository, as its native transport refuses a URL with a query or a fragment"},
+		{"rc-7, Wagon off", "4.0.0-rc-7", "https://repo.example/m2?x=1", map[string]string{"aether.priority.WagonTransporterFactory": "NaN"}, nil, transportNative,
+			"Maven 4.0.0-rc-7 has no transport for the repository, as its native transport refuses a URL with a query or a fragment"},
+		{"3.9 keeps the native one", "3.9.16", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
+		{"Maven 4 before rc-5 keeps the native one", "4.0.0-alpha-8", "https://repo.example/m2?x=1", nil, nil, transportNative, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := mavenTransportOf(tc.version, tc.props, tc.wagon, nil).forURL(tc.url, false)
@@ -1375,5 +1390,59 @@ func TestMavenTransportQueryCredentials(t *testing.T) {
 	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)
 	if p := pol.forRepo("qc", repo.URL, true); p.kind(http.StatusServiceUnavailable) == final {
 		t.Error("the JDK transport's retries for a URL with credential parameters")
+	}
+}
+
+// Maven 3.10 and 4.0.0-rc-7 read a repository whose URL has a query with
+// Wagon, as their native transport refuses it: the query before the path,
+// Basic as UTF-8, and Wagon's retries (observed with 3.10.3 and rc-7
+// through mvn -X and a logging server: "/m2?x=1/com/example/...", Basic
+// dTpww6Q= for u:pä); the other repositories of the build keep the native
+// transport (#153).
+func TestMavenNativeRefusesQuery(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	utf8Basic := "Basic " + base64.StdEncoding.EncodeToString([]byte("u:pä"))
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth := r.Header.Get("Authorization")
+		mu.Lock()
+		seen = append(seen, r.URL.RequestURI()+" "+auth)
+		mu.Unlock()
+		if auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	for _, v := range []string{"3.10.3", "4.0.0-rc-7"} {
+		t.Run(v, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>q</id><username>u</username><password>pä</password></server></servers></settings>`})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: v})
+			if _, err := c.Versions(t.Context(), model.Repository{ID: "q", URL: srv.URL + "/m2?x=1"}, "g", "a"); err != nil {
+				t.Error(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			// Wagon's first request of a file goes without credentials;
+			// jvmup sends them at once, as for any Wagon build.
+			if want := "/m2?x=1/g/a/maven-metadata.xml " + utf8Basic; len(seen) == 0 || seen[len(seen)-1] != want {
+				t.Errorf("the server saw %q, want it to end with %q", seen, want)
+			}
+			// Wagon asks no status again; the native transport asks a 503
+			// again.
+			pol := mavenRetrier(mavenTransportOf(v, nil, nil, nil), nil, nil)
+			again := func(p *retryPolicy) bool { return p.kind(http.StatusServiceUnavailable) != final }
+			if native, wagon := pol.forRepo("q", srv.URL+"/m2", false), pol.forRepo("q", srv.URL+"/m2?x=1", false); !again(native) || again(wagon) {
+				t.Errorf("a 503 asked again: native %v, Wagon %v", again(native), again(wagon))
+			}
+		})
 	}
 }

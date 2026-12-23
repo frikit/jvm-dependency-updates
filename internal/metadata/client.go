@@ -48,10 +48,11 @@ type Options struct {
 	// Its credentials win over every file jvmup reads itself; JVMUP_REPO_*
 	// still wins over them.
 	Build *model.BuildConfig
-	// BazelResolver, CoursierVersion and RulesJVMExternal are the model's
-	// (model.Project.BazelResolver, CoursierVersion and RulesJVMExternal),
-	// "" when not known. Build's RulesJVMExternal wins when it has one.
-	BazelResolver, CoursierVersion, RulesJVMExternal string
+	// BazelResolver, CoursierVersion, RulesJVMExternal and JekaEngine are
+	// the model's (model.Project.BazelResolver, CoursierVersion,
+	// RulesJVMExternal and JekaEngine), "" when not known. Build's
+	// RulesJVMExternal wins when it has one.
+	BazelResolver, CoursierVersion, RulesJVMExternal, JekaEngine string
 	// Stop is the model's (model.Project.Stop): why the build tool stops
 	// before it resolves anything, "" when it does not. Build's Stop wins
 	// when it has one. Every lookup then fails with it.
@@ -321,9 +322,18 @@ func (c *Client) init() {
 				}
 			}()
 		}
+		// The request's own wire: a retry may have switched it (UTF-8
+		// after a challenge that asked for it).
+		w := c.requestWire(req.Context())
+		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
+			restoreStatus(req.Response)
+			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
+		}
 		// Ivy over the JDK counts its redirects across the 401s it
-		// answers (jdkHop); other clients each request's own.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		// answers (jdkHop); other clients each request's own. The JDK's
+		// HttpClient has a limit of its own (jdkClientStops), which may be
+		// above jvmup's.
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && w.location != locationJDK && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -342,9 +352,6 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		// The request's own wire: a retry may have switched it (UTF-8
-		// after a challenge that asked for it).
-		w := c.requestWire(req.Context())
 		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse
@@ -510,7 +517,13 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 				resp.Request = req.WithContext(context.WithValue(req.Context(), proxyAuthSentKey{}, true))
 			}
 		}
-		return resp, 1 + max(int(conns.Load()-calls.Load()), 0), err
+		extra := max(int(conns.Load()-calls.Load()), 0)
+		// The JDK's HttpClient counts every send against its attempt
+		// limit (jdkExchange), net/http's own re-sends too (#153).
+		if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok && extra > 0 {
+			ex.sent.Add(int32(extra))
+		}
+		return resp, 1 + extra, err
 	})
 }
 
@@ -527,7 +540,26 @@ func (r routing) base(req *http.Request) (*http.Response, error) {
 	if calls, ok := req.Context().Value(transportCallsKey{}).(*atomic.Int32); ok {
 		calls.Add(1)
 	}
+	if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok {
+		if n := ex.sent.Add(1); int(n) > ex.limit {
+			if req.Body != nil {
+				req.Body.Close()
+			}
+			return nil, fmt.Errorf("too many retries: the JDK's HttpClient makes %d attempts for a request at most, its redirects, its answers to a 401 or a 407 and its re-sends together (jdk.httpclient.redirects.retrylimit)", ex.limit)
+		}
+	}
 	return r.t.RoundTrip(req)
+}
+
+// jdkExchangeKey holds a *jdkExchange in a request's context: the
+// attempts of one request of Maven 4's JDK transport (jdkAttempts).
+type jdkExchangeKey struct{}
+
+// jdkExchange counts the requests sent for one request of the JDK's
+// HttpClient, which makes limit attempts at most (jdkAttempts).
+type jdkExchange struct {
+	limit int
+	sent  atomic.Int32
 }
 
 // roundTripHop sends one request.
@@ -1504,6 +1536,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
+	if w.maven != nil && w.maven.jdk {
+		// One request of the JDK's HttpClient: its attempts count together
+		// (jdkAttempts).
+		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(c.settings.mavenWagon)})
+	}
 	if w.maven != nil && w.maven.jdk && cred.Username != "" {
 		// Maven 4's JDK transport answers a 401 that asks for Basic
 		// through the JDK's Authenticator, and sends the server's headers
@@ -2474,7 +2511,7 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		return nil, &Error{message: message, cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
@@ -2546,6 +2583,16 @@ var urlPattern = regexp.MustCompile(`[a-zA-Z][a-zA-Z0-9+.-]*://\S+`)
 // redactURLs drops URLs (which may embed credentials) from error text.
 func redactURLs(s string) string { return urlPattern.ReplaceAllString(s, "<url>") }
 
+// notFoundStatus is the status as the build tool reads it: JeKa takes a
+// 410 (Gone) as a 404, a file that is not there (RepoClient of JeKa
+// 0.11.73 to 0.11.79, from its sources) (#153).
+func (c *Client) notFoundStatus(status int) int {
+	if status == http.StatusGone && c.opts.Tool == "jeka" {
+		return http.StatusNotFound
+	}
+	return status
+}
+
 // hrefPattern finds links in a repository directory listing.
 var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
@@ -2559,7 +2606,7 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, &Error{message: "listing request failed: " + redactURLs(err.Error()) + c.settings.proxyHintFor(&listing, repo), cause: err}
 	}
 	defer resp.Body.Close()
-	switch resp.StatusCode {
+	switch c.notFoundStatus(resp.StatusCode) {
 	case http.StatusNotFound:
 		return nil, nil
 	case http.StatusOK:

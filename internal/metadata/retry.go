@@ -850,6 +850,17 @@ func lookupOf(ctx context.Context) *lookupRetry {
 	return l
 }
 
+// priorRedirectsKey holds, in the context of a resumed hop
+// (lookupRetry.takeResume), the redirects followed before it.
+type priorRedirectsKey struct{}
+
+// priorRedirects is the number of redirects followed before the request
+// whose context is ctx, in earlier attempts of its chain.
+func priorRedirects(ctx context.Context) int {
+	n, _ := ctx.Value(priorRedirectsKey{}).(int)
+	return n
+}
+
 // chainKey identifies the first request of a redirect chain: its URL and
 // the authorization it carries.
 func chainKey(req *http.Request) string {
@@ -894,7 +905,14 @@ func (l *lookupRetry) takeResume(req *http.Request) *http.Request {
 	}
 	l.resume, l.resumed = nil, true
 	l.mu.Unlock()
-	next := hop.Clone(req.Context())
+	// The redirects that led to the hop still count against the tool's
+	// limit: Apache HttpClient repeats a status inside the redirect it
+	// follows (RedirectExec around ServiceUnavailableRetryExec) (#153).
+	prior := priorRedirects(hop.Context())
+	for h := hop; h.Response != nil && h.Response.Request != nil; h = h.Response.Request {
+		prior++
+	}
+	next := hop.Clone(context.WithValue(req.Context(), priorRedirectsKey{}, prior))
 	next.Response, next.Body, next.GetBody, next.ContentLength = nil, nil, nil, 0
 	return next
 }
@@ -1252,7 +1270,12 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
 	case "jeka":
-		return &retrier{policy: jekaRetryPolicy(props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
+		if opts.JekaEngine == "ivy" {
+			// Apache Ivy asks once (observed with JeKa 0.11.73 and a 503:
+			// one HEAD for each file) (#153).
+			return nil
+		}
+		return &retrier{policy: jekaRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {
 			return bazelResolverRetrier(s.bazel)

@@ -577,7 +577,7 @@ func detectByFiles(dir string) string {
 // coursierVersion, rulesJvmExternal, stop).
 func lookupOptions(p *model.Project, concurrency int, timeout time.Duration) metadata.Options {
 	return metadata.Options{Concurrency: concurrency, Timeout: timeout, Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: p.Build,
-		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion, RulesJVMExternal: p.RulesJVMExternal, Stop: p.Stop}
+		BazelResolver: p.BazelResolver, CoursierVersion: p.CoursierVersion, RulesJVMExternal: p.RulesJVMExternal, JekaEngine: p.JekaEngine, Stop: p.Stop}
 }
 
 func readModel(path string) (*model.Project, error) {

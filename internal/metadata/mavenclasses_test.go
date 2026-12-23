@@ -63,16 +63,25 @@ optionally ${user.home}/.m2/ext/*.jar
 optionally ${maven.home}/lib/ext/*.jar
 load       ${maven.home}/lib/maven-*.jar
 load       ${maven.home}/lib/*.jar
-`, "conf/logging/com/example/Logged.class": ""})
-	writeJar(t, filepath.Join(home, "lib", "httpclient-4.5.14.jar"), "org/apache/http/impl/client/DefaultHttpRequestRetryHandler.class", "org/apache/http/NoHttpResponseException.class")
+`, "conf/logging/com/example/Logged.class": "",
+		// Files the JVM does not define (ClassFormatError), and one with a
+		// constant pool entry jvmup does not know.
+		"conf/logging/com/example/Broken.class":     "NOTACLASSFILE",
+		"conf/logging/com/example/Cut.class":        "\xca\xfe\xba\xbe\x00\x00\x00\x34\x00\x10\x01",
+		"conf/logging/com/example/LaterTag.class":   "\xca\xfe\xba\xbe\x00\x00\x00\x45\x00\x02\x63",
+		"conf/logging/com/example/BrokenBase.class": "NOTACLASSFILE",
+	})
+	writeClassJar(t, filepath.Join(home, "lib", "httpclient-4.5.14.jar"),
+		testClass{name: "org/apache/http/impl/client/DefaultHttpRequestRetryHandler", super: "java/lang/Object", flags: accPublic, publicNoArgs: true},
+		testClass{name: "org/apache/http/NoHttpResponseException", super: "java/io/IOException", flags: accPublic, publicNoArgs: true})
 	writeClassJar(t, filepath.Join(home, "lib", "ext", "handler.jar"),
 		testClass{name: "com/example/Handler", super: "java/lang/Object", flags: accPublic,
 			interfaces: []string{"org/apache/http/client/HttpRequestRetryHandler"}, publicNoArgs: true},
 		testClass{name: "com/example/Strategy", super: "java/lang/Object", flags: accPublic,
 			interfaces: []string{"org/apache/http/client/ServiceUnavailableRetryStrategy"}, publicNoArgs: true})
-	// A class file jvmup cannot read is taken as usable, as a class it
-	// cannot check is (mavenClassPath.creates).
-	writeJar(t, filepath.Join(home, "lib", "ext", "broken.jar"), "com/example/Broken.class")
+	writeClassJar(t, filepath.Join(home, "lib", "ext", "derived.jar"),
+		testClass{name: "com/example/OnBrokenBase", super: "com/example/BrokenBase", flags: accPublic, publicNoArgs: true,
+			interfaces: []string{"org/apache/http/client/HttpRequestRetryHandler"}})
 	writeJar(t, filepath.Join(home, "lib", "ext", "redisson", "r.jar"), "org/example/Redis.class")
 	writeJar(t, filepath.Join(userHome, ".m2", "ext", "user.jar"), "org/example/UserExt.class")
 }
@@ -300,6 +309,12 @@ func TestMavenWagonClassTypes(t *testing.T) {
 	)
 	cp := newMavenClassPath(home, userHome, javaHome, nil)
 	noJDK := newMavenClassPath(home, userHome, "", nil)
+	// Java 8: the jars of jre/lib and jre/lib/ext (#153).
+	java8 := t.TempDir()
+	writeClassJar(t, filepath.Join(java8, "jre", "lib", "rt.jar"), testClass{name: "java/lang/Object", flags: accPublic},
+		testClass{name: "javax/net/ssl/SSLException", super: "java/io/IOException", flags: accPublic})
+	writeClassJar(t, filepath.Join(java8, "jre", "lib", "ext", "sunjce_provider.jar"), testClass{name: "com/sun/crypto/provider/AESCipher", super: "java/lang/Object"})
+	onJava8 := newMavenClassPath(home, userHome, java8, nil)
 	for _, tc := range []struct {
 		name    string
 		version string
@@ -308,9 +323,17 @@ func TestMavenWagonClassTypes(t *testing.T) {
 		kind    mavenTransportKind
 	}{
 		{"a handler", "3.9.16", map[string]string{handlerKey: "com.example.RealHandler"}, cp, transportWagon},
-		// A class file jvmup cannot read is not checked (not measured
-		// against Maven).
-		{"an unreadable class", "3.9.16", map[string]string{handlerKey: "com.example.Broken"}, cp, transportWagon},
+		// A file that is not a class file does not load: Maven reads with
+		// the native transport (observed with Maven 3.9.16 and 3.10.3, a
+		// ClassFormatError for a file without the magic number and for
+		// one cut short); a constant pool entry jvmup does not know is
+		// taken as the user's class (#153).
+		{"not a class file", "3.9.16", map[string]string{handlerKey: "com.example.Broken"}, cp, transportNative},
+		{"a class file cut short", "3.10.3", map[string]string{handlerKey: "com.example.Cut"}, cp, transportNative},
+		{"a class that extends a file that is not a class file", "3.10.3", map[string]string{handlerKey: "com.example.OnBrokenBase"}, cp, transportNative},
+		{"a constant pool entry jvmup does not know", "3.10.3", map[string]string{handlerKey: "com.example.LaterTag"}, cp, transportWagon},
+		{"not a class file not to retry", "3.10.3", map[string]string{handlerKey: "default", listKey: "com.example.Broken"}, cp, transportNative},
+		{"a constant pool entry jvmup does not know, not to retry", "3.10.3", map[string]string{handlerKey: "default", listKey: "com.example.LaterTag"}, cp, transportWagon},
 		{"a class that is not a handler", "3.9.16", map[string]string{handlerKey: "com.example.NotHandler"}, cp, transportNative},
 		{"an abstract handler", "3.9.16", map[string]string{handlerKey: "com.example.AbstractHandler"}, cp, transportNative},
 		{"a handler without a constructor without arguments", "3.9.16", map[string]string{handlerKey: "com.example.NoArgsHandler"}, cp, transportNative},
@@ -323,6 +346,8 @@ func TestMavenWagonClassTypes(t *testing.T) {
 		{"a handler as the strategy", "3.9.16", map[string]string{strategyKey: "com.example.RealHandler"}, cp, transportNative},
 		{"a JDK class not to retry", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.SSLException,java.lang.String"}, cp, transportWagon},
 		{"a JDK class that is not there", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, cp, transportNative},
+		{"Java 8: a JDK class not to retry", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.SSLException,com.sun.crypto.provider.AESCipher"}, onJava8, transportWagon},
+		{"Java 8: a JDK class that is not there", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, onJava8, transportNative},
 		{"a JDK class that is not there, JDK not known", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, noJDK, transportWagon},
 		{"a class elsewhere, JDK not known", "3.9.16", map[string]string{handlerKey: "default", listKey: "org.example.Missing"}, noJDK, transportNative},
 	} {

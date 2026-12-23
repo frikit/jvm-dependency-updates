@@ -177,6 +177,22 @@ func (cp *mavenClassPath) read(entry string) ([]byte, bool) {
 	return data, err == nil
 }
 
+// defines reports whether the class file of that entry on the class path
+// is one the JVM defines: not when it is not a class file (no magic
+// number, or cut short), which fails with a ClassFormatError (observed
+// with Maven 3.9.16 and 3.10.3: such a file as the retry handler or among
+// nonRetryableClasses makes Maven read with the native transport) (#153).
+// A file jvmup cannot open, or a constant pool entry it does not know, is
+// taken as one the JVM defines.
+func (cp *mavenClassPath) defines(name string) bool {
+	data, found := cp.read(classEntry(name))
+	if !found {
+		return true
+	}
+	_, err := readJavaClass(data)
+	return err != errClassFile
+}
+
 // inJDK reports whether the class of that binary name is one of the JDK
 // Maven runs on; known is false when that JDK's classes are not known.
 func (cp *mavenClassPath) inJDK(name string) (found, known bool) {
@@ -208,7 +224,8 @@ func (cp *mavenClassPath) creates(name, iface string) (ok, known bool) {
 	}
 	c, err := readJavaClass(data)
 	if err != nil {
-		return false, false
+		// A file that is not a class file does not load (#153).
+		return false, err == errClassFile
 	}
 	if !c.public || c.abstract || c.iface || !c.publicNoArgs {
 		return false, true
@@ -238,6 +255,10 @@ func (cp *mavenClassPath) implements(c javaClassFile, target string, seen map[st
 			continue
 		}
 		super, err := readJavaClass(data)
+		if err == errClassFile {
+			// The class does not load when what it extends does not.
+			return false, true
+		}
 		if err != nil {
 			known = false
 			continue

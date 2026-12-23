@@ -117,7 +117,9 @@ func (t *redirectTargets) take(resp *http.Response) (to *url.URL, circular bool)
 // jdkClientStops reports whether the JDK's HttpClient, which reads the
 // Location of req's redirect for w (locationJDK), gives the tool the 3xx
 // instead of following it: after 4 redirects (RedirectFilter's
-// DEFAULT_MAX_REDIRECTS, 5, counts the one it does not follow), and with
+// DEFAULT_MAX_REDIRECTS, 5, counts the one it does not follow), or one
+// less than the limit of req's exchange (jdk.httpclient.redirects.retrylimit;
+// jdkAttempts) (#153), and with
 // Redirect.NORMAL from https to http (RedirectFilter in JDK 21 and 25;
 // observed with JeKa 0.11.79 on JDK 21: HTTP 302 at the fifth request)
 // (#176).
@@ -125,7 +127,11 @@ func jdkClientStops(w wire, req *http.Request, via []*http.Request) bool {
 	if w.location != locationJDK {
 		return false
 	}
-	return len(via) > 4 || !w.locationAlways && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")
+	limit := 5
+	if ex, ok := req.Context().Value(jdkExchangeKey{}).(*jdkExchange); ok {
+		limit = ex.limit
+	}
+	return len(via) >= limit || !w.locationAlways && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(req.URL.Scheme, "https")
 }
 
 // followedStatus reports whether net/http follows a redirect with status.
