@@ -77,7 +77,7 @@ func TestReadMavenrc(t *testing.T) {
 		{name: "while and an escaped quote", user: "while false; do MAVEN_OPTS=-Dw=1; done\nOTHER=\"a\\\"b\"\n",
 			want: map[string]string{"OTHER": `a"b`}, warnings: []string{"jvmup cannot tell what ~/.mavenrc line 1"}},
 		{name: "Windows: a parenthesised if", goos: "windows", bat: "if defined CI (\r\n  set MAVEN_OPTS=-Dci=1\r\n)\r\nset MAVEN_ARGS=-q\r\n",
-			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"jvmup cannot tell what %USERPROFILE%\\mavenrc_pre.bat line 2"}},
+			want: map[string]string{"MAVEN_ARGS": "-q"}, warnings: []string{"jvmup cannot tell what %USERPROFILE%\\mavenrc_pre.bat line 1 (if)"}},
 		// Each setlocal starts a scope that endlocal ends, nested; those
 		// still open end with the file (cmd's setlocal documentation).
 		{name: "Windows: the innermost scope first", goos: "windows", bat: "set A=1\r\nsetlocal\r\nset A=2\r\nset B=%A%\r\nendlocal\r\nset MAVEN_ARGS=-%A%\r\n",
