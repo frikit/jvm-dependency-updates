@@ -24,6 +24,9 @@ type optionSource struct {
 	// unread are the keys whose value jvmup dropped as past its limits,
 	// with the warning.
 	unread map[string]unreadValue
+	// noScope is the line of the first table of a config file whose name
+	// no Pants scope can have, 0 for none.
+	noScope int
 }
 
 // envOptions are the options jvmup reads, by the variable that sets them
@@ -34,6 +37,7 @@ var envOptions = map[string]string{
 	"PANTS_COURSIER_JVM_OPTIONS":      "coursier.jvm_options",
 	"PANTS_JVM_DEFAULT_RESOLVE":       "jvm.default_resolve",
 	"PANTS_SCALA_VERSION_FOR_RESOLVE": "scala.version_for_resolve",
+	"PANTS_VERIFY_CONFIG":             "GLOBAL.verify_config",
 }
 
 // defaultPantsrcFiles is the default of [GLOBAL].pantsrc_files.
@@ -74,20 +78,25 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		if err != nil {
 			return optionSource{}, err
 		}
-		m, err := readConfigTOML(path, string(data))
+		m, noScope, err := readConfigTOML(path, string(data))
 		var unread map[string]unreadValue
 		if err == nil {
 			var w []string
 			w, unread = interpolate(name, m, seeds)
 			warnings = append(warnings, w...)
 		}
-		return optionSource{name: name, values: m, root: root, unread: unread}, err
+		return optionSource{name: name, values: m, root: root, unread: unread, noScope: noScope}, err
 	}
 	env := optionSource{name: "the environment", values: map[string]tomlValue{}, env: map[string]string{}, root: root}
 	for name, key := range envOptions {
 		if v, ok := lookupEnv(name); ok {
 			env.values[key], env.env[key] = tomlValue{str: v}, name
 		}
+	}
+	// A [GLOBAL] option's variable may also name its scope, and that name
+	// wins (checked with Pants 2.33.2).
+	if v, ok := lookupEnv("PANTS_GLOBAL_VERIFY_CONFIG"); ok {
+		env.values["GLOBAL.verify_config"], env.env["GLOBAL.verify_config"] = tomlValue{str: v}, "PANTS_GLOBAL_VERIFY_CONFIG"
 	}
 	files := []string{file}
 	if v, ok := lookupEnv("PANTS_CONFIG_FILES"); ok {
@@ -155,6 +164,44 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		}
 	}
 	return append(srcs, env), warnings, nil
+}
+
+// verifyStop is why Pants stops at a config file's table name, "" when it
+// does not. Unless [GLOBAL] verify_config is false, Pants checks every
+// config file after it reads the options (options.py verify_configs,
+// config.rs validate) and fails on a table that is not a known scope
+// ("Invalid table name [x] in pants.toml") or an option its scope does not
+// have ("Invalid option 'x' under [coursier]"). Which scopes and options
+// exist depends on the Pants version, its backends and plugins (which may
+// add options to any scope), so jvmup stops only at a table name that no
+// scope can have, such as [Coursier] (checked with Pants 2.33.2). The
+// message names the line, not the table: a name may hold a secret.
+func verifyStop(srcs []optionSource) string {
+	v, ok, unknown, warnings := scalarOption(srcs, "GLOBAL.verify_config", false)
+	switch {
+	case len(warnings) > 0 && unknown == "" && !ok:
+		// The value stops the lookups itself, unless it is an @file's
+		// value that is not a string: Pants takes a JSON or YAML boolean
+		// (checked with Pants 2.33.2), which jvmup cannot tell from other
+		// values, and the check may be off.
+		if w := warnings[len(warnings)-1]; !strings.HasSuffix(w, " does not hold a string") {
+			return w
+		}
+		return ""
+	case unknown != "" || ok && strings.EqualFold(v, "false"):
+		// A value jvmup cannot read, such as a JSON false, may turn the
+		// check off.
+		return ""
+	case ok && !strings.EqualFold(v, "true"):
+		// Pants fails on any other value, also " true " and 1.
+		return stopPrefix + "[GLOBAL] verify_config: Problem parsing its bool value: Pants takes true or false"
+	}
+	for _, src := range srcs {
+		if src.noScope > 0 {
+			return fmt.Sprintf(stopPrefix+"%s: Invalid table name at line %d: no Pants scope has that name ([GLOBAL] verify_config = false turns the check off)", src.name, src.noScope)
+		}
+	}
+	return ""
 }
 
 // where names a value's source for a warning.

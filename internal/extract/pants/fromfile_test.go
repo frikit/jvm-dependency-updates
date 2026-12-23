@@ -901,6 +901,7 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		{"a compact map", "c.yaml", repos + "extra: [a: x]\n", "@c.yaml:repos", ok},
 		{"compact maps of every kind", "c.yaml", repos + "extra: [a: x, b, c: [1, 2], d: {e: f}, \"g\":h, i:j, 'k': l]\n", "@c.yaml:repos", ok},
 		{"a compact map over two lines", "c.yaml", repos + "extra: [a: x,\n  b: y]\n", "@c.yaml:repos", ok},
+		{"an explicit key", "c.yaml", repos + "extra: [? a : x]\n", "@c.yaml:repos", ok},
 		{"a quoted number key", "c.yaml", repos + "extra: [\"7\": x]\n", "@c.yaml:repos", ok},
 		{"a number key", "c.yaml", repos + "extra: [7: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
 		{"a boolean key", "c.yaml", repos + "extra: [true: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
@@ -916,7 +917,6 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		{"a map in a list without a trail", "c.yaml", "[a: x]\n", "@c.yaml", "error: Pants stops: @c.yaml does not hold a list of strings"},
 		// Pants reads these; jvmup does not.
 		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
-		{"an explicit key", "c.yaml", repos + "extra: [? a : x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
 		{"an anchor", "c.yaml", repos + "extra: [key: &v text]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: anchors are not supported)"},
 
 		{"a repeated nested key", "d.yaml", repos + "extra:\n  a: 1\n  a: 2\n", "@d.yaml:repos", ok},
@@ -1022,8 +1022,23 @@ func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 		{"colons inside flow scalars", "e.yaml", "[https://repo.example/m2, a:b, a::b, a :b]\n", "@e.yaml", ok + ",a:b,a::b,a :b"},
 		{"a carriage return in a flow key", "e.yaml", repos + "extra: {a\r  : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
 		{"a NEL in a block key", "e.yaml", repos + "a\u0085b: x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
-		// Pants reads an explicit flow key ("?a"); jvmup does not.
-		{"an explicit flow key", "e.yaml", repos + "extra: {?a\n  : x}\n", "@e.yaml:repos", "error: @e.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
+		// libyaml's other line breaks and explicit flow keys (#136).
+		{"an explicit flow key", "e.yaml", repos + "extra: {?a\n  : x}\n", "@e.yaml:repos", ok},
+		{"an explicit top-level key", "e.yaml", "{?repos: [https://repo.example/m2]}\n", "@e.yaml:repos", ok},
+		{"an empty explicit top-level key", "e.yaml", "{?: x, repos: [https://repo.example/m2]}\n", "@e.yaml:repos", ok},
+		{"an empty explicit nested key", "e.yaml", repos + "extra: {?: x}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit key without a value", "e.yaml", repos + "extra: {? a}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
+		{"an empty explicit key in a flow list", "e.yaml", repos + "extra: [\n?\n,]\n", "@e.yaml:repos", "error: Pants stops: @e.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit key in a list of strings", "e.yaml", "[?a]\n", "@e.yaml", "error: Pants stops: @e.yaml does not hold a list of strings"},
+		{"a question mark as a value", "e.yaml", repos + "extra: {a: ?b}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"line breaks in flow scalars", "e.yaml", "[https://repo.example/m2, \"x\u0085y\", z\u2028w, a\u0085b, c\n\nd]\n", "@e.yaml", ok + ",x y,z\u2028w,a b,c\nd"},
+		{"quoted scalars over lines", "e.yaml", "- https://repo.example/m2\n- \"x\n  y\"\n- 'p\n\n  q'\n- \"r # s \\\n   t\"\n", "@e.yaml", ok + ",x y,p\nq,r # s t"},
+		{"quoted flow scalars over lines", "e.yaml", "[https://repo.example/m2, \"x\\\n\n y\", \"p\n # q r\", 's\n\n\n  t', \"u\\ \n v\"]\n", "@e.yaml", ok + ",x\ny,p # q r,s\n\nt,u  v"},
+		{"a quoted explicit key with a '#'", "e.yaml", repos + "extra: {?\"a # b\": x}\n", "@e.yaml:repos", ok},
+		{"a quoted flow key over lines", "e.yaml", repos + "extra: {\"a\n b\": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow list at the left margin", "e.yaml", "[https://repo.example/m2,\nb]\n", "@e.yaml", ok + ",b"},
+		{"other line breaks between items", "e.yaml", "- https://repo.example/m2\u0085- b\r- c\u2028  d\n", "@e.yaml", ok + ",b,c\u2028d"},
+		{"other line breaks in block scalars", "e.yaml", "- https://repo.example/m2\n- |\n  x\u2028  y\n- >\n  p\u0085  q\n", "@e.yaml", ok + ",x\u2028y\n,p q\n"},
 		{"a key with two colons", "e.yaml", repos + "extra: {a::b: s}\n", "@e.yaml:repos", ok},
 		{"a key with two colons and no value", "e.yaml", repos + "extra: {a::b}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
 	} {

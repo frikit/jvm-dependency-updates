@@ -168,6 +168,10 @@ func readConfig(file string) (*config, error) {
 			cfg.repos = append(cfg.repos, repo)
 		}
 	}
+	// Pants checks the config files after it reads the options.
+	if w := verifyStop(srcs); w != "" {
+		cfg.warnings = append(cfg.warnings, w)
+	}
 	// Pants stops at the first; the others are left out with it.
 	cfg.warnings = slices.DeleteFunc(cfg.warnings, func(w string) bool {
 		if strings.HasPrefix(w, stopPrefix) || strings.HasPrefix(w, jvmupStopPrefix) {

@@ -338,7 +338,7 @@ func TestReadConfigTOML(t *testing.T) {
 		"a.b = 1\nx = {}\n[c]\n[[c.d]]\n":          "",
 		"x = \"a\n":                                "pants.toml:1: unterminated string",
 	} {
-		_, err := readConfigTOML("pants.toml", in)
+		_, _, err := readConfigTOML("pants.toml", in)
 		got := ""
 		if err != nil {
 			got = err.Error()

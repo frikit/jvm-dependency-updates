@@ -657,3 +657,76 @@ func TestConfigTablesPerSection(t *testing.T) {
 		t.Errorf("dependencies %+v, repositories %+v", deps, repos)
 	}
 }
+
+// Pants 2.33.2 checks its config files after it reads the options, unless
+// [GLOBAL] verify_config is false, and fails on a table that is not a
+// known scope ("Invalid table name [x] in pants.toml") or an option its
+// scope does not have. jvmup stops at a table name no Pants scope can have
+// (#136); a name that may be a scope, or an option, it cannot check.
+func TestVerifyConfigTableNames(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("USERPROFILE", os.Getenv("HOME"))
+	for _, k := range []string{"PANTS_PANTSRC", "PANTS_PANTSRC_FILES", "PANTS_COURSIER_REPOS", "PANTS_CONFIG_FILES", "PANTS_VERIFY_CONFIG", "PANTS_GLOBAL_VERIFY_CONFIG"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	const repos = "[coursier]\nrepos = ['https://a.example/m2']\n"
+	const notBool = "Pants stops: [GLOBAL] verify_config: Problem parsing its bool value: Pants takes true or false"
+	const missing = "Pants stops: pants.toml: [GLOBAL].verify_config: @none.txt cannot be read"
+	stop := func(file string, line int) string {
+		return fmt.Sprintf("Pants stops: %s: Invalid table name at line %d: no Pants scope has that name ([GLOBAL] verify_config = false turns the check off)", file, line)
+	}
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		env   map[string]string
+		want  string
+	}{
+		{name: "a capital letter", files: map[string]string{"pants.toml": repos + "[Coursier]\nrepos = ['https://b.example/m2']\n"}, want: stop("pants.toml", 3)},
+		{name: "the first by line", files: map[string]string{"pants.toml": "[jvm]\n[JVM]\n" + repos + "[pants]\n"}, want: stop("pants.toml", 2)},
+		{name: "a dot in a quoted name", files: map[string]string{"pants.toml": repos + "[\"coursier.repos\"]\nadd = ['https://b.example/m2']\n"}, want: stop("pants.toml", 3)},
+		{name: "a dotted key", files: map[string]string{"pants.toml": "Coursier.repos = ['https://b.example/m2']\n" + repos}, want: stop("pants.toml", 1)},
+		{name: "two dashes", files: map[string]string{"pants.toml": repos + "[java--infer]\n"}, want: stop("pants.toml", 3)},
+		{name: "in an rc file", files: map[string]string{"pants.toml": repos, ".pants.rc": "\n[Coursier]\n"}, want: stop(".pants.rc", 2)},
+		{name: "in a file PANTS_CONFIG_FILES adds", files: map[string]string{"pants.toml": repos, "ci.toml": "[GLOBAL]\n[X]\n"},
+			env: map[string]string{"PANTS_CONFIG_FILES": "+['ci.toml']"}, want: stop("ci.toml", 2)},
+		{name: "a secret in the name", files: map[string]string{"pants.toml": repos + "[\"https://user:secret@repo.example/m2\"]\n"}, want: stop("pants.toml", 3)},
+		// Pants reads the options first.
+		{name: "after a value Pants stops at", files: map[string]string{"pants.toml": "[Coursier]\n[coursier]\nrepos = 7\n"},
+			want: "Pants stops: pants.toml: Expected repos to be a toml array or Python sequence, but given a number."},
+		{name: "verify_config = false", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = false\n" + repos + "[Coursier]\n"}},
+		{name: "verify_config = 'False'", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = 'False'\n" + repos + "[Coursier]\n"}},
+		{name: "verify_config in [DEFAULT]", files: map[string]string{"pants.toml": "[DEFAULT]\nverify_config = false\n" + repos + "[Coursier]\n"}},
+		{name: "verify_config in an rc file", files: map[string]string{"pants.toml": repos + "[Coursier]\n", ".pants.rc": "[GLOBAL]\nverify_config = false\n"}},
+		{name: "PANTS_VERIFY_CONFIG", files: map[string]string{"pants.toml": repos + "[Coursier]\n"}, env: map[string]string{"PANTS_VERIFY_CONFIG": "FALSE"}},
+		{name: "PANTS_VERIFY_CONFIG = true", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = false\n" + repos + "[Coursier]\n"},
+			env: map[string]string{"PANTS_VERIFY_CONFIG": "true"}, want: stop("pants.toml", 5)},
+		{name: "PANTS_GLOBAL_VERIFY_CONFIG wins", files: map[string]string{"pants.toml": repos + "[Coursier]\n"},
+			env: map[string]string{"PANTS_GLOBAL_VERIFY_CONFIG": "true", "PANTS_VERIFY_CONFIG": "false"}, want: stop("pants.toml", 3)},
+		{name: "PANTS_GLOBAL_VERIFY_CONFIG = false", files: map[string]string{"pants.toml": repos + "[Coursier]\n"},
+			env: map[string]string{"PANTS_GLOBAL_VERIFY_CONFIG": "false", "PANTS_VERIFY_CONFIG": "true"}},
+		{name: "verify_config from a JSON @file", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = '@v.json:verify'\n" + repos + "[Coursier]\n", "v.json": `{"verify": false}`}},
+		{name: "verify_config from a text @file", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = '@v.txt'\n" + repos + "[Coursier]\n", "v.txt": "false"}},
+		{name: "verify_config = 7", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = 7\n" + repos + "[Coursier]\n"}, want: notBool},
+		{name: "verify_config = ' false '", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = ' false '\n" + repos}, want: notBool},
+		{name: "verify_config from a missing @file", files: map[string]string{"pants.toml": "[GLOBAL]\nverify_config = '@none.txt'\n" + repos}, want: missing},
+		// Names that may be scopes, and options, are not checked.
+		{name: "names that may be scopes", files: map[string]string{"pants.toml": repos + "a.b = 1\nx = {}\n[y.z]\n[[GLOBAL.x]]\n[java-infer]\n[scala_x]\n[DEFAULT]\n[coursier.extra]\nn = 1\n"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			tc.files["BUILD"] = "jvm_artifact(group='com.example', artifact='a', version='1.0')\n"
+			write(t, dir, tc.files)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if deps := p.Modules[0].Dependencies; len(deps) != 1 || deps[0].UncheckedReason != tc.want {
+				t.Errorf("dependencies %+v, want %q", deps, tc.want)
+			}
+		})
+	}
+}

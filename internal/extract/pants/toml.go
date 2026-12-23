@@ -71,11 +71,13 @@ func readTOML(name string, src string) (map[string]tomlValue, error) {
 // does when its top level holds a value that is not a table: "Expected
 // the config file pants.toml to contain tables per section, but section x
 // contained a integer: 1" (#122). The message names the value's type, not
-// the value: it may hold a secret.
-func readConfigTOML(name string, src string) (map[string]tomlValue, error) {
+// the value: it may hold a secret. noScope is the line of the first table
+// whose name no Pants scope can have (0 for none), which Pants' check of
+// config files refuses (verifyStop).
+func readConfigTOML(name string, src string) (_ map[string]tomlValue, noScope int, _ error) {
 	t, err := parseTOML(name, src)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	for _, k := range slices.Sorted(maps.Keys(t.root.kids)) {
 		n := t.root.kids[k]
@@ -88,9 +90,26 @@ func readConfigTOML(name string, src string) (map[string]tomlValue, error) {
 		}
 		// Pants names the key; jvmup does not: a key may hold a password.
 		why := "Expected the config file to contain tables per section, but a top-level key holds " + kind
-		return nil, &tomlError{fmt.Sprintf("%s:%d: %s", name, n.line, why), n.line, why}
+		return nil, 0, &tomlError{fmt.Sprintf("%s:%d: %s", name, n.line, why), n.line, why}
 	}
-	return t.out, nil
+	for k, n := range t.root.kids {
+		if !isScope(k) && (noScope == 0 || n.line < noScope) {
+			noScope = n.line
+		}
+	}
+	return t.out, noScope, nil
+}
+
+// scopeName is the form of a Pants scope (option/subsystem.py
+// _scope_name_re, 2.33 to 2.34): lower-case letters, digits, underscores
+// and single dashes between them.
+var scopeName = regexp.MustCompile(`^[a-z0-9_]+(-[a-z0-9_]+)*$`)
+
+// isScope reports whether a config file's table name can be a Pants
+// scope: GLOBAL, DEFAULT (which Pants does not check), or a scope's name,
+// which is never "pants" (Subsystem.is_valid_scope_name).
+func isScope(name string) bool {
+	return name == "GLOBAL" || name == "DEFAULT" || name != "pants" && scopeName.MatchString(name)
 }
 
 // keyEscaper escapes a "." or "\" in a part of a key.
