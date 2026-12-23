@@ -2445,6 +2445,22 @@ func TestClaimEntriesNewestClaimedMeanwhile(t *testing.T) {
 	}
 }
 
+// Claims made while the clock stands still get names of their own (#220).
+func TestClaimedName(t *testing.T) {
+	saved := lastClaim.Load()
+	defer lastClaim.Store(saved)
+	// A clock that has not reached the last claim's time.
+	at := time.Now().Add(time.Hour).UnixNano()
+	lastClaim.Store(at)
+	rec := t.TempDir()
+	for i := int64(1); i <= 3; i++ {
+		want := filepath.Join(rec, fmt.Sprintf("%s.claimed-%d-%d", handedFile, os.Getpid(), at+i))
+		if got := claimedName(filepath.Join(rec, handedFile+".claimed-1-1")); got != want {
+			t.Errorf("name %s, want %s", got, want)
+		}
+	}
+}
+
 // Of two handed files written at once, the one not claimed is the newest:
 // handOver writes it last. One that cannot be read comes last.
 func TestNewestFirstTie(t *testing.T) {
