@@ -6,6 +6,88 @@ change behaviour.
 
 ## Unreleased
 
+## 0.58.0 — 2026-12-23
+
+### Security
+
+- YAML files of bleep and the Kotlin Toolchain: an error about a file names
+  the line and the problem and never repeats the text of the line. A value
+  such as `password: > S3cretPw`, which is no valid block scalar, was
+  printed whole (`bad block scalar header > S3cretPw`) (#210).
+- Maven: a password that an rc file sets through a default assignment
+  (`: ${MAVEN_OPTS:=-Drepo.password=...}`, `: "${MAVEN_OPTS=...}"`) is now
+  masked. jvmup reads such a line as the shell does, for `MAVEN_OPTS` and for
+  any other variable, also in Ant's and Groovy's rc files. In a line it does
+  not read as a whole (a condition, another command), it masks the values it
+  can read in the `${NAME:=word}` (#216).
+- Maven: an rc-file line that sets a launcher variable through `printf -v`, or
+  through a name jvmup does not read (`export $N=...`,
+  `export "MAVEN_OPTS=..."`, `export $(cat .env)`, and the same with
+  `readonly`, `declare`, `typeset`, `local` and `read`), now gets the warning
+  that jvmup cannot mask a password in it, in `jvmup check` and
+  `jvmup export` (#216).
+- Maven: with only `-s` or `-gs` in `MAVEN_ARGS`, the Maven that jvmup runs no
+  longer takes the default an rc file gives the variable
+  (`: ${MAVEN_ARGS:=...}`), which the user's own Maven does not take. A
+  password in it was shown (#216).
+
+### Changed
+
+- jvmup supports build tools that run on Java 17, 21 and 25, and the rules
+  for older Java are gone. A build whose Maven runs on an older Java is
+  still checked, as if Maven ran on Java 17, and a project warning says so:
+  the options of `JDK_JAVA_OPTIONS`, which Java 8 ignores, then count too
+  (#203).
+- YAML files of bleep and the Kotlin Toolchain: the errors `duplicate key`
+  and `unknown escape` no longer show the key or the escaped character, which
+  may be a part of a password; the line number tells where it is (#210).
+- Maven: an rc file that sets a variable through `printf -v` or a name jvmup
+  does not read (`export $N=...`) outside a function counts as one whose
+  effect jvmup cannot tell, as one with `read` or `eval` does: for Maven 3.10
+  and later jvmup takes `maven.repository.credentialScope=strict` (#216).
+
+### Fixed
+
+- Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`):
+  after a `305 Use Proxy` to a request that went through a configured HTTP
+  proxy, the named host gets the same request line, with the whole URL, as
+  from the JDK. jvmup sent the path only (#211).
+- Maven 3.8, 3.9 and 3.10: a repository that asks for its `settings.xml`
+  credentials and then redirects to a `Location` with userinfo is read as
+  Maven reads it. When the target on the same scheme, host and port
+  answers those credentials with a 401, or the target is on another host
+  or port, that `Location`'s userinfo answers the 401; in Maven 3.9 later
+  lookups send it at once. jvmup sent nothing more and reported the 401.
+  The second case holds for the other tools over Apache HttpClient that
+  wait for the 401 too. The repository's own credentials still go only to
+  its own scheme, host and port (#187).
+- Maven 3.10: when a repository that asks for nothing redirects to its own
+  host and port and gets a 401 there, the `settings.xml` credentials
+  answer it, as in Maven 3.10, and not the `Location`'s userinfo, as in
+  Maven 3.8 and 3.9 (#187).
+- Maven wrapper: on macOS and Linux, the warning about a distribution
+  folder that cannot be listed names the folder it is in also when the
+  query of `distributionUrl` holds a backslash (#187).
+- Docs: corrected stale or wrong passages on proxy credentials, Bazel's proxy
+  variables, repeated requests after a realm challenge, the model's `stop`
+  field, Ivy proxies over https, Maven 4's property order, bld detection and
+  the release jobs; example hosts are `example.com` ones (#198).
+- Docs: long paragraphs, bullets and table cells are split into lists and
+  subsections (#198).
+- A user name without a password (a `settings.xml` server with an empty
+  `<password>`, a `~/.netrc` `login` alone) no longer masks a part of
+  dependency coordinates and versions in the report and in the model
+  `jvmup export` prints: with the user `jenkins`,
+  `io.jenkins.plugins:workflow-api` was shown as
+  `io.***.plugins:workflow-api`. This holds for a user name that is an
+  ordinary word (lower-case letters, in parts joined by `.`, `-` or `_`). One
+  with a digit or an upper-case letter may be a token and stays masked there.
+  In URLs, messages, the build tool's output, module names and repository
+  names the user is masked as before (#213).
+- Bazel: a proxy port written as a hexadecimal number with `#`
+  (`http://u:p@proxy.example:#BEEF`) is no longer refused as a part of the
+  password (#216).
+
 ## 0.57.0 — 2026-12-23
 
 ### Added
