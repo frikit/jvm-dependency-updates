@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -18,6 +19,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 // launcherVersion is the version of Mill's launcher script that
@@ -34,7 +37,7 @@ var launcherSums = map[string]string{
 
 // versionedMill runs the Mill of version in its tests: it sets MILL_VERSION
 // and returns Mill's own launcher script (mill.bat on Windows), which runs
-// that version. The mill on PATH may run its own version whatever
+// that version, downloaded here when it is not there yet (installMill). The mill on PATH may run its own version whatever
 // MILL_VERSION or the build pins (Homebrew's does), and the tests that need
 // another version would then not test it (#99).
 func versionedMill(t *testing.T, version string) string {
@@ -48,7 +51,77 @@ func versionedMill(t *testing.T, version string) string {
 	if err := os.WriteFile(launcher, data, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	installed, ok := installedMills[version]
+	if !ok {
+		installed = installMill(t, launcher)
+		installedMills[version] = installed
+	}
+	if installed != nil {
+		t.Fatalf("Mill %s: %v", version, installed)
+	}
 	return launcher
+}
+
+// installedMills are the results of installMill by version, one for all
+// tests of this process.
+var installedMills = map[string]error{}
+
+// installMill puts the Mill that launcher would download where it looks for
+// it: the script downloads it with a single try, which a rate limit fails
+// (#199). The script itself says what it would download, and to where; when
+// that cannot be told, it is left to download.
+func installMill(t *testing.T, launcher string) error {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	cmd := extract.Command(ctx, t.TempDir(), launcher)
+	cmd.Env = append(cmd.Environ(), "MILL_TEST_DRY_RUN_LAUNCHER_SCRIPT=1")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Logf("the launcher script does not say what it downloads: %v", err)
+		return nil
+	}
+	url, path, ok := strings.Cut(strings.ReplaceAll(strings.TrimSpace(string(out)), "\r\n", "\n"), "\n")
+	if path = strings.TrimSpace(path); !ok || !strings.HasPrefix(url, "https://") || !filepath.IsAbs(path) {
+		t.Logf("the launcher script says %q, want what it downloads and to where", out)
+		return nil
+	}
+	return install(strings.TrimSpace(url), path, time.Sleep)
+}
+
+// install downloads the program at url to path, unless one is there.
+func install(url, path string, sleep func(time.Duration)) error {
+	there := func() bool {
+		fi, err := os.Stat(path)
+		return err == nil && fi.Size() > 0
+	}
+	if there() {
+		return nil
+	}
+	data, err := fetchRetrying(url, sleep)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	// Whole at once: the tests of another package may run Mill meanwhile.
+	f, err := os.CreateTemp(filepath.Dir(path), "jvmup-test-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err == nil {
+		err = os.Chmod(f.Name(), 0o755)
+	}
+	if err == nil {
+		err = os.Rename(f.Name(), path)
+	}
+	if err != nil && there() {
+		// Windows does not replace the Mill that is there and runs.
+		return nil
+	}
+	return err
 }
 
 func launcherExt() string {
@@ -128,16 +201,24 @@ func fetchRetrying(url string, sleep func(time.Duration)) ([]byte, error) {
 	}
 }
 
+// fetchClient gives up on a server that does not begin to answer; a Mill is
+// some 60 MB, which may take a while.
+var fetchClient = func() *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.ResponseHeaderTimeout = time.Minute
+	return &http.Client{Transport: tr}
+}()
+
 // fetch gets url. retry reports whether a failure may pass, and after how
 // long the server asks to wait.
 func fetch(url string) (data []byte, retry bool, after time.Duration, err error) {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, false, 0, err
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := fetchClient.Do(req)
 	if err != nil {
 		return nil, true, 0, err
 	}
@@ -214,6 +295,34 @@ func TestFetchRetrying(t *testing.T) {
 	tries := 0
 	if _, err := fetchRetrying(srv.URL, func(time.Duration) { tries++ }); err == nil || tries != len(fetchWaits) {
 		t.Errorf("%d waits, error %v", tries, err)
+	}
+}
+
+// A Mill is downloaded to where the launcher script looks for it, whole and
+// once, also after a rate limit.
+func TestInstall(t *testing.T) {
+	asked := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if asked++; asked == 1 {
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		io.WriteString(w, "a mill")
+	}))
+	defer srv.Close()
+	path := filepath.Join(t.TempDir(), "download", "1.0.6")
+	for range 2 {
+		if err := install(srv.URL, path, func(time.Duration) {}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := os.ReadFile(path)
+	fi, _ := os.Stat(path)
+	if err != nil || string(data) != "a mill" || runtime.GOOS != "windows" && fi.Mode().Perm() != 0o755 || asked != 2 {
+		t.Errorf("installed %q, %v (%v), after %d requests, want 2", data, err, fi, asked)
+	}
+	if des, _ := os.ReadDir(filepath.Dir(path)); len(des) != 1 {
+		t.Errorf("left %v", des)
 	}
 }
 
