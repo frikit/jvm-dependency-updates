@@ -40,7 +40,7 @@ func RegisterSecrets(opts Options) {
 			readSettings(o)
 		}
 	}
-	projectSecrets(opts.ProjectDir)
+	projectSecrets(opts.ProjectDir, mavenBaseOf(opts))
 	if opts.Tool == "maven" {
 		// The options Maven's rc files set reach Maven too: MAVEN_CONFIG
 		// for a JAR-based wrapper (#54), MAVEN_ARGS, MAVEN_OPTS and
@@ -73,11 +73,6 @@ func RegisterSecrets(opts Options) {
 				redact.Property(d.name, d.value)
 				redact.Property(d.name, d.raw)
 			}
-		}
-		// Maven reads .mvn from the base folder, which may be above the
-		// project folder (#97).
-		if base := env.baseDir(opts.ProjectDir); opts.ProjectDir != "" && base != opts.ProjectDir {
-			projectSecrets(base)
 		}
 	}
 }
@@ -584,24 +579,35 @@ var projectOptionFiles = []struct{ tool, file string }{
 // .mvn/maven.config (mavenConfigArgs), Mill's mill-jvm-opts and mill-opts
 // with their variables put in (millConfig), so that a value with a space,
 // or one from a variable, is masked whole (#169). Maven's files are those
-// of the .mvn folder it reads (mavenBaseDir). A file that cannot be read
-// is named by optionFileWarnings.
-func projectSecrets(dir string) {
+// of the .mvn folder it reads: base (mavenEnv.baseDir), and also, when it
+// differs, the nearest one at or above dir (mavenBaseDir), which a build of
+// the folder run in another way reads. A file that cannot be read is named
+// by optionFileWarnings.
+func projectSecrets(dir, base string) {
 	if dir == "" {
 		return
 	}
+	bases := []string{mavenBaseDir(dir)}
+	if base != "" && base != bases[0] {
+		bases = append(bases, base)
+	}
 	for _, f := range projectOptionFiles {
-		path := filepath.Join(dir, filepath.FromSlash(f.file))
+		paths := []string{filepath.Join(dir, filepath.FromSlash(f.file))}
 		if f.tool == "maven" {
-			path = filepath.Join(mavenBaseDir(dir), filepath.FromSlash(f.file))
+			paths = nil
+			for _, b := range bases {
+				paths = append(paths, filepath.Join(b, filepath.FromSlash(f.file)))
+			}
 		}
-		data, err := os.ReadFile(path)
-		if err != nil {
-			continue
-		}
-		redact.JVMOptions(string(data))
-		if f.file == ".mvn/maven.config" {
-			propertySecrets(mavenConfigArgs(path, ""))
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				continue
+			}
+			redact.JVMOptions(string(data))
+			if f.file == ".mvn/maven.config" {
+				propertySecrets(mavenConfigArgs(path, ""))
+			}
 		}
 	}
 	for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
@@ -631,16 +637,10 @@ func mavenBaseDir(dir string) string {
 	if err != nil {
 		return dir
 	}
-	for d := abs; ; {
-		if st, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && st.IsDir() {
-			return d
-		}
-		parent := filepath.Dir(d)
-		if parent == d {
-			return dir
-		}
-		d = parent
+	if d := mvnFolder(abs); d != "" {
+		return d
 	}
+	return dir
 }
 
 // optionFileWarnings are the warnings for the option files of the build of
@@ -652,9 +652,12 @@ func mavenBaseDir(dir string) string {
 // (millConfig), which may be its root build file, except that Mill 1.0
 // takes an option file it cannot read as empty; one it does not reach
 // gives no warning. Maven's are those of the .mvn folder it reads
-// (mavenBaseDir), also a parent's. A file whose existence cannot be told
+// (env.baseDir), also a parent's; a Maven before 3.3.1 reads none, and
+// gives none. A file whose existence cannot be told
 // (its folder cannot be searched) is not there for these launchers either.
-func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
+// Maven reads no settings when it stops on .mvn/maven.config, and jvmup
+// then reads none either (readSettings) (#179).
+func optionFileWarnings(tool, dir string, getenv func(string) string, env mavenEnv) []string {
 	if dir == "" {
 		return nil
 	}
@@ -683,7 +686,11 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 	}
 	base := dir
 	if tool == "maven" {
-		base = mavenBaseDir(dir)
+		if !readsMvnDir(env.version) {
+			// Maven 3.2.5 reads no .mvn folder.
+			return nil
+		}
+		base = env.baseDir(dir)
 	}
 	for _, f := range projectOptionFiles {
 		if f.tool != tool {
@@ -693,11 +700,19 @@ func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
 		if _, found, err := readExisting(path); !found || err == nil {
 			continue
 		}
+		if st, err := os.Stat(path); tool == "maven" && err == nil && !st.Mode().IsRegular() {
+			// Maven's launchers and Maven read these only when they are
+			// files ([ -f ], isFile()), and skip a folder (checked with
+			// Maven 3.8.8 and 3.10.3) (#179).
+			continue
+		}
 		stops := map[string]string{"maven": "Maven's launcher goes on without it", "sbt": "sbt's launcher goes on without it"}[tool]
+		use := unused
 		if f.file == ".mvn/maven.config" {
 			stops = "Maven stops on it"
+			use = "jvmup reads no Maven settings file for this build either, uses none of its options, and the password-like values it may set are not masked in jvmup's output"
 		}
-		out = append(out, path+" cannot be read: "+stops+"; "+unused)
+		out = append(out, path+" cannot be read: "+stops+"; "+use)
 	}
 	return out
 }

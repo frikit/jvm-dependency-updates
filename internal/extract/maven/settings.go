@@ -212,6 +212,9 @@ func jdkHint(output string) string {
 
 // describeSettings says which settings files Maven was given.
 func describeSettings(s metadata.MavenSettings) string {
+	if s.Unreadable != "" {
+		return "none: Maven stops on " + s.Unreadable + ", which cannot be read, before it reads any settings file"
+	}
 	var d string
 	switch s.UserFrom {
 	case "":

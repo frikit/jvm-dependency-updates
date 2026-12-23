@@ -19,13 +19,15 @@ const extensionsMaven = "3.3.1"
 
 // coreExtensions reads the build extensions in .mvn/extensions.xml. Maven
 // loads them before it reads any POM, so they are not in the effective POM.
-// Like Maven, it uses the .mvn directory of the nearest directory at or above
+// Like Maven, it uses the .mvn folder of base, the folder whose .mvn the
+// Maven that runs reads (metadata.MavenBaseDir, also for its maven.config
+// and jvm.config, #179), or with base "" the nearest directory at or above
 // root that has one. mavenVersion is the version of the Maven that runs the
 // build, "" if not known (taken as a current one): a Maven older than
 // extensionsMaven ignores the file, and warning then says so.
-func coreExtensions(root, mavenVersion string) (deps []model.Dependency, warning string, err error) {
+func coreExtensions(root, base, mavenVersion string) (deps []model.Dependency, warning string, err error) {
 	dir := root
-	for {
+	for base == "" {
 		if info, err := os.Stat(filepath.Join(dir, ".mvn")); err == nil && info.IsDir() {
 			break
 		}
@@ -34,6 +36,9 @@ func coreExtensions(root, mavenVersion string) (deps []model.Dependency, warning
 			return nil, "", nil
 		}
 		dir = parent
+	}
+	if base != "" {
+		dir = base
 	}
 	file := filepath.Join(dir, ".mvn", "extensions.xml")
 	data, err := os.ReadFile(file)

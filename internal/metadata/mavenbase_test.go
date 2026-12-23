@@ -1,12 +1,17 @@
 package metadata
 
 import (
+	"encoding/base64"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // Maven 3.9.2 and later expand ${...} in -s and -gs with the session's
@@ -79,6 +84,12 @@ func TestMavenSettingsInterpolation(t *testing.T) {
 		{name: "3.9.1 expands nothing", version: "3.9.1", env: map[string]string{"SDIR": "@s", "MAVEN_ARGS": "-s ${env.SDIR}/s.xml"}, want: "${env.SDIR}/s.xml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			if tc.module && len(tc.files) == 0 {
+				// The case needs no .mvn folder above: the one of
+				// testcache.MavenBase (TestMain) holds the temporary
+				// folder, and this folder goes outside it.
+				t.Setenv("GOTMPDIR", filepath.Dir(filepath.Dir(os.TempDir())))
+			}
 			root, home := t.TempDir(), t.TempDir()
 			at := func(v string) string { return strings.ReplaceAll(v, "@", root+string(filepath.Separator)) }
 			files := map[string]string{}
@@ -269,5 +280,274 @@ func TestCleanTokens(t *testing.T) {
 	}
 	if want := cleanArgs(plain); !slices.Equal(values, want) {
 		t.Errorf("values %q, cleanArgs %q", values, want)
+	}
+}
+
+// A module run alone reads the .mvn folder Maven reads, MAVEN_PROJECTBASEDIR:
+// its parent's when the module has none (checked with Maven 3.10.3, run from
+// the module: the parent's .mvn/maven.config -s and -gs and its
+// .mvn/jvm.config -Dsettings.security apply). The placeholders are that
+// folder, a relative path is from the module. The settings, settings-security,
+// proxy and resolver readers all read it (#179).
+func TestMavenReadersUseTheBaseDir(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, root, map[string]string{
+		".mvn/maven.config": "-s\nrel.xml\n-gs\n${maven.multiModuleProjectDirectory}/g.xml\n-Dhttps.proxyHost=config.example\n-Daether.connector.http.useSystemProperties=true\n",
+		".mvn/jvm.config":   "-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml -Dhttp.proxyHost=jvm.example",
+		"app/pom.xml":       "<project/>",
+	})
+	env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+	f := mavenSettingsFiles(true, module, home, env)
+	if f.user != filepath.Join(module, "rel.xml") || f.userFrom != fromConfig || f.global != filepath.Join(root, "g.xml") || f.globalFrom != fromConfig {
+		t.Errorf("settings files %+v", f)
+	}
+	if got, want := mavenSecurityFile(true, module, home, env), root+"/sec.xml"; got != want {
+		t.Errorf("settings-security %q, want %q", got, want)
+	}
+	props := mavenJVMProperties(module, env)
+	if props["https.proxyHost"].value != "config.example" || props["http.proxyHost"].value != "jvm.example" {
+		t.Errorf("JVM properties %+v", props)
+	}
+	if got := mavenResolverProperties(module, env)["aether.connector.http.useSystemProperties"]; got != "true" {
+		t.Errorf("resolver property %q", got)
+	}
+	inv := readMavenInvocation(module, env)
+	if !slices.Contains(inv.Config, "-Dhttps.proxyHost=config.example") || inv.JVMProperties["settings.security"] != root+"/sec.xml" {
+		t.Errorf("invocation %+v", inv)
+	}
+
+	// A module with a .mvn of its own: bin/mvn reads that one.
+	writeFiles(t, module, map[string]string{".mvn/jvm.config": ""})
+	if f := mavenSettingsFiles(true, module, home, env); f.user != filepath.Join(home, ".m2", "settings.xml") || f.userFrom != "" {
+		t.Errorf("module's own .mvn: %+v", f)
+	}
+	// MAVEN_BASEDIR wins in every launcher.
+	based := env
+	based.getenv = func(k string) string { return map[string]string{"MAVEN_BASEDIR": root}[k] }
+	if f := mavenSettingsFiles(true, module, home, based); f.user != filepath.Join(module, "rel.xml") {
+		t.Errorf("MAVEN_BASEDIR: %+v", f)
+	}
+	// A JAR-based wrapper's mvnw finds it from its own folder (checked with
+	// maven-wrapper 3.3.2: ../mvnw run from the module read the parent's
+	// .mvn/maven.config); its mvnw.cmd from the folder it runs in.
+	jar := env
+	jar.config, jar.script = true, filepath.Join(root, "mvnw")
+	if f := mavenSettingsFiles(true, module, home, jar); f.user != filepath.Join(module, "rel.xml") {
+		t.Errorf("JAR-based mvnw: %+v", f)
+	}
+	jar.goos, jar.script = "windows", filepath.Join(root, "mvnw.cmd")
+	if f := mavenSettingsFiles(true, module, home, jar); f.userFrom != "" {
+		t.Errorf("JAR-based mvnw.cmd: %+v", f)
+	}
+}
+
+// Only the mvn and mvn.cmd of Maven 3.10 and later put the .mvn folder in
+// for ${MAVEN_PROJECTBASEDIR} in jvm.config; Maven 3.9.11 took
+// -Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml as written, and so do
+// the JAR-based wrapper's scripts (#179).
+func TestJVMConfigBaseDirVariable(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{".mvn/jvm.config": "-Da=${MAVEN_PROJECTBASEDIR}/x -Db=$MAVEN_PROJECTBASEDIR/y"})
+	for _, tc := range []struct {
+		version string
+		config  bool
+		a, b    string
+	}{
+		{"", false, root + "/x", root + "/y"},
+		{"3.10.0", false, root + "/x", root + "/y"},
+		{"3.9.11", false, "${MAVEN_PROJECTBASEDIR}/x", "$MAVEN_PROJECTBASEDIR/y"},
+		{"3.10.3", true, "${MAVEN_PROJECTBASEDIR}/x", "$MAVEN_PROJECTBASEDIR/y"},
+	} {
+		env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, version: tc.version, config: tc.config, script: filepath.Join(root, "mvnw")}
+		if got := readMavenInvocation(root, env).JVMProperties; got["a"] != tc.a || got["b"] != tc.b {
+			t.Errorf("Maven %q, JAR-based %v: %q", tc.version, tc.config, got)
+		}
+	}
+}
+
+// forBuild keeps the wrapper script the build runs: a JAR-based one decides
+// the .mvn folder (#179).
+func TestForBuildBaseDirOfJARWrapper(t *testing.T) {
+	root := t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, root, map[string]string{
+		"mvnw": "#!/bin/sh\nexec java -cp x " + wrapperMainClass + "\n", ".mvn/maven.config": "-s\nx.xml\n",
+		"app/.mvn/jvm.config": "", "app/pom.xml": "<project/>",
+	})
+	env := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, lookPath: func(string) (string, error) { return "", os.ErrNotExist }}
+	got := env.forBuild(module, MavenLauncher{Command: filepath.Join("..", "mvnw")})
+	if !got.config || got.baseDir(module) != root {
+		t.Errorf("JAR-based ../mvnw: config %v, base %q", got.config, got.baseDir(module))
+	}
+	if b := env.forBuild(module, MavenLauncher{Command: "mvn"}).baseDir(module); b != module {
+		t.Errorf("mvn: base %q", b)
+	}
+}
+
+// Maven stops on a .mvn/maven.config it cannot read, also a parent's read
+// from a module, before it reads any settings (checked with Maven 3.8.8 and
+// 3.10.3). jvmup reads no settings file either: it sends none of
+// ~/.m2/settings.xml's credentials, and the warning says so. Before, it went
+// on with ~/.m2/settings.xml (#179).
+func TestUnreadableMavenConfigReadsNoSettings(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a file the user cannot read")
+	}
+	isolateMaven(t)
+	root, home := t.TempDir(), t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`})
+	writeFiles(t, root, map[string]string{".mvn/maven.config": "", "app/pom.xml": "<project/>"})
+	config := filepath.Join(root, ".mvn", "maven.config")
+	// Maven 3.10 sends a server's username and password after a 401 (#175).
+	s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+	opts := Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: module}
+	send := func() string {
+		t.Helper()
+		before := len(s.requests())
+		_, err := NewClient(opts).Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL + "/m2"}, "g", "a")
+		r := s.requests()
+		if len(r) == before {
+			t.Fatalf("no request: %v", err)
+		}
+		sent := r[len(r)-1].Get("Authorization")
+		if sent != "" && err != nil {
+			t.Fatal(err)
+		}
+		return sent
+	}
+	if got := send(); got != "Basic "+base64.StdEncoding.EncodeToString([]byte("u:p")) {
+		t.Fatalf("readable: Authorization %q", got)
+	}
+	if err := os.Chmod(config, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(config, 0o644) })
+	if got := send(); got != "" {
+		t.Errorf("unreadable: Authorization %q", got)
+	}
+	st, err := readSettings(opts)
+	if err != nil || len(st.Servers) != 0 || !slices.ContainsFunc(st.warnings, func(w string) bool {
+		return strings.HasPrefix(w, config+" cannot be read: Maven stops on it; jvmup reads no Maven settings file")
+	}) {
+		t.Errorf("settings %+v, %v, warnings %q", st.Servers, err, st.warnings)
+	}
+	// Maven's effective settings, from a run that read the file, still
+	// count.
+	eff := opts
+	eff.Build = &model.BuildConfig{MavenSettings: []byte(`<settings><servers><server><id>corp</id><username>eff</username><password>q</password></server></servers></settings>`)}
+	if st, err := readSettings(eff); err != nil || len(st.Servers) != 1 || st.Servers[0].Username != "eff" {
+		t.Errorf("effective settings: %+v, %v", st.Servers, err)
+	}
+	// Maven 3.2.5 reads no .mvn folder, and goes on, without a warning.
+	opts.ToolVersion = "3.2.5"
+	if got := send(); got == "" {
+		t.Error("Maven 3.2.5: no credentials")
+	}
+	if st, err := readSettings(opts); err != nil || slices.ContainsFunc(st.warnings, func(w string) bool { return strings.HasPrefix(w, config) }) {
+		t.Errorf("Maven 3.2.5: %v, warnings %q", err, st.warnings)
+	}
+}
+
+// The JAR-based wrapper names the distribution folder by java.net.URI's
+// hashCode (values from Java 21's URI; 86516310 is where a real run of
+// maven-wrapper 3.3.2 unpacked 3.9.11) (#179).
+func TestURIHash(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.11/apache-maven-3.9.11-bin.zip": "86516310",
+		"https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip":   "33b4b2b4",
+		"HTTPS://User:p%41@Repo.Example:8443/a%2fb/apache-maven-3.9.9-bin.zip?x=%7e#Frag":                       "cf910752",
+		"https://[::1]/m/apache-maven-3.9.9-bin.zip":                                                            "7a1b36cf",
+		"https://repo.example/a/apache-maven-3.9.9-bin.zip?":                                                    "145ca6ea",
+		"file:///tmp/apache-maven-3.9.9-bin.zip":                                                                "7cd73c20",
+		"https://repo.example/é/apache-maven-3.9.9-bin.zip":                                                     "522109b0",
+		// Registry-based authorities, which Java hashes whole and as
+		// written, and server-based edge cases (#179).
+		"https://nexus_repo:8081/m/apache-maven-3.9.9-bin.zip": "4abc1d5e",
+		"https://my_host/m/apache-maven-3.9.9-bin.zip":         "2888cf00",
+		"https://My_Host/m/apache-maven-3.9.9-bin.zip":         "8bb2db00",
+		"https://-repo.example/m/a-bin.zip":                    "dbc12a69",
+		"https://repo-.example/m/a-bin.zip":                    "f8f22445",
+		"https://repo.123/m/a-bin.zip":                         "24661484",
+		"https://repo..example/m/a-bin.zip":                    "8d369346",
+		"https://répo.example/m/a-bin.zip":                     "b4a53140",
+		"https://Repo.Example:99999999999/m/a-bin.zip":         "a7a694db",
+		"https://u@Repo.Example:8443/m/a-bin.zip":              "6ae50a0",
+		"https://1.2.3.4:81/m/a-bin.zip":                       "c4e4f7bb",
+		"https://1.2.3.256/m/a-bin.zip":                        "efe4436d",
+		"https://REPO.EXAMPLE./m/a-bin.zip":                    "4778e71",
+		"https://a%41b.example/m/a-bin.zip":                    "d89d0e6b",
+		"https://u@my_host:1/m/a-bin.zip":                      "f0a7bd95",
+		"not a url":                                            "",
+	} {
+		if got := uriHash(in); got != want {
+			t.Errorf("%s: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// The script-only mvnw puts MVNW_REPOURL in front of distributionUrl from
+// /org/apache/maven/ on, or of all of it, before it hashes it (checked with
+// maven-wrapper 3.3.2: 4e00d127 and 50b777fb are the folders it ran) (#179).
+func TestWrapperGlobalSettingsMVNWRepoURL(t *testing.T) {
+	for url, want := range map[string]string{
+		"https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip": "https://mirror.example/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip",
+		"https\\://repo.example/x/apache-maven-3.9.9-bin.zip":                                                 "https://mirror.example/maven2/org/apache/maven/https\\://repo.example/x/apache-maven-3.9.9-bin.zip",
+		"https://repo.example/maven/mvnd/1.0.2/maven-mvnd-1.0.2-bin.zip":                                      "https://mirror.example/maven2/maven/mvnd/1.0.2/maven-mvnd-1.0.2-bin.zip",
+	} {
+		if got := mvnwRepoURL(url, "https://mirror.example/maven2"); got != want {
+			t.Errorf("%s: got %q, want %q", url, got, want)
+		}
+		if got := mvnwRepoURL(url, ""); got != url {
+			t.Errorf("%s without MVNW_REPOURL: got %q", url, got)
+		}
+	}
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/4e00d127/conf/settings.xml": "<settings/>",
+	})
+	repo := func(k string) string { return map[string]string{"MVNW_REPOURL": "https://mirror.example/maven2"}[k] }
+	env := mavenEnv{getenv: func(string) string { return "" }, base: repo, goos: "linux"}
+	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9", "4e00d127", "conf", "settings.xml"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// ${session.rootDirectory} is the nearest folder with a .mvn from the one
+// Maven runs in, also when MAVEN_BASEDIR or a JAR-based wrapper's ../mvnw
+// makes Maven read another .mvn/maven.config (checked with Maven 3.10.3
+// and maven-wrapper 3.3.2, run from a module with a .mvn of its own) (#179).
+func TestSessionRootDirectoryIsFromTheRunFolder(t *testing.T) {
+	root, home := t.TempDir(), t.TempDir()
+	module := filepath.Join(root, "app")
+	writeFiles(t, root, map[string]string{
+		".mvn/maven.config":   "-s\n${session.rootDirectory}/s.xml\n-gs\n${maven.multiModuleProjectDirectory}/g.xml\n",
+		"app/.mvn/jvm.config": "", "app/pom.xml": "<project/>",
+	})
+	notFound := func(string) (string, error) { return "", os.ErrNotExist }
+	jar := mavenEnv{goos: "linux", getenv: func(string) string { return "" }, lookPath: notFound, config: true, script: filepath.Join(root, "mvnw")}
+	based := mavenEnv{goos: "linux", getenv: func(k string) string { return map[string]string{"MAVEN_BASEDIR": root}[k] }, lookPath: notFound}
+	for name, env := range map[string]mavenEnv{"JAR-based ../mvnw": jar, "MAVEN_BASEDIR": based} {
+		f := mavenSettingsFiles(true, module, home, env)
+		if f.user != filepath.Join(module, "s.xml") || f.global != filepath.Join(root, "g.xml") {
+			t.Errorf("%s: user %q, global %q", name, f.user, f.global)
+		}
+	}
+}
+
+// Maven reads .mvn/maven.config and .mvn/jvm.config only when they are
+// files, and skips a folder of that name (checked with Maven 3.8.8 and
+// 3.10.3): it is neither unreadable nor warned about (#179).
+func TestMvnFolderNamedLikeAFile(t *testing.T) {
+	isolateMaven(t)
+	root, home := t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers><server><id>corp</id><username>u</username><password>p</password></server></servers></settings>`})
+	writeFiles(t, root, map[string]string{".mvn/maven.config/x": "", ".mvn/jvm.config/x": "", "pom.xml": "<project/>"})
+	st, err := readSettings(Options{HomeDir: home, Tool: "maven", ToolVersion: "3.10.3", ProjectDir: root})
+	if err != nil || len(st.Servers) != 1 || slices.ContainsFunc(st.warnings, func(w string) bool { return strings.Contains(w, ".mvn") }) {
+		t.Errorf("servers %+v, %v, warnings %q", st.Servers, err, st.warnings)
 	}
 }

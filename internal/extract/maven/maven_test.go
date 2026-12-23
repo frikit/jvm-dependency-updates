@@ -5,6 +5,7 @@ import (
 	"encoding/xml"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -259,7 +260,7 @@ func TestProjectVersionSuppliedByMaven(t *testing.T) {
 <groupId>demo</groupId><artifactId>sample</artifactId><version>${revision}</version>
 </project>`, 0600)
 	effective := `<project><groupId>demo</groupId><artifactId>sample</artifactId><version>1.7</version></project>`
-	p, err := readProject(root, "", strings.NewReader(effective))
+	p, err := readProject(root, "", "", strings.NewReader(effective))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -351,7 +352,7 @@ func TestWrapperDistribution(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFile(t, file, tc.content, 0600)
-			d, err := wrapperDependency(root)
+			d, err := wrapperDependency(root, runtime.GOOS)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -364,22 +365,44 @@ func TestWrapperDistribution(t *testing.T) {
 
 // A module run on its own reads the properties of the repository root's
 // wrapper, which runs it; never those of a wrapper above the repository.
+// The wrapper is the script the export runs on that system, mvnw or, on
+// Windows, mvnw.cmd: the other one's properties are not read (#179).
 func TestWrapperDistributionInParent(t *testing.T) {
-	outer := t.TempDir()
-	repo := filepath.Join(outer, "repo")
-	module := filepath.Join(repo, "app")
-	file := filepath.Join(repo, ".mvn", "wrapper", "maven-wrapper.properties")
-	writeTree(t, outer, map[string]string{
-		"mvnw": "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.8.1-bin.zip\n",
-		filepath.Join("repo", "app", "pom.xml"): "<project/>", filepath.Join("repo", ".git", "HEAD"): "ref: refs/heads/main\n",
-	})
-	if d, err := wrapperDependency(module); d != nil || err != nil {
-		t.Fatalf("wrapper above the repository: %+v, %v", d, err)
-	}
-	writeTree(t, repo, map[string]string{"mvnw.cmd": "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.9.11-bin.zip\n"})
-	d, err := wrapperDependency(module)
-	if err != nil || d == nil || d.Version != "3.9.11" || d.Source.File != file {
-		t.Fatalf("wrapper: %+v, %v", d, err)
+	for _, goos := range []string{"linux", "windows"} {
+		t.Run(goos, func(t *testing.T) {
+			own, other := "mvnw", "mvnw.cmd"
+			if goos == "windows" {
+				own, other = other, own
+			}
+			outer := t.TempDir()
+			repo := filepath.Join(outer, "repo")
+			module := filepath.Join(repo, "app")
+			file := filepath.Join(repo, ".mvn", "wrapper", "maven-wrapper.properties")
+			writeTree(t, outer, map[string]string{
+				own: "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.8.1-bin.zip\n",
+				filepath.Join("repo", "app", "pom.xml"): "<project/>", filepath.Join("repo", ".git", "HEAD"): "ref: refs/heads/main\n",
+			})
+			if d, err := wrapperDependency(module, goos); d != nil || err != nil {
+				t.Fatalf("wrapper above the repository: %+v, %v", d, err)
+			}
+			writeTree(t, repo, map[string]string{other: "", filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.9.11-bin.zip\n"})
+			if d, err := wrapperDependency(module, goos); d != nil || err != nil {
+				t.Fatalf("the other system's script: %+v, %v", d, err)
+			}
+			writeTree(t, repo, map[string]string{own: ""})
+			d, err := wrapperDependency(module, goos)
+			if err != nil || d == nil || d.Version != "3.9.11" || d.Source.File != file {
+				t.Fatalf("wrapper: %+v, %v", d, err)
+			}
+			// Without a script, root's own properties still give the row.
+			writeTree(t, module, map[string]string{filepath.Join(".mvn", "wrapper", "maven-wrapper.properties"): "distributionUrl=https://example.invalid/apache-maven-3.9.6-bin.zip\n"})
+			if err := os.Remove(filepath.Join(repo, own)); err != nil {
+				t.Fatal(err)
+			}
+			if d, err := wrapperDependency(module, goos); err != nil || d == nil || d.Version != "3.9.6" {
+				t.Fatalf("root's own properties: %+v, %v", d, err)
+			}
+		})
 	}
 }
 
@@ -409,7 +432,7 @@ func TestManagementInProjectWithExternalParent(t *testing.T) {
 <dependency><groupId>g</groupId><artifactId>from-nested-bom</artifactId><version>4</version> <!-- g:nested-bom:4, line 20 --></dependency>
 </dependencies></project>`
 	writeFile(t, filepath.Join(root, "pom.xml"), raw, 0600)
-	p, err := readProject(root, "", strings.NewReader(eff))
+	p, err := readProject(root, "", "", strings.NewReader(eff))
 	if err != nil {
 		t.Fatal(err)
 	}

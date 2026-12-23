@@ -94,8 +94,9 @@ func TestMavenSettingsFiles(t *testing.T) {
 			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${session.rootDirectory}/s.xml"},
 			want: want{user: "build:${session.rootDirectory}/s.xml", global: "build:${maven.multiModuleProjectDirectory}/g.xml"}},
 		{name: "3.10.3: MAVEN_ARGS expanded", maven: true, version: "3.10.3",
-			env:  map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
-			want: want{user: "home:s.xml", global: "build:g.xml"}},
+			files: map[string]string{".mvn/jvm.config": ""},
+			env:   map[string]string{"MAVEN_ARGS": "-gs ${maven.multiModuleProjectDirectory}/g.xml --settings=${user.home}/s.xml"},
+			want:  want{user: "home:s.xml", global: "build:g.xml"}},
 		// The mvn script of Maven 3.10.1 and later parses quotes in
 		// MAVEN_ARGS; 3.10.0's keeps them (#70), and Maven 3's
 		// CleanArgument then joins a word that starts with a quote and the
@@ -323,15 +324,96 @@ func TestWrapperGlobalSettingsUnlistedFolder(t *testing.T) {
 	}
 	dir, home := t.TempDir(), t.TempDir()
 	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
-	writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml": "<settings/>"})
-	folder := filepath.Join(home, ".m2", "wrapper", "dists", "apache-maven-3.9.9")
-	if err := os.Chmod(folder, 0o100); err != nil {
-		t.Fatal(err)
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	// The JAR-based wrapper unpacks to apache-maven-3.9.9-bin/<hash>/apache-maven-3.9.9,
+	// the hash java.net.URI's of the URL as java.util.Properties reads it
+	// (33b4b2b4); the only-script mvnw to apache-maven-3.9.9/<hash>, the
+	// hash that of the line as written, https\\://… (e2b92a57). Checked with
+	// maven-wrapper 3.3.2: each runs the distribution in its own folder
+	// only; before, jvmup looked for 3477a4f1, which neither uses (#179).
+	for _, tc := range []struct {
+		config            bool
+		dist, inner, hash string
+		others            []string
+	}{
+		{true, "apache-maven-3.9.9-bin", "apache-maven-3.9.9", "33b4b2b4", []string{"e2b92a57", "3477a4f1"}},
+		{false, "apache-maven-3.9.9", "", "e2b92a57", []string{"33b4b2b4", "3477a4f1"}},
+	} {
+		folder := filepath.Join(dists, tc.dist)
+		t.Cleanup(func() { os.Chmod(folder, 0o755) })
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: tc.config}
+		for _, h := range append([]string{tc.hash}, tc.others...) {
+			os.Chmod(folder, 0o755)
+			os.RemoveAll(folder)
+			conf := filepath.Join(folder, h, tc.inner, "conf", "settings.xml")
+			writeFiles(t, "/", map[string]string{strings.TrimPrefix(filepath.ToSlash(conf), "/"): "<settings/>"})
+			if err := os.Chmod(folder, 0o100); err != nil {
+				t.Fatal(err)
+			}
+			want := ""
+			if h == tc.hash {
+				want = conf
+			}
+			if got := wrapperGlobalSettings(dir, home, env); got != want {
+				t.Errorf("JAR-based %v, folder %s: got %q, want %q", tc.config, h, got, want)
+			}
+		}
 	}
-	t.Cleanup(func() { os.Chmod(folder, 0o755) })
-	env := mavenEnv{getenv: func(string) string { return "" }}
-	if got, want := wrapperGlobalSettings(dir, home, env), filepath.Join(folder, "3477a4f1", "conf", "settings.xml"); got != want {
-		t.Errorf("got %q, want %q", got, want)
+}
+
+// When the folder can be listed, the folder the wrapper itself unpacks to
+// is taken before the others of the same distribution (#179).
+func TestWrapperGlobalSettingsOwnFolderFirst(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{"mvnw": "", ".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip\n"})
+	writeFiles(t, home, map[string]string{
+		".m2/wrapper/dists/apache-maven-3.9.9/3477a4f1/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9/e2b92a57/conf/settings.xml":                        "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/00000000/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
+		".m2/wrapper/dists/apache-maven-3.9.9-bin/33b4b2b4/apache-maven-3.9.9/conf/settings.xml": "<settings/>",
+	})
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	jar := filepath.Join(dists, "apache-maven-3.9.9-bin", "33b4b2b4", "apache-maven-3.9.9", "conf", "settings.xml")
+	script := filepath.Join(dists, "apache-maven-3.9.9", "e2b92a57", "conf", "settings.xml")
+	for config, want := range map[bool]string{true: jar, false: script} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
+			t.Errorf("JAR-based %v: got %q, want %q", config, got, want)
+		}
+	}
+	// Without a line feed after it, the script-only mvnw does not read the
+	// line, and stops; the JAR-based wrapper reads it.
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.9/apache-maven-3.9.9-bin.zip"})
+	for config, want := range map[bool]string{true: jar, false: ""} {
+		env := mavenEnv{getenv: func(string) string { return "" }, goos: "linux", config: config}
+		if got := wrapperGlobalSettings(dir, home, env); got != want {
+			t.Errorf("no line feed, JAR-based %v: got %q, want %q", config, got, want)
+		}
+		// The warning says why none is read.
+		if w := wrapperUnlistedWarning(dir, home, env); (w != "") != !config || !config && !strings.Contains(w, "reads no distributionUrl line") {
+			t.Errorf("no line feed, JAR-based %v: warning %q", config, w)
+		}
+	}
+}
+
+// The only-script mvnw reads distributionUrl with IFS="=" read -r: the key
+// as written, the rest of the line with every white space taken out, no
+// escape taken out, the last line winning, and no last line without a line
+// feed (checked with maven-wrapper 3.3.2) (#179).
+func TestShellDistributionURL(t *testing.T) {
+	for in, want := range map[string]string{
+		"distributionUrl=https\\://h/a-bin.zip\n":                            "https\\://h/a-bin.zip",
+		"distributionUrl= https://h/ a-bin.zip \r\n":                         "https://h/a-bin.zip",
+		"distributionUrl=https://h/a=b-bin.zip\n":                            "https://h/a=b-bin.zip",
+		"distributionUrl=https://h/1.zip\ndistributionUrl=https://h/2.zip\n": "https://h/2.zip",
+		"distributionUrl = https://h/a-bin.zip\n":                            "",
+		"distributionUrl:https://h/a-bin.zip\n":                              "",
+		"distributionUrl=https://h/a-bin.zip":                                "",
+		"distributionUrl=https://h/\\\n  a-bin.zip\n":                        "https://h/\\",
+	} {
+		if got := shellDistributionURL([]byte(in)); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -168,7 +169,7 @@ func staticProject(root string, s *session) (*model.Project, error) {
 	}
 	project.Warnings = append(r.warnings(), project.Warnings...)
 
-	wrapper, err := wrapperDependency(root)
+	wrapper, err := wrapperDependency(root, runtime.GOOS)
 	if err != nil {
 		return nil, err
 	}
@@ -178,7 +179,7 @@ func staticProject(root string, s *session) (*model.Project, error) {
 	// The Maven that runs the build: the session knows it from mvn -v or,
 	// when mvnw runs, from the wrapper.
 	project.ToolVersion = s.mavenVersion
-	extensions, warning, err := coreExtensions(root, s.mavenVersion)
+	extensions, warning, err := coreExtensions(root, s.base, s.mavenVersion)
 	if err != nil {
 		project.Warnings = append(project.Warnings, err.Error())
 	}
