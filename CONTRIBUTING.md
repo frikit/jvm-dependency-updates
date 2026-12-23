@@ -102,10 +102,13 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   child of a later test process removes what the unheld records list.
   Neither that removal nor the child's own at the end removes a path that
   a running test process's record also lists (a fixed path two test
-  processes use: register one before using it); the record that lists it
-  then stays for a later run, unless the other test process ends within two
-  seconds (its child then removes the path, and the first child its
-  record). A registration waits for a removal of a path it may overlap that
+  processes use: register one before using it). The child that keeps such
+  a path checks it again for two seconds (when the other test process ends
+  meanwhile, its child removes the path, and the first child its record),
+  then hands its record over, listing only what it kept: the next child to
+  end that finds no running test process listing the path any more
+  removes it and that record. A registration waits for a removal of a
+  path it may overlap that
   is under way (up to two minutes, once each: a suspended run's removal is
   then reported as an error), and for no other. In one folder, two
   patterns overlap unless they cannot match the same name: `a` and `b` do
@@ -116,7 +119,12 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   later removal is lost. Records that older versions of these tests kept
   in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
   cache folder's, once their test processes have ended, and removed the
-  same way; that folder itself stays. A
+  same way; that folder itself stays, and is made (empty) when it is not
+  there. Every removal also takes the lock file (`.lock`) of that old
+  folder, which those older test processes take while they register a
+  path, so one registering a path being removed waits for it; the very
+  first versions take no lock and are not protected, nor are older ones
+  started with another temp folder. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
