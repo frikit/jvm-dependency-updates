@@ -148,7 +148,7 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if !strings.Contains(s.proxyHintFor(u, model.Repository{Client: model.ClientIvy}), "grape-proxy.example") {
 		t.Errorf("hint %q", s.proxyHintFor(u, model.Repository{Client: model.ClientIvy}))
 	}
-	// JAVA_OPTS clears the proxy of JAVA_TOOL_OPTIONS for Grape only.
+	// JAVA_OPTS clears the proxy of JAVA_TOOL_OPTIONS for Grape.
 	t.Setenv("JAVA_TOOL_OPTIONS", "-Dhttp.proxyHost=tool-proxy.example -Dhttp.proxyPort=3128")
 	t.Setenv("JAVA_OPTS", "-Dhttp.proxyHost=")
 	s, err = readSettings(Options{Tool: "scripts", HomeDir: home, ProjectDir: t.TempDir()})
@@ -158,8 +158,17 @@ func TestGrapeJavaOpts(t *testing.T) {
 	if r, _ := s.routeVia(u, "", true); r.http != nil {
 		t.Errorf("Grape's route %+v: JAVA_OPTS cleared the proxy", r.http.proxy)
 	}
-	if r, _ := s.routeVia(u, "", false); r.http == nil || r.http.proxy.Host != "tool-proxy.example:3128" {
-		t.Errorf("another script's route %+v", r)
+	// JBang and Kotlin scripts take no proxy from the JVM's options (#142).
+	if r, _ := s.routeVia(u, "", false); r.http != nil {
+		t.Errorf("another script's route %+v", r.http.proxy)
+	}
+	t.Setenv("JAVA_OPTS", "")
+	s, err = readSettings(Options{Tool: "scripts", HomeDir: home, ProjectDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, _ := s.routeVia(u, "", true); r.http == nil || r.http.proxy.Host != "tool-proxy.example:3128" {
+		t.Errorf("Grape's route %+v without JAVA_OPTS", r)
 	}
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	if runtime.GOOS == "windows" {

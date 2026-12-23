@@ -373,7 +373,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   over `maven.config`), so CI-friendly `${revision}`, `${sha1}` and
   `${changelist}` work, then the properties of active `settings.xml`
   profiles; the POMs' properties and their parents'; the system properties
-  (`-D` from `.mvn/jvm.config`, `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS`, `user.home`,
+  (`-D` from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
+  `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` and `_JAVA_OPTIONS`, `user.home`,
   `java.version`, `maven.version`); and `env.*`. A POM from the local
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.

@@ -356,6 +356,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// Clojure CLI 1.12.8.1686 and JBang 0.145.0).
 		// Ivy (Groovy Grape) is the exporter's to mark (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
+		if tool == "scripts" {
+			// JBang's and Kotlin's settings.xml proxies: ISO-8859-1 too
+			// (observed with JBang 0.145.0 and Kotlin 2.5.0: € goes as ?)
+			// (#142).
+			w.proxy = latin1Bytes
+		}
 		w.userinfoFirst = tool != "scripts"
 		// The userinfo goes only after a 401 with a Basic challenge
 		// (observed with the same versions): Apache HttpClient answers a

@@ -418,7 +418,12 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 		poms.Go(func() { relocations(ctx, rc, report.Results, latest, opts.Concurrency) })
 	}
 	if wc, ok := client.(WarningClient); ok {
-		p.Warnings = append(p.Warnings, wc.Warnings()...)
+		// The export may have warned about the same file already.
+		for _, w := range wc.Warnings() {
+			if !slices.Contains(p.Warnings, w) {
+				p.Warnings = append(p.Warnings, w)
+			}
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(retiredSeen)) {
 		p.Warnings = append(p.Warnings, fmt.Sprintf("repository %s not searched: %s", name, retiredSeen[name]))

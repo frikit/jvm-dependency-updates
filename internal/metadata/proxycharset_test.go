@@ -3,6 +3,7 @@ package metadata
 import (
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/http"
@@ -338,7 +339,7 @@ func TestProxySchemeNamed(t *testing.T) {
 // JDK_JAVA_OPTIONS and then JAVA_OPTS, split at white space, for Grape's.
 // A later one wins. Checked with Ant 1.10.15 and Groovy 6.0.1 on JDK
 // 21.0.13 through logging proxies; Ant ignores JAVA_OPTS and Groovy
-// ANT_OPTS. JBang and Kotlin scripts keep JAVA_TOOL_OPTIONS (#127).
+// ANT_OPTS (#127). JBang and Kotlin scripts use none of them (#142).
 func TestAntAndGroovyProxyOptions(t *testing.T) {
 	ok := proxyStep{status: http.StatusOK}
 	for _, tc := range []struct {
@@ -361,11 +362,13 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 		// startGroovy keeps the quotes: java sees no -D option.
 		{"Grape: JAVA_OPTS quoted", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JAVA_OPTS": `'-Dhttp.proxyPort=OPTS'`}, "TOOL"},
 		{"Grape: not ANT_OPTS", "scripts", model.ClientIvy, map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "ANT_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
-		{"JBang: not JAVA_OPTS", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS"}, "TOOL"},
+		// JBang and Kotlin scripts use no JVM HTTP proxy, whatever sets it
+		// (#142).
+		{"JBang and Kotlin: no JVM proxy", "scripts", "", map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttp.proxyPort=TOOL", "JDK_JAVA_OPTIONS": "-Dhttp.proxyPort=JDK", "JAVA_OPTS": "-Dhttp.proxyPort=OPTS", "JBANG_JAVA_OPTIONS": "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=OPTS"}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if runtime.GOOS == "windows" && strings.Contains(tc.env["ANT_OPTS"], `\`) {
-				t.Skip("ant.bat runs java without eval: a backslash stays")
+			if runtime.GOOS == "windows" && strings.ContainsAny(tc.env["ANT_OPTS"], `\'`) {
+				t.Skip("ant.bat runs java without eval: a backslash and a single quote stay")
 			}
 			clearProxyEnv(t)
 			ports := map[string]string{}
@@ -394,6 +397,47 @@ func TestAntAndGroovyProxyOptions(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// JBang and Kotlin scripts read their repositories through the settings.xml
+// proxies, as Maven's native transport does: the credentials after the
+// proxy's first 407 and then at once, an http proxy for https
+// repositories too. Grape's repositories do not use them. Observed with
+// JBang 0.145.0 and Kotlin 2.5.0 through a logging proxy (#142).
+func TestScriptsSettingsProxies(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+	pu, _ := url.Parse(p.URL)
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + pu.Hostname() + "</host><port>" + pu.Port() +
+		"</port><username>ué</username><password>pé€</password></proxy></proxies></settings>"})
+	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"})
+	// ISO-8859-1, as maven-resolver's Apache transport sends them (€ goes
+	// as ?; observed with JBang 0.145.0 and Kotlin 2.5.0).
+	cred := hex.EncodeToString([]byte("u\xe9:p\xe9?"))
+	for i, want := range [][]string{{"", cred}, {cred}} {
+		if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: "http://repo.example.invalid/m2/"}, "g", fmt.Sprint("a", i)); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen(); !slices.Equal(got[len(got)-len(want):], want) {
+			t.Errorf("lookup %d: proxy saw %q, want %q last", i, got, want)
+		}
+	}
+	// An https repository goes through the http proxy, with a CONNECT.
+	before := len(seen())
+	c.Versions(t.Context(), model.Repository{ID: "tls", URL: "https://repo.example.invalid/m2/"}, "g", "a")
+	if got := seen()[before:]; len(got) == 0 || !strings.HasPrefix(got[0], "CONNECT ") {
+		t.Errorf("https repository: proxy saw %q, want a CONNECT", got)
+	}
+	// Grape's own repositories do not take it.
+	before = len(seen())
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "grape", URL: "http://repo.example.invalid/m2/", Client: model.ClientIvy}, "g", "a"); err == nil {
+		t.Error("Grape's repository: lookup went through the settings.xml proxy")
+	}
+	if got := seen()[before:]; len(got) != 0 {
+		t.Errorf("Grape's repository: proxy saw %q, want nothing", got)
 	}
 }
 
@@ -552,4 +596,76 @@ func TestProxyTunnelReuseKeepsNothing(t *testing.T) {
 		c.Versions(t.Context(), repo, "g", fmt.Sprint("a", i))
 	}
 	t.Skip("net/http kept no tunnel for the next lookup")
+}
+
+// coursier's Authenticator answers with -Dhttps.proxyUser only when
+// -Dhttps.proxyProtocol is http, the protocol the JDK asks it for: with
+// only https.proxyHost, https.proxyPort, https.proxyUser and
+// https.proxyPassword, Mill answers a CONNECT's 407 with nothing, and
+// jvmup too, saying why (checked with Mill 1.4.1 through a logging proxy,
+// Basic allowed through a tunnel) (#142).
+func TestCoursierHTTPSProxyUser(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	for _, protocol := range []string{"", "https", "http"} {
+		t.Run("protocol "+protocol, func(t *testing.T) {
+			p, seen := scriptProxy(t, proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK})
+			pu, _ := url.Parse(p.URL)
+			props := model.JVMProperties{"https.proxyHost": pu.Hostname(), "https.proxyPort": pu.Port(), "https.proxyUser": "u", "https.proxyPassword": "p", "jdk.http.auth.tunneling.disabledSchemes": ""}
+			if protocol != "" {
+				props["https.proxyProtocol"] = protocol
+			}
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "mill", Build: &model.BuildConfig{ProxyProperties: props}})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "https://repo.example.invalid/m2/"}, "g", "a")
+			got := seen()
+			if protocol == "http" {
+				if len(got) != 2 || got[1] != "CONNECT "+hex.EncodeToString([]byte("u:p")) {
+					t.Errorf("proxy saw %q, want the credentials after the 407", got)
+				}
+				return
+			}
+			want := "only when -Dhttps.proxyProtocol is http"
+			if err == nil || !strings.Contains(err.Error(), want) || len(got) != 1 || got[0] != "CONNECT " {
+				t.Errorf("error %v, proxy saw %q; want one CONNECT without credentials and an error that says %q", err, got, want)
+			}
+		})
+	}
+}
+
+// rules_jvm_external's maven resolver looks everything up with one
+// HttpClient of the JDK (HttpDownloader in 7.2), which keeps the
+// credentials a proxy took for the client, apart for plain requests and
+// for tunnels: a later request of the same kind through that proxy sends
+// them at once, for another repository too (observed with JDK 21.0.13 and
+// 25 through a logging proxy that tunnels) (#142). The test proxy's 403 to
+// an accepted CONNECT stands in for a tunnel that worked: the JDK keeps
+// nothing after a refused one, jvmup does.
+func TestBazelMavenProxyCache(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	latin1 := wireHex(latin1Bytes, wireUser, wirePass)
+	ask, ok := proxyStep{http.StatusProxyAuthRequired, `Basic realm="p"`}, proxyStep{status: http.StatusOK}
+	for _, tc := range []struct {
+		schemes []string
+		steps   []proxyStep // the proxy's answers, in order
+		want    []string
+	}{
+		{[]string{"http", "http"}, []proxyStep{ask, ok}, []string{"", latin1, latin1}},
+		{[]string{"https", "https"}, []proxyStep{ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "CONNECT " + latin1}},
+		// What one kind took does not go with the other at once.
+		{[]string{"http", "https", "http"}, []proxyStep{ask, ok, ask, ok}, []string{"", latin1, "CONNECT ", "CONNECT " + latin1, latin1}},
+		{[]string{"https", "http", "https"}, []proxyStep{ask, ok, ask, ok}, []string{"CONNECT ", "CONNECT " + latin1, "", latin1, "CONNECT " + latin1}},
+	} {
+		t.Run(strings.Join(tc.schemes, " "), func(t *testing.T) {
+			p, seen := scriptProxy(t, tc.steps...)
+			c := proxyCharsetClient(t, "bazel", p)
+			for i, scheme := range tc.schemes {
+				id := fmt.Sprintf("r%d", i)
+				c.Versions(t.Context(), model.Repository{ID: id, URL: scheme + "://" + id + ".example.invalid/m2/"}, "g", "a")
+			}
+			if got := seen(); !slices.Equal(got, tc.want) {
+				t.Errorf("proxy saw %q, want %q", got, tc.want)
+			}
+		})
+	}
 }

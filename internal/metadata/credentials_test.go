@@ -74,6 +74,8 @@ func TestMain(m *testing.M) {
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
+	// And the system file of Ant's launcher (HOME is a folder of its own).
+	antSystemConf = ""
 	// The tests give the pin's JVM the home they set up.
 	accountHome = func(home string) (string, bool) { return home, true }
 	for _, kv := range os.Environ() {

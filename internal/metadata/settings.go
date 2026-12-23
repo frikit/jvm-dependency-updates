@@ -1878,13 +1878,15 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 		if opts.Tool == "gradle" {
 			// The JDK's SOCKS user is the user.name Gradle's daemon started
-			// with, which only JAVA_TOOL_OPTIONS sets: Gradle sets the
-			// exporter's value (from GRADLE_OPTS, org.gradle.jvmargs or
-			// systemProp.user.name) after the JVM started (checked with
-			// Gradle 9.9.4 and a SOCKS proxy).
+			// with, which only JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
+			// _JAVA_OPTIONS set: Gradle sets the exporter's value (from
+			// GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name)
+			// after the JVM started (checked with Gradle 9.9.4 and a SOCKS
+			// proxy) (#142).
 			delete(props, "user.name")
 			if p, ok := jvmProxyProperties("gradle", "", "", func(name string) string {
-				if name == "JAVA_TOOL_OPTIONS" {
+				switch name {
+				case "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS":
 					return os.Getenv(name)
 				}
 				return ""
@@ -1892,6 +1894,13 @@ func (s *settings) readProxies(opts Options, home string) error {
 				props["user.name"] = p
 			}
 		}
+	}
+	// What the launchers' rc files set that jvmup cannot read (#142).
+	switch opts.Tool {
+	case "ant":
+		s.warnings = append(s.warnings, readLauncherRC("ant", os.Getenv, runtime.GOOS).warnings...)
+	case "scripts":
+		s.warnings = append(s.warnings, readLauncherRC("grape", os.Getenv, runtime.GOOS).warnings...)
 	}
 	limit := jdkRedirectLimit(props)
 	if jdkAuthPrefTools[opts.Tool] {
@@ -1937,6 +1946,28 @@ func (s *settings) readProxies(opts Options, home string) error {
 		s.proxies = jvmProxies(props, tool)
 	}
 	s.socksForProxy = opts.Tool == "gradle"
+	if opts.Tool == "scripts" {
+		// JBang (0.145.0, MIMA 3.0.3) and Kotlin scripts (2.5.0) resolve
+		// with maven-resolver over Apache HttpClient, through the
+		// settings.xml proxies, as Maven's native transport does: the
+		// credentials after the proxy's first 407, an http proxy for https
+		// repositories too. Neither uses the JVM's -Dhttp(s).proxyHost,
+		// from JAVA_TOOL_OPTIONS or from their launchers' JBANG_JAVA_OPTIONS
+		// and JAVA_OPTS (observed through a logging proxy) (#142). Their
+		// plain sockets take the JVM's -DsocksProxyHost, as Maven's do
+		// (not checked). Grape's repositories keep the JVM's proxies
+		// (ivyProxies).
+		s.proxies, s.httpForHTTPS, s.socksForProxy = nil, true, true
+		if !s.proxyEnv {
+			s.proxies = s.mavenProxies()
+			for i := range s.proxies {
+				s.proxies[i].challenge = challengeOnce
+			}
+			if d, ok := jvmSocketProxy(props); ok {
+				s.proxies = append(s.proxies, d)
+			}
+		}
+	}
 	return nil
 }
 

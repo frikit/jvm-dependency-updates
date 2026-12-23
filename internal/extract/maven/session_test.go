@@ -76,6 +76,9 @@ func TestParseRuntime(t *testing.T) {
 func TestNewSession(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
+	for _, k := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
 	writePOMs(t, root, map[string]string{
 		".mvn/maven.config": "-Drevision=1.0.0\n-Dfrom.config=c\n-Dpath=${user.home}/x\n-Pci,!slow\n",
 		".mvn/jvm.config":   "-Dfrom.jvm=j",
@@ -153,6 +156,13 @@ func TestNewSession(t *testing.T) {
 	t.Setenv("MAVEN_OPTS", "")
 	if s := newSession(root, "", env); s.localRepo != filepath.Join(home, ".m2", "repository") {
 		t.Errorf("default repo %q", s.localRepo)
+	}
+	// The JVM's own variables set system properties too, user.home among
+	// them (#142).
+	toolHome := filepath.Join(home, "tool-home")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.home="+toolHome)
+	if s := newSession(root, "", env); s.localRepo != filepath.Join(toolHome, ".m2", "repository") {
+		t.Errorf("JAVA_TOOL_OPTIONS user.home: repo %q", s.localRepo)
 	}
 }
 

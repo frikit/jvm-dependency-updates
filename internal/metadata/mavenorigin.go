@@ -126,9 +126,9 @@ func readsRepositoryOrigins(mavenVersion string) bool {
 // mavenProperties are the properties Maven's repository session reads its
 // options from, a later source winning: the properties of the settings
 // profiles that are requested (named in <activeProfiles> or with -P, or
-// active by default and not turned off with -P), the -D options of
-// .mvn/jvm.config and MAVEN_OPTS, then those of .mvn/maven.config and
-// MAVEN_ARGS.
+// active by default and not turned off with -P), the -D options Maven's
+// JVM starts with (mavenStartProperties), then those of .mvn/maven.config
+// and MAVEN_ARGS.
 func (s *settings) mavenProperties(dir string, env mavenEnv) map[string]string {
 	inv := MavenInvocation{JVMProperties: map[string]string{}}
 	if dir != "" {

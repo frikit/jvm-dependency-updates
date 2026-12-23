@@ -896,12 +896,12 @@ the settings files and from Maven's effective settings, which show it
 still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
-  `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `.mvn/maven.config`
-  or `MAVEN_ARGS` (a
-  later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
+  `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config`
+  or `MAVEN_ARGS` (a later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
   `MAVEN_OPTS`; a leading `~` is your home directory). From Maven 3.9.2,
   `${...}` in the value of `.mvn/maven.config` and `MAVEN_ARGS` is expanded
-  as in a `-s` path; in `.mvn/jvm.config` and `MAVEN_OPTS` it stays as
+  as in a `-s` path; in the JVM's options it stays as
   written (checked with Maven 3.9.1, 3.9.9 and 3.10.3);
 * otherwise `~/.m2/settings-security.xml`.
 
@@ -994,8 +994,9 @@ Wagon's legacy `<configuration><httpConfiguration>` headers, those of
 `<all>` and of `<get>` requests, are sent too when Maven reaches
 repositories with Wagon: Maven before 3.9, or Maven 3.9 and later with
 `-Dmaven.resolver.transport=wagon` (in `.mvn/maven.config`, `MAVEN_ARGS`,
-`.mvn/jvm.config`, `MAVEN_OPTS`, `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`
-or the properties of an active settings profile), unless Wagon cannot
+the JVM's options (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+`.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`) or the properties of an
+active settings profile), unless Wagon cannot
 load (see [the transport Maven uses](#the-transport-maven-uses)). As in Wagon, they win over `<httpHeaders>` of the same
 name, and `<get>`'s over `<all>`'s (observed with Maven 3.5.4, 3.6.0,
 3.6.2, 3.8.8 and 3.10.3). Maven 3.9 and later with their default transport
@@ -1993,7 +1994,8 @@ jvmup does too:
   3.10.0, 3.10.1, 3.10.2 and 3.10.3).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
-properties, from `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`, `.mvn/jvm.config`,
+properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
+`.mvn/jvm.config`,
 `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
 winning, and, below all of these, from the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
@@ -2888,7 +2890,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   [Java 8](#maven-on-java-8)), `.mvn/jvm.config`, `MAVEN_OPTS`,
   `MAVEN_DEBUG_OPTS` (which every launcher puts after them on `java`'s
   command line: the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-alpha-13
-  and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `.mvn/maven.config`
+  and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `_JAVA_OPTIONS`
+  (which the JVM reads after its command line; checked with Maven 3.10.3),
+  `.mvn/maven.config`
   and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
   Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
@@ -2901,9 +2905,8 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   `settings.xml` profiles, below all of these (see [Maven's resolver
   options](#non-ascii-characters-on-the-wire)); the proxy properties do not,
   as Maven makes no system properties of them.
-  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in
-  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
-  or `MAVEN_ARGS` carries their connections, also those to a `settings.xml`
+  Maven's HTTP clients open plain sockets, so `-DsocksProxyHost` in any of
+  these carries their connections, also those to a `settings.xml`
   proxy, unless `socksNonProxyHosts` names the host (checked with the same
   versions). jvmup does the same, as described for Gradle below. Maven
   4.0.0-rc-7 uses Apache HttpClient too: it ships no transport on the
@@ -2935,14 +2938,21 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
   the build resolves with what jvmup reads.
 * **Every other tool**, Gradle, sbt and Mill with `--model`, and Mill
   when jvmup's plugin fails: the same properties, read from `-D` options in
-  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
+  `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in the
+  sources below. For sbt, Gradle, Mill, Ant, Groovy Grape and the JVMs of
+  JBang and Kotlin scripts, which start with the `java` launcher,
+  `JDK_JAVA_OPTIONS` comes before the tool's own sources and
+  `_JAVA_OPTIONS` after them, so it wins: the JVM reads it after its
+  command line (checked with JDK 21 and 25, and with Mill 1.4.1 through a
+  logging proxy, where it wins over `mill-jvm-opts`; with Gradle 9.9.4,
+  with and without a forked daemon, `org.gradle.jvmargs` and
+  `systemProp.*` still win, as Gradle sets them once it runs):
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
     Ivy 2.5.3 on JDK 21 through a logging proxy); on Unix its launcher
     runs `java` through `eval`, so jvmup splits `ANT_OPTS` as the shell
     does: quotes and backslashes hold a word together, and `\|` is a plain
-    `|` (expansions such as `$HOME` stay as written); on Windows, as `java`
-    splits `JDK_JAVA_OPTIONS` (`ant.bat` not checked); `JAVA_OPTS` does not
+    `|` (expansions such as `$HOME` stay as written); `JAVA_OPTS` does not
     count; `ANT_OPTS` as the files
     Ant's launcher runs first leave it: `/etc/ant.conf` (only without
     `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
@@ -2957,14 +2967,34 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     `~/.groovy/startup` (which the Unix launcher sources first) leaves it
     (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
     in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
-    The scripts build's other repositories (JBang and the like) do not
-    take them;
+    The scripts build's other repositories do not take them (JBang and
+    Kotlin scripts below);
+  * these files of Ant and Groovy may set `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` too: `java` sees what a shell
+    file exports, or assigns to a variable already in the environment
+    (checked with Ant 1.10.15: an exported `_JAVA_OPTIONS` in `~/.antrc`
+    is used, an unexported one is not), and every `set` of a batch file;
+    jvmup reads them so;
+  * on Windows, `startGroovy.bat` calls `preinit.bat`, `init.bat` and
+    `postinit.bat` in `%USERPROFILE%\.groovy`; jvmup reads their `set`
+    commands as it reads `mavenrc_pre.bat`. `ant.bat` and `startGroovy.bat`
+    put `ANT_OPTS` and `JAVA_OPTS` on
+    `java`'s command line unquoted, so jvmup splits them as the `java`
+    launcher splits its command line on Windows: at spaces and tabs
+    outside double quotes, single quotes kept, backslashes literal except
+    before a double quote (`cmdtoargs.c`); cmd.exe's `^`, `&`, `|`, `<`,
+    `>` and, in `startGroovy.bat`, `!` are not followed (from the scripts
+    of Ant 1.10.15 and Groovy 6.0.1 and the JDK 21 source; not run on
+    Windows);
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
     `conf/sbtconfig.txt` on Windows, when neither `SBT_OPTS` nor `.sbtopts` is
     set), `.jvmopts`, `.sbtopts`, `JAVA_OPTS`,
-    `SBT_OPTS`;
+    `SBT_OPTS`, then `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
+    sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
+    `java`'s command line after `SBT_OPTS`, so they win over it (1.9.9 to
+    1.11.7 put only `JAVA_TOOL_OPTIONS` there; from the scripts);
   * Mill: `JDK_JAVA_OPTIONS`, `JAVA_OPTS`, then `mill-jvm-opts`, which
     Mill's launcher puts on the command line of the JVM that resolves:
     the first that exists of `.mill-jvm-opts`, `.config/mill-jvm-opts`
@@ -2999,7 +3029,9 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     (checked with scala-cli 1.19.0);
   * Gradle: `JAVA_OPTS`, `GRADLE_OPTS`, `org.gradle.jvmargs` and then
     `systemProp.*` in the build's and the Gradle user home's
-    `gradle.properties` (the user home wins);
+    `gradle.properties` (the user home wins). The JDK's SOCKS user is the
+    `-Duser.name` the daemon's JVM started with, from `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS` only;
   * Bazel: `JDK_JAVA_OPTIONS` and `COURSIER_OPTS`, which rules_jvm_external
     passes to coursier, then the proxy variables, as the repository rule
     sees them; the maven and gradle resolvers differ (see [Bazel](#bazel));
@@ -3009,7 +3041,20 @@ whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
     environment, so not even `JAVA_TOOL_OPTIONS` reaches it;
   * bleep: none. Its native image does not read `JAVA_TOOL_OPTIONS`, and it
     takes `-D` options only on its command line, which jvmup cannot see
-    (bleep 1.0.0-RC2: its sources and its networking documentation).
+    (bleep 1.0.0-RC2: its sources and its networking documentation);
+  * JBang and Kotlin scripts: no HTTP proxy from these properties. JBang
+    (0.145.0) and Kotlin's `*.main.kts` (2.5.0) resolve with
+    maven-resolver over Apache HttpClient through the `settings.xml`
+    proxies of `~/.m2/settings.xml`, as Maven's native transport does
+    (described above: the credentials once the proxy answered 407, an
+    `http` proxy for `https` repositories too, in ISO-8859-1, so `€` goes
+    as `?`), and ignore
+    `-Dhttp(s).proxyHost`, whether it comes from `JAVA_TOOL_OPTIONS` or
+    from their launchers' own variables, `JBANG_JAVA_OPTIONS` and
+    kotlinc's `JAVA_OPTS` (observed through a logging proxy). jvmup does
+    the same. Their connections take the JVM's `-DsocksProxyHost` from
+    `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`, as Maven's
+    do (not checked).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -3057,7 +3102,8 @@ Gradle 9.9 and sbt 1.9 and 1.13 through a logging proxy):
   SOCKS4 request on the same connection, from the JDK and from jvmup.
 * The SOCKS user id (SOCKS4) and user name (SOCKS5) is your login name,
   or `-Duser.name` when the JVM starts with it. For Gradle only
-  `JAVA_TOOL_OPTIONS` counts, also when jvmup reads the properties of
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` count, also
+  when jvmup reads the properties of
   Gradle's JVM: its daemon sets `-Duser.name` from `org.gradle.jvmargs`,
   `GRADLE_OPTS` or `systemProp.user.name` after the JVM started, and the
   JDK keeps the login name (checked with Gradle 9.9.4, with and without
@@ -3157,8 +3203,18 @@ Proxy credentials:
   rules_jvm_external's maven resolver uses, of JDK 21 and 25 through a
   logging proxy; CONNECT with `HttpURLConnection` only). jvmup does the same, each request
   from the 407 it got, never from what another request met meanwhile. The
-  JDK sends rejected credentials again up to its retry limit; jvmup sends
-  them once more only when the new charset changes their bytes.
+  JDK sends rejected credentials again up to its retry limit:
+  `HttpURLConnection` asks its Authenticator again after each 407 and
+  stops after `http.maxRedirects` requests in all (20 by default), and
+  the JDK's `HttpClient` after `jdk.httpclient.auth.retrylimit` retries (3
+  by default: five requests, then `too many authentication attempts`;
+  observed with JDK 21 and 25 through a proxy that rejects everything,
+  plain and CONNECT). jvmup sends rejected credentials once more only
+  when the new charset changes their bytes, and does not send the same
+  bytes up to 19 more times. A proxy that takes the same bytes on a later
+  try, after a passing failure, or that asks again in another charset
+  after the first retry, lets the build tool's lookup through where
+  jvmup's fails.
 * The JDK sends Basic proxy credentials on an https tunnel only when
   `jdk.http.auth.tunneling.disabledSchemes` does not name `Basic`, and to
   an http repository when `jdk.http.auth.proxying.disabledSchemes` does
@@ -3250,8 +3306,15 @@ same for these builds:
   `https`) no credentials are sent, and Mill fails with HTTP 407 as jvmup
   does. The same rule applies to `-Dhttp.proxyUser` and
   `-Dhttp.proxyPassword`: they are sent to the proxy at `http.proxyHost`
-  and `http.proxyPort` (80 by default), whichever property chose it;
-  `-Dhttps.proxyUser` alone is never sent.
+  and `http.proxyPort` (80 by default), whichever property chose it.
+  `-Dhttps.proxyUser` and `-Dhttps.proxyPassword` go, the same way, to the
+  proxy at `https.proxyHost` and `https.proxyPort` (443 by default) only
+  with `-Dhttps.proxyProtocol=http`: with only the four `https.` proxy
+  properties, Mill answers the 407 of a CONNECT with nothing, also when
+  `jdk.http.auth.tunneling.disabledSchemes` allows Basic, and with the
+  credentials once `https.proxyProtocol` is `http` (checked with Mill 1.4.1
+  through a logging proxy). jvmup does the same, and its 407 error says
+  why nothing was sent.
 * A `settings.xml` it cannot read, or that is not XML, stops Mill,
   scala-cli and coursier when they start. jvmup fails every lookup the same
   way, naming the file, as it does for a Maven settings file it cannot
@@ -3639,6 +3702,17 @@ proxy and repository):
   through a logging proxy); jvmup does the same.
   The repository's credentials follow the same rules (see
   [~/.netrc](#1-netrc-bazel)).
+* The maven resolver looks everything up with one `HttpClient` of the JDK
+  (`HttpDownloader` in 7.2), which keeps the credentials a proxy took for
+  the whole client, apart for plain requests and for CONNECT tunnels:
+  once the proxy took them, every later request of the same kind through
+  it sends them at once, also for another repository (observed with JDK
+  21 and 25 through a logging proxy that tunnels). jvmup does the same.
+  The JDK keeps a tunnel's credentials only once a request through it got
+  its response; jvmup keeps them too after a refused CONNECT, as for
+  `HttpURLConnection`.
+  The gradle resolver keeps them per repository, as Maven's native
+  transport does.
 
 When the installs of a build use different resolvers, jvmup looks each
 repository up as the resolver of the installs that list it does: with its

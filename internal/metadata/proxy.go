@@ -301,14 +301,25 @@ func jvmArgs(s string) []string {
 }
 
 // antOptsWords splits ANT_OPTS into the words java gets: as the shell
-// splits them for bin/ant's eval, but on Windows, where ant.bat runs java
-// without eval (not checked) and a backslash is a path's separator, as
-// java splits JDK_JAVA_OPTIONS (#127).
+// splits them for bin/ant's eval (#127), but on Windows, where ant.bat puts
+// it on java's command line unquoted and without eval, as the java launcher
+// splits its command line (windowsArgs; #142).
 func antOptsWords(s, goos string) []string {
 	if goos == "windows" {
-		return jvmArgs(s)
+		return windowsArgs(s)
 	}
 	return shellWords(s)
+}
+
+// groovyOptsWords splits Groovy's JAVA_OPTS into the words java gets:
+// startGroovy expands it unquoted, so the shell splits it at white space
+// and keeps its quotes; on Windows startGroovy.bat puts it on java's
+// command line unquoted (windowsArgs) (#142).
+func groovyOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return windowsArgs(s)
+	}
+	return strings.Fields(s)
 }
 
 // shellWords splits s as a POSIX shell splits the words of a command
@@ -399,8 +410,10 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
 // starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool
-// that runs on a JVM, and the options files and variables of Ant
-// (JDK_JAVA_OPTIONS, ANT_OPTS), sbt (with its
+// that runs on a JVM, JDK_JAVA_OPTIONS and _JAVA_OPTIONS (which the JVM
+// reads after its command line, so it wins; checked with JDK 21 and 25)
+// for those that start it with the java launcher, and the options files
+// and variables of Ant (ANT_OPTS), sbt (with its
 // global sbtopts), Mill, scala-cli, Gradle (with org.gradle.jvmargs and
 // systemProp.* properties) and rules_jvm_external's coursier
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
@@ -440,6 +453,11 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
+	// Ant's and Groovy's launchers run rc files first, which may set the
+	// JVM's variables too (launcherEnv; #142).
+	if tool == "ant" || tool == "grape" {
+		getenv = launcherEnv(tool, getenv, runtime.GOOS)
+	}
 	// Native images (bleep, scala-cli's launcher) do not read
 	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
 	// property in it is ignored, in JAVA_OPTS read).
@@ -455,12 +473,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.proxyHost) (#97). The script runs java through eval, so the
 		// shell's quotes and backslashes hold a word together (antOptsWords)
 		// (#127). ANT_OPTS as the files the script sources first leave it
-		// (readAntrc) (#115).
+		// (readLauncherRC) (#115).
 		env("JDK_JAVA_OPTIONS")
-		antenv, _ := AntGetenv(getenv, runtime.GOOS)
-		if v := antenv("ANT_OPTS"); v != "" {
+		if v := getenv("ANT_OPTS"); v != "" {
 			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
+		env("_JAVA_OPTIONS")
 	case "grape":
 		// Groovy Grape, in the JVM the groovy launcher (startGroovy in
 		// Groovy 6.0.1) starts with JAVA_OPTS on its command line, unquoted
@@ -470,14 +488,17 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.maxRedirects and http.proxyHost in JAVA_OPTS, JAVA_OPTS in
 		// ~/.groovy/startup winning) (#115).
 		env("JDK_JAVA_OPTIONS")
-		groovy, _ := GroovyGetenv(getenv, runtime.GOOS)
-		addJVMProperties(props, strings.Fields(groovy("JAVA_OPTS")), "JAVA_OPTS")
+		addJVMProperties(props, groovyOptsWords(getenv("JAVA_OPTS"), runtime.GOOS), "JAVA_OPTS")
+		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
 		// after the java launcher's JDK_JAVA_OPTIONS.
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
 	case "sbt":
+		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
+		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).
+		env("JDK_JAVA_OPTIONS")
 		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
 		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
 		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
@@ -489,6 +510,13 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		file(".sbtopts")
 		env("JAVA_OPTS")
 		env("SBT_OPTS")
+		// The runner (sbt and sbt.bat from 1.12.0) then puts the words of
+		// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS on java's command line
+		// again, after SBT_OPTS, so they win over it (1.9.9 to 1.11.7 put
+		// only JAVA_TOOL_OPTIONS there; from the scripts) (#142).
+		env("JAVA_TOOL_OPTIONS")
+		env("JDK_JAVA_OPTIONS")
+		env("_JAVA_OPTIONS")
 	case "mill":
 		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with
 		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
@@ -521,6 +549,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 				}
 			}
 		}
+		// The JVM that resolves reads _JAVA_OPTIONS itself, after its
+		// command line (#142).
+		env("_JAVA_OPTIONS")
 	case "scala-cli":
 		// The options scala-cli's native launcher applies to itself, also
 		// for mirrors (coursierEnv), as ScalaCli.loadJavaProperties
@@ -555,12 +586,28 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
 			set(strings.Fields(getenv(name)), name)
 		}
+	case "scripts":
+		// The JVMs of JBang and Kotlin scripts, for their SOCKS proxy: the
+		// variables every java launcher reads. JBANG_JAVA_OPTIONS and
+		// kotlinc's JAVA_OPTS are each read by one of them only (#142).
+		env("JDK_JAVA_OPTIONS")
+		env("_JAVA_OPTIONS")
 	case "gradle":
 		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
 		// system property it sets, not a JVM option, so the JDK's SOCKS user
 		// stays the login name (checked with Gradle 9.9.4 and a SOCKS4
-		// proxy); only JAVA_TOOL_OPTIONS reaches every JVM it starts.
-		name, hasName := props["user.name"]
+		// proxy); only JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
+		// _JAVA_OPTIONS reach every JVM it starts. The JVM reads
+		// _JAVA_OPTIONS after JAVA_OPTS and GRADLE_OPTS, while Gradle sets
+		// org.gradle.jvmargs and systemProp.* once it runs, over all of
+		// them (checked with Gradle 9.9.4, with and without a forked
+		// daemon) (#142).
+		env("JDK_JAVA_OPTIONS")
+		start := map[string]jvmProperty{}
+		for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+			addJVMProperties(start, jvmArgs(getenv(name)), name)
+		}
+		name, hasName := start["user.name"]
 		defer func() {
 			delete(props, "user.name")
 			if hasName {
@@ -569,6 +616,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		}()
 		env("JAVA_OPTS")
 		env("GRADLE_OPTS")
+		env("_JAVA_OPTIONS")
 		userHome := getenv("GRADLE_USER_HOME")
 		if userHome == "" && home != "" {
 			userHome = filepath.Join(home, ".gradle")
@@ -612,10 +660,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
 // and later puts before its command line; not when env says Maven runs
 // on Java 8, javaReadsJDKOptions), then .mvn/jvm.config and MAVEN_OPTS in
-// the order the launcher puts them (addMavenJVMOptions), a later one
-// winning (observed with Maven 3.10.3 on JDK 21, through
-// -Daether.transport.http.retryHandler.count in each); the .mvn folder is
-// the one Maven reads (mavenEnv.baseDir). Maven then sets the
+// the order the launcher puts them (addMavenJVMOptions), then
+// _JAVA_OPTIONS, which the JVM reads after its command line (checked with
+// Maven 3.10.3 through a logging proxy) (#142), a later one winning
+// (observed with Maven 3.10.3 on JDK 21, through
+// -Daether.transport.http.retryHandler.count in the others); the .mvn
+// folder is the one Maven reads (mavenEnv.baseDir). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
 // system properties before it resolves anything, so the JDK's proxy
 // settings (netPropertyKeys) and the resolver's transport settings
@@ -623,12 +673,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // 3.10.3 and 4.0.0-rc-7 through a logging proxy); its user.name stays the
 // one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
-	props := map[string]jvmProperty{}
-	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if javaReadsJDKOptions(env.java) {
-		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
-	}
-	env.addMavenJVMOptions(props, dir, true)
+	props := mavenStartProperties(dir, env)
 	config := mavenConfigFile(dir, env)
 	args := env.envArgValues(dir)
 	_, from := env.envArgs(dir)
@@ -643,11 +688,24 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	return props
 }
 
+// mavenStartProperties are the -D options Maven's JVM starts with, a later
+// one winning: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, .mvn/jvm.config,
+// MAVEN_OPTS, then _JAVA_OPTIONS (mavenJVMProperties) (#142).
+func mavenStartProperties(dir string, env mavenEnv) map[string]jvmProperty {
+	props := map[string]jvmProperty{}
+	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	if javaReadsJDKOptions(env.java) {
+		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	}
+	env.addMavenJVMOptions(props, dir)
+	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
+	return props
+}
+
 // mavenResolverProperties returns the configuration properties of
 // maven-resolver that change how Maven sends credentials (aether.* and
 // maven.resolver.transport), as Maven puts them in its session: the system
-// properties of its JVM (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
-// .mvn/jvm.config, MAVEN_OPTS),
+// properties of its JVM (mavenStartProperties),
 // then the -D options of .mvn/maven.config and MAVEN_ARGS, which win.
 // Properties of the requested settings.xml profiles, which come below
 // these, are added by the caller (resolverProfileProperties). -D options
@@ -1121,11 +1179,17 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props[from].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props[from].value, d.proxy.Port())
+				}
 			}
 		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props["proxyHost"].value, d.proxy.Port())
+				}
 			}
 		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
@@ -1451,13 +1515,16 @@ func (s *settings) route(u *url.URL, repoID string) (route, error) {
 
 // routeVia is route for a repository that the tool reads through Ivy (ivy)
 // or not; routeFor adds how Ivy answers the proxy.
+// With proxies of its own (ivyProxies), Ivy's JDK client reads it, not the
+// tool's other one: an http proxy does not serve https repositories, and
+// the connection to the proxy goes without SOCKS (#142).
 func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
 	var r route
-	proxies := s.proxies
-	if ivy && s.ivyProxies != nil {
+	proxies, own := s.proxies, ivy && s.ivyProxies != nil
+	if own {
 		proxies = s.ivyProxies
 	}
-	d := proxyFor(proxies, u, s.httpForHTTPS)
+	d := proxyFor(proxies, u, s.httpForHTTPS && !own)
 	switch {
 	case d != nil && s.mavenJVM != nil:
 		d = s.mavenJVM.settingsProxy(d, u, repoID)
@@ -1477,7 +1544,7 @@ func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) 
 		return route{socks: d}, nil
 	case d != nil:
 		r.http = d
-		if !s.socksForProxy {
+		if !s.socksForProxy || own {
 			return r, nil
 		}
 		host = d.proxy.Hostname()
