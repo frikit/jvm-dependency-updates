@@ -117,7 +117,7 @@ order:
    and vendor versions come from the `release` file of the JDK `mvn -v`
    showed (`JAVA_RUNTIME_VERSION`, `JVM_VERSION`, `IMPLEMENTOR_VERSION`),
    when its `JAVA_VERSION` is that Java version. Then come the `-D` options
-   of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (Java 9 and later),
+   of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
    `.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config` and
    `MAVEN_ARGS`, a later one winning, as the JVM and Maven apply them (the
    JVM keeps its own `java.version`, `java.vendor`, runtime, VM, vendor,

@@ -865,8 +865,7 @@ func TestMavenBaseDir(t *testing.T) {
 }
 
 // The system properties Maven's JVM starts with come from JAVA_TOOL_OPTIONS
-// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS; Java 8
-// ignores JDK_JAVA_OPTIONS (#125).
+// and JDK_JAVA_OPTIONS too, below .mvn/jvm.config and MAVEN_OPTS (#125).
 func TestReadMavenInvocationJVMOptions(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mvn/jvm.config": "-Dboth=jvm"})
@@ -875,11 +874,6 @@ func TestReadMavenInvocationJVMOptions(t *testing.T) {
 	want := map[string]string{"tool": "1", "both": "jvm", "jdk": "jdk", "opts": "maven"}
 	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
 		t.Errorf("got %q, want %q", got, want)
-	}
-	env.java = "1.8.0_402"
-	want["jdk"] = "tool"
-	if got := readMavenInvocation(dir, env).JVMProperties; !maps.Equal(got, want) {
-		t.Errorf("Java 8: got %q, want %q", got, want)
 	}
 }
 

@@ -103,8 +103,9 @@ type BuildConfig struct {
 	// Maven whose rc files set MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME.
 	MavenCommand string
 	// MavenJavaVersion is the version of the Java the Maven build ran on,
-	// as mvn -v said it (java.version: "1.8.0_402", "21.0.5"), "" when
-	// not known. Java 8 ignores JDK_JAVA_OPTIONS.
+	// as mvn -v said it (java.version: "21.0.5"), or, when the wrapper
+	// named the Maven version and mvn -v did not run, as JAVA_HOME's
+	// release file does; "" when not known.
 	MavenJavaVersion string
 	// MavenSystemProperties are system properties of the JVM the Maven
 	// build ran in, as far as mvn -v shows them exactly (java.version,

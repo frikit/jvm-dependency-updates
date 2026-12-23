@@ -10,7 +10,9 @@ There are two kinds of exporter:
 
 * **sbt, Mill, Maven and Gradle** are exported by running the build tool
   once (see [architecture](architecture.md#exporters)). The tool and a JDK
-  must be installed.
+  must be installed. jvmup supports build tools that run on Java 17, 21 and
+  25. A build whose Maven runs on an older Java is checked as if it ran on
+  Java 17, and a project warning says so.
 * **Every other tool** is read from its files. Nothing is run, compiled or
   downloaded while reading, so a JDK is not needed. Values computed by code
   (a version built with a function call, a variable defined somewhere
