@@ -364,7 +364,9 @@ func TestMavenrcFunctionBodyMasked(t *testing.T) {
 
 // : ${NAME:=word} and ${NAME=word} give the variable word when it is not
 // set (or empty, with the colon), as macOS's sh and dash did for each of
-// these lines: jvmup reads them, and masks the password (#216).
+// these lines: jvmup reads them, and masks the password. One the
+// environment holds empty, as here, counts as not set for = too, where the
+// shells keep it: jvmup then reads more than Maven gets (#216).
 func TestMavenrcDefaultAssignments(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("~/.mavenrc")
