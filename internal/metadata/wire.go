@@ -79,6 +79,11 @@ type wire struct {
 	// Basic challenge from the scheme, host and port that Location names
 	// (locationUserinfo); without it, the tool never sends it.
 	locationAfterBasic bool
+	// location is how the tool's client reads a redirect's Location
+	// (locationReader), and locationKept how long it keeps what a
+	// Location's userinfo gave (locationKeep) (#161).
+	location     locationReader
+	locationKept locationKeep
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
 	maven *mavenWire
@@ -207,12 +212,15 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.userinfoFirst = true
 		// Gradle leaves the query out (observed with 9.9.4).
 		w.query = queryDropped
-		// A Location's userinfo: after a Basic 401 (observed with 9.9.4).
-		w.locationAfterBasic = true
+		// A Location's userinfo: after a Basic 401 (observed with 9.9.4),
+		// and again after any later one from that host for the
+		// repository's lookups.
+		w.locationAfterBasic, w.location, w.locationKept = true, locationHTTPClient, keptForRepository
 	case "maven":
 		// A Location's userinfo: after a Basic 401, over Wagon and the
-		// native transport (observed with 3.8.8 and 3.10.3).
-		w.locationAfterBasic = true
+		// native transport (observed with 3.8.8 and 3.10.3), and the
+		// Location read by Apache HttpClient.
+		w.locationAfterBasic, w.location = true, locationHTTPClient
 		// Wagon (Maven 3.8, and 3.9 with maven.resolver.transport=wagon)
 		// and every transport of Maven 3.10 append the path to the URL as
 		// text; Maven 3.9's own transport leaves the query out (observed
@@ -239,6 +247,16 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// Its native transport's Apache HttpClient reads the
 			// challenges of a proxy that waits for them.
 			w.reader = readHTTPClient
+			// Its AuthCache sends a Location's userinfo at once where one
+			// was accepted: for the whole build in 3.9, per repository in
+			// 3.10 (observed with 3.9.11 and 3.10.3). Maven 4 is not
+			// measured.
+			switch {
+			case toolVersion != "" && version.Compare(toolVersion, "3.10.0") < 0:
+				w.locationKept = cachedForBuild
+			case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0:
+				w.locationKept = cachedForRepository
+			}
 		}
 	case "sbt":
 		// coursier and Ivy both leave userinfo out (observed with sbt
@@ -261,7 +279,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// Gradle's Apache HttpClient reads the challenges, and sends a
 			// Location's userinfo as for Gradle (not measured).
 			w.reader = readHTTPClient
-			w.locationAfterBasic = true
+			w.locationAfterBasic, w.location, w.locationKept = true, locationHTTPClient, keptForRepository
 		case "maven":
 			// The JDK's HttpClient (from 7.1): after a 401 or 407,
 			// ISO-8859-1, or UTF-8 when the Basic challenge asks for it
@@ -303,14 +321,16 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.userinfoAfterBasic = true
 		w.reader = readHTTPClient
 		// The same Apache HttpClient as Maven's native transport: a
-		// Location's userinfo as Maven sends it (not measured).
-		w.locationAfterBasic = true
+		// Location and its userinfo as Maven reads and sends them, within
+		// the lookup (not measured).
+		w.locationAfterBasic, w.location = true, locationHTTPClient
 	case "ant":
-		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location's
-		// userinfo as Maven's Apache HttpClient sends it (not measured).
-		// Ivy's repositories are marked by the exporter (forRepository).
+		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location and its
+		// userinfo as Maven's Apache HttpClient reads and sends them, within
+		// the lookup (not measured). Ivy's repositories are marked by the
+		// exporter (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
-		w.locationAfterBasic = true
+		w.locationAfterBasic, w.location = true, locationHTTPClient
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
 		// 0.11.79) and sends headers through the JDK's HttpClient.
@@ -348,7 +368,9 @@ func (w wire) forRepo(id string) wire {
 		return w
 	}
 	if m.wagon {
-		w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
+		// Wagon keeps no Location's userinfo beyond the lookup (observed
+		// with Maven 3.8.8).
+		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
 		return w
 	}
 	prefix := "aether.transport.http."
@@ -394,11 +416,11 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readURLConnection
 		// The JDK answers the proxy the same way (#111).
 		w.proxy, w.proxyChallenge = latin1Bytes, true
-		w.locationAfterBasic = false
+		w.locationAfterBasic, w.location, w.locationKept = false, locationURLConnection, keptForLookup
 	case model.ClientIvyHTTPClient:
 		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readHTTPClient
 		w.proxy, w.proxyChallenge = asciiBytes, false
-		w.locationAfterBasic = false
+		w.locationAfterBasic, w.location, w.locationKept = false, locationHTTPClient, keptForLookup
 	}
 	return w
 }
