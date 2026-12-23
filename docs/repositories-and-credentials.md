@@ -1638,10 +1638,12 @@ own, and jvmup sends it the same way: see
   2.6.0). A `305 Use Proxy` is answered as the
   JDK answers it, and counts as a redirect: the same request goes once
   more, to the host and port of its `Location` (80 or 443 without one; a
-  relative `Location` names the repository), over http as it would go to
-  the repository, over https through a `CONNECT` tunnel, and without the
-  credentials Ivy answered a challenge with or the repository's own
-  headers; the redirect after it goes as any request does. A `Location`
+  relative `Location` names the repository), over http with the request
+  line it had before (the path, or the whole URL when a configured HTTP
+  proxy got that), over https through a `CONNECT` tunnel, and without the
+  credentials Ivy answered a challenge with, the proxy's credentials or
+  the repository's own headers; the redirect after it goes as any request
+  does. A `Location`
   on another scheme, or none, leaves the 305 as the answer (observed with
   JDK 21 and 25, and with Ant 1.10.15 and Ivy 2.5.3). When the
   repository offers Digest as well as Basic, the JDK answers with Digest,

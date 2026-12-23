@@ -22,9 +22,10 @@ import (
 //   - a Location on another scheme, or none, leaves the 305 as the answer;
 //     a relative one names the repository's own host;
 //   - without a port, the scheme's default (HttpClient.newHttpProxy);
-//   - over http the request goes to that host as it would to the
-//     repository: the path only, with the repository's Host header; over
-//     https through a CONNECT tunnel to the repository;
+//   - over http the request goes to that host as it went before, with the
+//     same request line and the repository's Host header: the path only,
+//     or the whole URL when it went through a configured HTTP proxy (#211);
+//     over https through a CONNECT tunnel to the repository;
 //   - credentials the JDK's Authenticator answered a challenge with do not
 //     go along (Ivy's are all such);
 //   - the next redirect goes as any request does, not through that host.
@@ -168,14 +169,17 @@ func followUseProxy(req *http.Request) bool {
 
 // newUseProxyTransport is the transport for the requests that follow a
 // 305: like t, but each goes to the host the 305 named (useProxyKey) on a
-// connection of its own: over http in its place, over https as an HTTP
-// proxy that gets a CONNECT without credentials.
-func newUseProxyTransport(t *http.Transport) *http.Transport {
+// connection of its own: over http in the repository's place, or as an HTTP
+// proxy, which gets the whole URL, when proxied says that the request goes
+// through a configured one; over https as an HTTP proxy that gets a
+// CONNECT. Either way without a proxy's credentials (observed with JDK 21
+// and 25: the Proxy-Authorization of the request before is not sent).
+func newUseProxyTransport(t *http.Transport, proxied func(*http.Request) bool) *http.Transport {
 	u := t.Clone()
 	u.DisableKeepAlives = true
 	u.Proxy = func(req *http.Request) (*url.URL, error) {
 		addr, _ := req.Context().Value(useProxyKey{}).(string)
-		if addr == "" || !strings.EqualFold(req.URL.Scheme, "https") {
+		if addr == "" || !strings.EqualFold(req.URL.Scheme, "https") && !proxied(req) {
 			return nil, nil
 		}
 		return &url.URL{Scheme: "http", Host: addr}, nil
