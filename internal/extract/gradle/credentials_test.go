@@ -1136,7 +1136,8 @@ func TestIntegrationRefusedPerProject(t *testing.T) {
 			"\n}\ndependencies { implementation 'com.example.private:lib:1.0' }\n"
 	}
 	dir := t.TempDir()
-	userHome := filepath.Join(t.TempDir(), "gradle home")
+	userHome := filepath.Join(extracttest.TempDir(t, "jvmup-gradle-home-"), "gradle home")
+	extracttest.StopGradle(t, userHome)
 	files := map[string]string{
 		"settings.gradle": "rootProject.name = 'refused'\ninclude 'a', 'b', 'ivyfirst', 'ivylast'\n",
 		// Refused: password credentials for an HttpHeaderAuthentication.
@@ -1221,7 +1222,8 @@ func TestIntegrationRequestFailurePerProject(t *testing.T) {
 			"\n}\ndependencies { implementation 'com.example.private:lib:1.0' }\n"
 	}
 	dir := t.TempDir()
-	userHome := filepath.Join(t.TempDir(), "gradle home")
+	userHome := filepath.Join(extracttest.TempDir(t, "jvmup-gradle-home-"), "gradle home")
+	extracttest.StopGradle(t, userHome)
 	files := map[string]string{
 		"settings.gradle": "rootProject.name = 'failing'\ninclude 'a', 'b', 'e'\n",
 		"a/build.gradle":  project(corp("credentials(HttpHeaderCredentials) { value = 'x' }\n    authentication { header(HttpHeaderAuthentication) }")),
