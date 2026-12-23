@@ -140,24 +140,32 @@ func TestMavenFlags(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// An rc file's default for MAVEN_ARGS does not apply when the variable is
-// set, also when it held only the settings options that jvmup takes out of
-// it: the Maven that jvmup runs would get options, and print passwords, that
-// the user's own does not have (#216).
-func TestSettingsOnlyMavenArgsStaySet(t *testing.T) {
+// The Maven that jvmup runs finds MAVEN_ARGS empty in an rc file only when
+// the user's own does. Set to only the settings options that jvmup takes out
+// of it, the variable is still set: an rc file's default does not apply, which
+// may hold a password. Not set, with the settings from the rc file, it is
+// still empty where the file tests it (#216).
+func TestMavenArgsEmptyAsForTheUser(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell rc file")
 	}
 	root := t.TempDir()
 	script := filepath.Join(root, "mvn")
-	writeFile(t, script, "#!/bin/sh\n: ${MAVEN_ARGS:=-Drepo.password=dummy-216}\nfor a in $MAVEN_ARGS \"$@\"; do echo \"$a\"; done\n", 0700)
-	for _, tc := range []struct{ rest, want string }{
-		{"", "-q\n-B\n-s\nci.xml\nGOAL\n"},
-		{"-Pci", "-Pci\n-q\n-B\n-s\nci.xml\nGOAL\n"},
+	writeFile(t, script, `#!/bin/sh
+if [ -z "$MAVEN_ARGS" ]; then echo empty; fi
+: ${MAVEN_ARGS:=-Drepo.password=dummy-216}
+for a in $MAVEN_ARGS "$@"; do echo "$a"; done
+`, 0700)
+	const flags = "-q -B -s ci.xml GOAL"
+	for _, tc := range []struct{ env, rest, want string }{
+		{"-s ci.xml", "", flags},
+		{"-s ci.xml -Pci", "-Pci", "-Pci " + flags},
+		{"", "", "empty -Drepo.password=dummy-216 " + flags},
 	} {
+		t.Setenv("MAVEN_ARGS", tc.env)
 		out, err := mavenCmd(t.Context(), root, script, metadata.MavenSettings{Args: []string{"-s", "ci.xml"}, MavenArgs: tc.rest}, "GOAL").Output()
-		if err != nil || string(out) != tc.want {
-			t.Errorf("MAVEN_ARGS left %q: arguments %q, %v; want %q", tc.rest, out, err, tc.want)
+		if got := strings.Join(strings.Fields(string(out)), " "); err != nil || got != tc.want {
+			t.Errorf("MAVEN_ARGS %q: %q, %v; want %q", tc.env, got, err, tc.want)
 		}
 	}
 }
