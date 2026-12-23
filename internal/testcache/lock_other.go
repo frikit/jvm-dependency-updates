@@ -45,9 +45,23 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, err == nil
 }
 
+// canClaim is whether records can be claimed here: a child removes what
+// its test process registered under a claim, and a sweep runs.
+const canClaim = runtime.GOOS == "windows"
+
 // startHome is the user's profile folder when the process started: tests
 // point USERPROFILE at folders of their own.
 var startHome, _ = os.UserHomeDir()
+
+// childEnv is the environment of the child of RemoveAtExit: the test
+// process's own, with the profile folder it started with, which owned takes
+// in the child too (a test may have pointed USERPROFILE elsewhere).
+func childEnv(env []string) []string {
+	if startHome == "" {
+		return env
+	}
+	return append(env, "USERPROFILE="+startHome)
+}
 
 // owned reports whether dir is in this user's profile folder, which only
 // the user may write to: Windows has no file owner os.FileInfo shows, and a

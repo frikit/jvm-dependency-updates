@@ -14,6 +14,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -36,20 +37,28 @@ func init() {
 	}
 	// Ctrl-C reaches the whole process group: the child outlives the test
 	// process it waits for.
-	signal.Ignore(os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	signal.Ignore(childIgnores...)
 	runChild(rec, os.Stdin, time.Second)
 	os.Exit(0)
 }
 
 // runChild is the child of RemoveAtExit: it removes what its test process
-// registers on in (removeAfter), sweeps the other records next to rec, and
-// removes rec. Only a record it can hold, in a folder of this user's
-// (atExitName), is swept next to and removed: atExitEnv names it.
+// registers on in, sweeps the other records next to rec, and removes rec.
+// Only a record it can hold, in a folder of this user's (atExitName), is
+// swept next to and removed: atExitEnv names it. With one, what another
+// running test process's record lists stays (removeOwn); without one, all
+// that was registered goes (removeAfter).
 func runChild(rec string, in io.Reader, pause time.Duration) {
 	var held *os.File
 	if filepath.IsAbs(rec) && filepath.Base(filepath.Dir(rec)) == atExitName && ownFolder(filepath.Dir(rec)) == nil {
-		// While the child holds the record, a sweep leaves it alone.
-		held, _ = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY)
+		// While the child holds the record, a sweep leaves it alone. On
+		// Windows another process may have it open alone a moment.
+		for end := time.Now().Add(time.Second); ; time.Sleep(20 * time.Millisecond) {
+			var err error
+			if held, err = holdRecord(filepath.Join(rec, entriesFile), os.O_RDONLY); err == nil || time.Now().After(end) {
+				break
+			}
+		}
 	}
 	swept := make(chan struct{})
 	go func() {
@@ -58,15 +67,16 @@ func runChild(rec string, in io.Reader, pause time.Duration) {
 		}
 		close(swept)
 	}()
-	removeAfter(in, pause)
-	<-swept
+	entries, done := readEntries(in)
 	if held == nil {
-		return
+		removeEntries(entries, done, pause)
+	} else {
+		held.Close()
+		// On Windows the copy of the test binary this child runs stays: the
+		// test process removes it after StopAtExit, else the next sweep.
+		removeOwn(filepath.Dir(rec), rec, entries, done, pause)
 	}
-	held.Close()
-	// On Windows the copy of the test binary this child runs stays: the
-	// test process removes it after StopAtExit, else the next sweep.
-	os.RemoveAll(rec)
+	<-swept
 }
 
 // atExitEntry is what RemoveAtExit sends its child: the matches of Pattern
@@ -82,14 +92,24 @@ var atExit struct {
 	rec string   // the record folder
 	f   *os.File // its entries file, held
 	cmd *exec.Cmd
+	exe string // the copy of the test binary the child runs, if any
 }
 
 // atExitBase is the folder of this user's test processes' record folders,
-// in the temp folder the process started with: a test that points TMPDIR at
-// a folder of its own, removed at its end, may make the first registration.
-var atExitBase = func() string { return filepath.Join(startTemp, atExitName) }
+// in the user cache folder the process started with (the temp folder
+// without one): the same for test processes started with different temp
+// folders, so a sweep sees every record that may list a path in use (#116),
+// and the same when a test points HOME or TMPDIR at a folder of its own,
+// removed at its end, before the first registration.
+var atExitBase = func() string { return filepath.Join(startBase, atExitName) }
 
-var startTemp = os.TempDir()
+// startBase is the folder atExitBase is in.
+var startBase = func() string {
+	if dir, err := os.UserCacheDir(); err == nil {
+		return dir
+	}
+	return os.TempDir()
+}()
 
 // atExitName is per user: the temp folder may be shared (/tmp).
 var atExitName = func() string {
@@ -109,14 +129,13 @@ var copyTestBinary = runtime.GOOS == "windows"
 // a test process makes the folder and then holds its entries file.
 const sweepGrace = time.Minute
 
-// lockFile is the file in the record folders' folder whose lock a sweep
-// holds while it checks and removes a record's matches, and a registration
-// while it writes to its record (#102).
-const lockFile = ".lock"
+// claimWait is how long a registration waits for a cleanup that may remove
+// the same path (waitClaims): one removing a large cache takes a while.
+var claimWait = 2 * time.Minute
 
-// lockWait is how long lockBase waits for the lock: a sweep removing a large
-// cache holds it a while.
-var lockWait = 2 * time.Minute
+// claimOwnWait is how long a child tries to claim its own record while
+// others look at it a moment (claimOwn).
+var claimOwnWait = 5 * time.Second
 
 // RemoveAtExit removes the matches of pattern (fs.Glob, slash-separated,
 // "." for dir itself) in dir once this test process has ended, however it
@@ -127,13 +146,14 @@ var lockWait = 2 * time.Minute
 // registered first, and exits.
 //
 // What is registered is also written to a record folder of this process in
-// the temp folder (atExitBase), held by this process and the child while
-// they run. When both are killed (#72), the child of a later test process
-// sweeps the records that nobody holds: it removes their matches, once, and
-// then the records. It leaves a match that a record still held lists (#102):
-// a fixed path, not a new temporary one, may be in use again. A sweep
-// checks and removes under a lock that a registration also takes, so
-// register a fixed path before using it.
+// the user cache folder (atExitBase), held by this process and the child
+// while they run. When both are killed (#72), the child of a later test
+// process sweeps the records that nobody holds: it removes their matches,
+// once, and then the records. A fixed path, not a new temporary one, may be
+// in use by two test processes, or again (#102): the child and a sweep
+// leave a match that a record still held lists (#116), each under a claim
+// of the record whose matches it removes. A registration waits for a claim
+// that may remove its path, so register a fixed path before using it.
 func RemoveAtExit(dir, pattern string) error {
 	if _, err := path.Match(pattern, ""); err != nil || !fs.ValidPath(pattern) {
 		return fmt.Errorf("testcache: bad pattern %q", pattern)
@@ -148,24 +168,167 @@ func RemoveAtExit(dir, pattern string) error {
 	}
 	line = append(line, '\n')
 	atExit.Lock()
-	defer atExit.Unlock()
 	if atExit.w == nil {
 		if err := startAtExit(); err != nil {
+			atExit.Unlock()
 			return fmt.Errorf("testcache: start the process that cleans up after this one: %w", err)
 		}
 	}
-	_, err = atExit.w.Write(line)
+	// The record first: the child removes only what it is sent, so what it
+	// removes is in the record it claims.
+	rec := ""
 	if atExit.f != nil {
-		// Not while a sweep checks and removes: it would miss this entry.
-		// Past lockWait (a sweep that hangs) the entry is written anyway.
-		if unlock, ok := lockBase(filepath.Dir(atExit.rec)); ok {
-			defer unlock()
-		}
+		rec = atExit.rec
 		if _, ferr := atExit.f.Write(line); ferr != nil {
-			err = errors.Join(err, fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr))
+			err = fmt.Errorf("testcache: %s is left if this process and the one that cleans up after it are both killed: %w", dir, ferr)
+			rec = ""
 		}
 	}
+	_, werr := atExit.w.Write(line)
+	atExit.Unlock()
+	err = errors.Join(werr, err)
+	if rec != "" {
+		// Written first: a cleanup that claims a record from now on sees
+		// this entry; one that claimed before may be removing the path.
+		// Other registrations of this process do not wait meanwhile.
+		err = errors.Join(err, waitClaims(filepath.Dir(rec), rec, atExitEntry{Dir: dir, Pattern: pattern}))
+	}
 	return err
+}
+
+// waitClaims waits until no cleanup holds the claim of a record in base,
+// other than own, that lists what may overlap e's matches: it may have
+// checked them before e was written, and be removing them. It waits up to
+// claimWait, and once for each claim: one that outlasts it is stuck (a test
+// run suspended mid-cleanup, say), and the error reports what it may still
+// remove. Waiting for claims that list other paths would hold up every
+// registration for a cleanup's slowest removal.
+func waitClaims(base, own string, e atExitEntry) error {
+	for end := time.Now().Add(claimWait); ; time.Sleep(10 * time.Millisecond) {
+		claims := overlappingClaims(base, own, e)
+		if len(claims) == 0 {
+			return nil
+		}
+		stuckClaims.Lock()
+		waited := !slices.ContainsFunc(claims, func(c string) bool { return !stuckClaims.m[c] })
+		if waited || time.Now().After(end) {
+			if stuckClaims.m == nil {
+				stuckClaims.m = map[string]bool{}
+			}
+			for _, c := range claims {
+				stuckClaims.m[c] = true
+			}
+			stuckClaims.Unlock()
+			return fmt.Errorf("testcache: %s may still be removed by a cleanup that has not finished in %v (%s)", e.Dir, claimWait, strings.Join(claims, ", "))
+		}
+		stuckClaims.Unlock()
+	}
+}
+
+// stuckClaims are the claims a registration waited claimWait for in vain:
+// later registrations do not wait for them again.
+var stuckClaims struct {
+	sync.Mutex
+	m map[string]bool
+}
+
+// overlappingClaims returns the entries files in base, other than own's,
+// whose claim a cleanup holds now and that list what may overlap e's
+// matches (entriesOverlap). What cannot be read in full may be such a claim:
+// the folder of records, a record folder, or an entries file.
+func overlappingClaims(base, own string, e atExitEntry) []string {
+	des, err := os.ReadDir(base)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return []string{base}
+	}
+	var claims []string
+	for _, de := range des {
+		rec := filepath.Join(base, de.Name())
+		if rec == own || !de.IsDir() {
+			continue
+		}
+		files, err := os.ReadDir(rec)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			claims = append(claims, rec)
+			continue
+		}
+		for _, file := range files {
+			name := filepath.Join(rec, file.Name())
+			if !strings.HasPrefix(file.Name(), entriesFile) || !claimHeld(name) {
+				continue
+			}
+			data, err := os.ReadFile(name)
+			if errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+			list, _ := readEntries(bytes.NewReader(data))
+			if err != nil || slices.ContainsFunc(list, func(t atExitEntry) bool { return entriesOverlap(e, t) }) {
+				claims = append(claims, name)
+			}
+		}
+	}
+	return claims
+}
+
+// entriesOverlap reports whether a match of a may be, hold or lie in a
+// match of b, now or later: compared by their folders and patterns, and by
+// the matches there are now with links resolved (a match may be a link to
+// a folder elsewhere). When a path cannot be read, they may.
+func entriesOverlap(a, b atExitEntry) bool {
+	as, err := dirNames(a.Dir)
+	if err != nil {
+		return true
+	}
+	bs, err := dirNames(b.Dir)
+	if err != nil {
+		return true
+	}
+	for _, x := range as {
+		for _, y := range bs {
+			if dirsOverlap(x, a.Pattern, y, b.Pattern) {
+				return true
+			}
+		}
+	}
+	for _, pair := range [][2]atExitEntry{{a, b}, {b, a}} {
+		listed, err := lists(pair[1])
+		if err != nil {
+			return true
+		}
+		ms, _ := fs.Glob(os.DirFS(pair[0].Dir), pair[0].Pattern)
+		for _, m := range ms {
+			if listed(filepath.Join(pair[0].Dir, filepath.FromSlash(m))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// dirsOverlap reports whether what pattern a may match in folder a and what
+// pattern b may match in folder b may be, hold or lie in each other: when a
+// is or lies in b, its matches lie there too, so when a is, holds or lies in
+// what b may match; the other way round likewise.
+func dirsOverlap(a, pa, b, pb string) bool {
+	if within(a, b) {
+		return overlaps(a, b, pb)
+	}
+	if within(b, a) {
+		return overlaps(b, a, pa)
+	}
+	return false
+}
+
+// within reports whether p is dir or lies in it.
+func within(p, dir string) bool {
+	if foldCase {
+		p, dir = strings.ToLower(p), strings.ToLower(dir)
+	}
+	_, ok := under(dir, p)
+	return ok
 }
 
 func startAtExit() error {
@@ -177,9 +340,10 @@ func startAtExit() error {
 	// made) the child still cleans up after this process, from the test
 	// binary itself; only a later sweep cannot.
 	rec, f := newRecord()
+	copied := ""
 	if rec != "" && copyTestBinary {
-		if copied, err := copyFile(exe, rec); err == nil {
-			exe = copied
+		if c, err := copyFile(exe, rec); err == nil {
+			exe, copied = c, c
 		}
 	}
 	r, w, err := os.Pipe()
@@ -189,7 +353,7 @@ func startAtExit() error {
 	}
 	defer r.Close()
 	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), atExitEnv+"="+cmp.Or(rec, noRecord))
+	cmd.Env = append(childEnv(os.Environ()), atExitEnv+"="+cmp.Or(rec, noRecord))
 	cmd.Stdin = r
 	// No stdout or stderr: go test waits for every process that holds the
 	// test binary's.
@@ -198,7 +362,7 @@ func startAtExit() error {
 		dropRecord(rec, f)
 		return err
 	}
-	atExit.w, atExit.rec, atExit.f, atExit.cmd = w, rec, f, cmd
+	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe = w, rec, f, cmd, copied
 	return nil
 }
 
@@ -282,19 +446,25 @@ func StopAtExit() {
 	atExit.w.Write([]byte(`{"Done":true}` + "\n"))
 	atExit.w.Close()
 	atExit.cmd.Wait()
-	// The child removed the record, but on Windows not the copy it ran,
-	// which Windows may hold a moment after the child has ended.
-	for end := time.Now().Add(2 * time.Second); atExit.rec != "" && os.RemoveAll(atExit.rec) != nil && time.Now().Before(end); {
-		time.Sleep(50 * time.Millisecond)
+	// The child removed the record, unless it kept a path in use for a later
+	// sweep, but on Windows not the copy it ran, which Windows may hold a
+	// moment after the child has ended.
+	if atExit.exe != "" {
+		for end := time.Now().Add(2 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+			if err := os.Remove(atExit.exe); err == nil || errors.Is(err, fs.ErrNotExist) || time.Now().After(end) {
+				break
+			}
+		}
+		os.Remove(atExit.rec)
 	}
-	atExit.w, atExit.rec, atExit.f, atExit.cmd = nil, "", nil, nil
+	atExit.w, atExit.rec, atExit.f, atExit.cmd, atExit.exe = nil, "", nil, nil, ""
 }
 
 // removeAfter reads what to remove from r until it closes, then removes it
 // (removeEntries).
 func removeAfter(r io.Reader, pause time.Duration) {
 	entries, done := readEntries(r)
-	removeEntries(entries, done, pause, nil)
+	removeEntries(entries, done, pause)
 }
 
 // readEntries reads atExitEntry lines until r closes or a line is not one
@@ -322,29 +492,127 @@ func readEntries(r io.Reader) (entries []atExitEntry, done bool) {
 // ending may still hold them open, which Windows does not let go, or write
 // them (a Mill daemon that was starting). A file held open for longer stays,
 // on Windows: the tests' own temporary folders are then left in the temp
-// folder. A match that inUse (nil: none) reports, asked just before its
-// removal, stays; kept reports whether one did.
-func removeEntries(entries []atExitEntry, done bool, pause time.Duration, inUse func(string) bool) (kept bool) {
+// folder.
+func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 	for pass := 1; ; pass++ {
-		left := false
-		for i := len(entries) - 1; i >= 0; i-- {
-			e := entries[i]
-			matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
-			for _, m := range matches {
-				p := filepath.Join(e.Dir, filepath.FromSlash(m))
-				if inUse != nil && inUse(p) {
-					kept = true
-					continue
-				}
-				left = true
-				os.RemoveAll(p)
-			}
-		}
-		if done || pass >= 30 || pass >= 5 && !left {
-			return kept
+		left, _ := removePass(entries, nil)
+		if lastPass(pass, done, left) {
+			return
 		}
 		time.Sleep(pause)
 	}
+}
+
+func lastPass(pass int, done, left bool) bool {
+	return done || pass >= 30 || pass >= 5 && !left
+}
+
+// removeAll is os.RemoveAll; tests replace it to hold a removal.
+var removeAll = os.RemoveAll
+
+// removePass removes the matches of entries once, last registered first,
+// except one that inUse (nil: none) reports, asked just before its removal.
+// left reports whether it removed any, kept whether inUse kept one.
+func removePass(entries []atExitEntry, inUse func(string) bool) (left, kept bool) {
+	for i := len(entries) - 1; i >= 0; i-- {
+		e := entries[i]
+		matches, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
+		for _, m := range matches {
+			p := filepath.Join(e.Dir, filepath.FromSlash(m))
+			if inUse != nil && inUse(p) {
+				kept = true
+				continue
+			}
+			left = true
+			removeAll(p)
+		}
+	}
+	return left, kept
+}
+
+// removeOwn is removeEntries for a child with a record, rec in base, once
+// its test process has ended: two running test processes may share a fixed
+// path (#116). It leaves a match that a record a running test process or
+// its child holds now lists (inUse), and checks and removes under a claim of
+// rec, as a sweep does, so that a registration of an overlapping path made
+// meanwhile waits (waitClaims); the claim is let go between passes. A record
+// nobody holds, or that a cleanup has claimed, does not keep a match: its
+// process has ended (two that share a path may end together), or it has
+// just been made, and a registration made after the check waits for the
+// claim. Then rec
+// goes, unless a match was kept in the last pass or rec could not be
+// claimed (a sweep has it): it stays for a later sweep. What rec lists is
+// removed too.
+func removeOwn(base, rec string, entries []atExitEntry, done bool, pause time.Duration) {
+	if !canClaim {
+		removeEntries(entries, done, pause)
+		os.RemoveAll(rec)
+		return
+	}
+	listed := func(p string) bool {
+		return inUse(base, func(r, file string) bool { return r != rec && recordHeld(file) }, p)
+	}
+	for pass := 1; ; pass++ {
+		f, err := claimOwn(rec)
+		if err != nil {
+			return
+		}
+		if pass == 1 {
+			// The record is written before the child is sent an entry: it
+			// lists one more when the test process ended in between.
+			if list, _ := readEntries(f); len(list) > len(entries) {
+				entries = list
+			}
+		}
+		left, kept := removePass(entries, listed)
+		if !lastPass(pass, done, left) {
+			f.Close()
+			time.Sleep(pause)
+			continue
+		}
+		if kept {
+			f.Close()
+			return
+		}
+		// Under the claim, as a sweep removes a record.
+		os.Remove(f.Name())
+		f.Close()
+		os.RemoveAll(rec)
+		return
+	}
+}
+
+// claimOwn claims the entries file of the child's own record rec, as a
+// sweep claims one (claimRecord), trying for up to claimOwnWait while a
+// process looks at it a moment; an error when it cannot, such as when a
+// sweep has claimed it.
+func claimOwn(rec string) (*os.File, error) {
+	for end := time.Now().Add(claimOwnWait); ; time.Sleep(10 * time.Millisecond) {
+		entries := entriesFiles(rec)
+		if len(entries) == 0 {
+			return nil, fmt.Errorf("testcache: %s has no entries", rec)
+		}
+		if f, ok := claimRecord(entries[0]); ok {
+			return f, nil
+		}
+		if time.Now().After(end) {
+			return nil, fmt.Errorf("testcache: %s is held", rec)
+		}
+	}
+}
+
+// entriesFiles are the entries files in rec: entriesFile, or one a cleanup
+// claimed under a new name. rec is read as it is, not as a pattern: the user
+// cache folder may have [ in its name.
+func entriesFiles(rec string) []string {
+	des, _ := os.ReadDir(rec)
+	var files []string
+	for _, de := range des {
+		if strings.HasPrefix(de.Name(), entriesFile) {
+			files = append(files, filepath.Join(rec, de.Name()))
+		}
+	}
+	return files
 }
 
 // sweep removes the record folders in base, other than own, of test
@@ -361,9 +629,11 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration, inUse 
 // lists the same path. So a match is left when it is, holds or lies in what
 // a record this sweep did not claim lists (inUse): its own, one still held
 // (also by another sweep) or made a moment ago. Its record then stays too,
-// for a later sweep to finish once that path is no longer listed. A record's
-// matches are checked and removed under the lock of base (lockBase), which
-// a registration takes too: one made before its path is used is seen.
+// for a later sweep to finish once that path is no longer listed. Records
+// are claimed before any is checked, and a registration waits for a claim
+// that may remove its path (waitClaims): one made before its path is used
+// is seen. Nothing else waits for a sweep, which may take a while to remove
+// a large cache (#116).
 func sweep(base, own string, now time.Time) {
 	type claim struct {
 		rec  string
@@ -379,7 +649,7 @@ func sweep(base, own string, now time.Time) {
 		if rec == own || err != nil || !fi.IsDir() || now.Sub(fi.ModTime()) < sweepGrace {
 			continue
 		}
-		entries, _ := filepath.Glob(filepath.Join(rec, entriesFile+"*"))
+		entries := entriesFiles(rec)
 		if len(entries) == 0 {
 			os.RemoveAll(rec)
 			continue
@@ -393,20 +663,11 @@ func sweep(base, own string, now time.Time) {
 		claimed[rec] = true
 	}
 	// Claimed records do not keep each other's matches: they all ended.
-	listed := func(p string) bool { return inUse(base, claimed, p) }
-	for i, c := range claims {
-		unlock, ok := lockBase(base)
-		if !ok {
-			// The lock is stuck: waiting again for each record would hold
-			// up the end of this test process. The records stay.
-			for _, c := range claims[i:] {
-				c.f.Close()
-			}
-			return
-		}
-		kept := removeEntries(c.list, true, 0, listed)
-		unlock()
-		if kept {
+	listed := func(p string) bool {
+		return inUse(base, func(rec, _ string) bool { return !claimed[rec] }, p)
+	}
+	for _, c := range claims {
+		if _, kept := removePass(c.list, listed); kept {
 			c.f.Close()
 			continue
 		}
@@ -419,23 +680,20 @@ func sweep(base, own string, now time.Time) {
 }
 
 // inUse reports whether removing p would remove something that a record in
-// base, other than the claimed ones, lists: a match of its, a folder that
-// holds one, or what one may match later. When the records or a path cannot
-// be read in full, p counts as in use.
-func inUse(base string, claimed map[string]bool, p string) bool {
-	// RemoveAll removes a link, not what it leads to.
-	parent, err := canonical(filepath.Dir(p))
-	if err != nil {
+// base lists, of the entries files that count (rec, its folder, and file):
+// a match of its, a folder that holds one, or what one may match later.
+// When the records or a path cannot be read in full, p counts as in use.
+func inUse(base string, counts func(rec, file string) bool, p string) bool {
+	if _, err := pathNames(p); err != nil {
 		return true
 	}
-	p = filepath.Join(parent, filepath.Base(p))
 	des, err := os.ReadDir(base)
 	if err != nil {
 		return true
 	}
 	for _, de := range des {
 		rec := filepath.Join(base, de.Name())
-		if claimed[rec] || !de.IsDir() {
+		if !de.IsDir() {
 			continue
 		}
 		files, err := os.ReadDir(rec)
@@ -447,10 +705,11 @@ func inUse(base string, claimed map[string]bool, p string) bool {
 			return true
 		}
 		for _, file := range files {
-			if !strings.HasPrefix(file.Name(), entriesFile) {
+			name := filepath.Join(rec, file.Name())
+			if !strings.HasPrefix(file.Name(), entriesFile) || !counts(rec, name) {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(rec, file.Name()))
+			data, err := os.ReadFile(name)
 			if errors.Is(err, fs.ErrNotExist) {
 				// Claimed by another sweep, under a new name.
 				continue
@@ -460,14 +719,8 @@ func inUse(base string, claimed map[string]bool, p string) bool {
 			}
 			list, _ := readEntries(bytes.NewReader(data))
 			for _, e := range list {
-				dirs, err := dirNames(e.Dir)
-				if err != nil {
+				if listed, err := lists(e); err != nil || listed(p) {
 					return true
-				}
-				for _, dir := range dirs {
-					if overlaps(p, dir, e.Pattern) {
-						return true
-					}
 				}
 			}
 		}
@@ -475,9 +728,53 @@ func inUse(base string, claimed map[string]bool, p string) bool {
 	return false
 }
 
-// dirNames are the names of dir to compare a path with: with links
-// resolved, and, when dir is a link, the link's own (a record listing the
-// same link removes the link).
+// lists returns whether removing a path would remove something that e
+// lists: a match of its, a folder that holds one, or what it may match
+// later. Paths are compared as written and with links resolved (a link is
+// what removing it takes, not what it leads to), and with the matches there
+// are now, links in them resolved too. A path that cannot be read counts.
+func lists(e atExitEntry) (func(p string) bool, error) {
+	dirs, err := dirNames(e.Dir)
+	if err != nil {
+		return nil, err
+	}
+	var matches []string
+	ms, _ := fs.Glob(os.DirFS(e.Dir), e.Pattern)
+	for _, m := range ms {
+		names, err := pathNames(filepath.Join(e.Dir, filepath.FromSlash(m)))
+		if err != nil {
+			return nil, err
+		}
+		matches = append(matches, names...)
+	}
+	return func(p string) bool {
+		names, err := pathNames(p)
+		if err != nil {
+			return true
+		}
+		for _, name := range names {
+			if slices.ContainsFunc(dirs, func(dir string) bool { return overlaps(name, dir, e.Pattern) }) ||
+				slices.ContainsFunc(matches, func(m string) bool { return overlaps(name, m, ".") }) {
+				return true
+			}
+		}
+		return false
+	}, nil
+}
+
+// pathNames are the names of p to compare: as written, and with the links
+// that lead to it resolved, not p itself.
+func pathNames(p string) ([]string, error) {
+	parent, err := canonical(filepath.Dir(p))
+	if err != nil {
+		return nil, err
+	}
+	return []string{filepath.Clean(p), filepath.Join(parent, filepath.Base(p))}, nil
+}
+
+// dirNames are the names of dir to compare a path with: as written, with
+// links resolved, and, when dir is a link, the link's own (a record listing
+// the same link removes the link).
 func dirNames(dir string) ([]string, error) {
 	resolved, err := canonical(dir)
 	if err != nil {
@@ -487,7 +784,7 @@ func dirNames(dir string) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []string{resolved, filepath.Join(parent, filepath.Base(dir))}, nil
+	return []string{filepath.Clean(dir), resolved, filepath.Join(parent, filepath.Base(dir))}, nil
 }
 
 // foldCase is whether paths that differ only in case name the same file, as

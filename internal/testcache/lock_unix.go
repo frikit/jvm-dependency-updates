@@ -3,10 +3,10 @@
 package testcache
 
 import (
+	"errors"
+	"io/fs"
 	"os"
-	"path/filepath"
 	"syscall"
-	"time"
 )
 
 // lock opens the cache's lock file. Every test process holds it shared while
@@ -55,23 +55,48 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, true
 }
 
-// lockBase takes the exclusive lock of the record folders in base, waiting
-// up to lockWait; unlock releases it. A process that is killed releases it.
-func lockBase(base string) (unlock func(), ok bool) {
-	f, err := os.OpenFile(filepath.Join(base, lockFile), os.O_RDWR|os.O_CREATE, 0o600)
+// canClaim is whether records can be claimed here: a child removes what
+// its test process registered under a claim, and a sweep runs.
+const canClaim = true
+
+// claimHeld reports whether a cleanup (a sweep, or a child removing what its
+// test process registered) holds the claim of the entries file at path now:
+// the exclusive lock.
+func claimHeld(path string) bool {
+	f, err := os.Open(path)
 	if err != nil {
-		return nil, false
+		// Claimed under a new name, or that cannot be told.
+		return !errors.Is(err, fs.ErrNotExist)
 	}
-	for end := time.Now().Add(lockWait); ; time.Sleep(10 * time.Millisecond) {
-		if tryExclusive(f) {
-			return func() { f.Close() }, true
-		}
-		if time.Now().After(end) {
-			f.Close()
-			return nil, false
-		}
-	}
+	defer f.Close()
+	return syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB) != nil
 }
+
+// recordHeld reports whether a running test process or its child holds the
+// entries file at path now, or whether that cannot be told. A record nobody
+// holds, or that a cleanup has claimed, is of a test process that has ended
+// with its child.
+func recordHeld(path string) bool {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	defer f.Close()
+	fd := int(f.Fd())
+	if syscall.Flock(fd, syscall.LOCK_SH|syscall.LOCK_NB) != nil {
+		// Claimed.
+		return false
+	}
+	syscall.Flock(fd, syscall.LOCK_UN)
+	return !tryExclusive(f)
+}
+
+// childEnv is the environment of the child of RemoveAtExit: the test
+// process's own.
+func childEnv(env []string) []string { return env }
 
 // owned reports whether this user owns dir (fi) and nobody else may write
 // to it.
