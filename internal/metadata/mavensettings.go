@@ -1164,9 +1164,9 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 				advice = `for a Maven ${...}, write it as \${...}`
 			}
 		}
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports \"bad substitution\" for %s in %s (%s); jvmup reads the argument as written", env.version, stops(stop), stop.text, stopIn, advice))
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports \"bad substitution\" for %s in %s (%s); jvmup reads the argument as written", env.version, stops(stop), stop.shown(), stopIn, advice))
 	} else if stop.text != "" {
-		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports %q for %s in %s; jvmup reads the argument as written", env.version, stops(stop), stop.reason, stop.text, stopIn))
+		files.warnings = append(files.warnings, fmt.Sprintf("the mvn script of Maven %s %s: the shell reports %q for %s in %s; jvmup reads the argument as written", env.version, stops(stop), stop.reason, stop.shown(), stopIn))
 	}
 	if name := cycle(); name != "" {
 		files.warnings = append(files.warnings, fmt.Sprintf("Maven stops on the property cycle through %q in the -D options of %s, %s or the JVM (Maven 3: \"recursive expression cycle\", Maven 4: \"recursive variable reference\"); jvmup leaves ${%s} as written", name, fromConfig, files.envArgs, name))

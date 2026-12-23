@@ -68,6 +68,66 @@ func TestEvalArgsStops(t *testing.T) {
 	}
 }
 
+// The warning about the stop shows a ${...} that holds a name, never one
+// that may be a part of a password, nor an operator's word (#132).
+func TestEvalStopShown(t *testing.T) {
+	const hidden = "a ${...} (not shown, as it may be a part of a password)"
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	for _, tc := range []struct{ word, want string }{
+		{`-Dx=${a.b}`, "${a.b}"},
+		{`-Dx=${}`, "${}"},
+		{`-Dx=${U?}`, "${U?}"},
+		{`-Drepo=https://u:pw@repo.example/${session.topDirectory}`, "${session.topDirectory}"},
+		{`-Dx=${U:?Zq9secret}`, "${U:?...}"},
+		{`-Dx=${U?Zq9secret}`, "${U?...}"},
+		{`-Drepo.password=${repo.pw:-Zq9secret}`, hidden},
+		{`-Drepo.password=ab${Zq9secret.x}`, hidden},
+		{`-Drepo.password=${Zq9secret:?x}`, hidden},
+		{`"-Drepo.password=a b${Zq9secret.x}"`, hidden},
+		{`-Drepo.password="ab${Zq9!secret}"`, hidden},
+		{`repo.token=ab${Zq9secret.x}`, hidden},
+		{`-Drepo=https://u:ab${Zq9secret.x}@repo.example/m2`, hidden},
+		{`-Drepo=https://ab${Zq9secret.x}:pw@repo.example/m2`, hidden},
+		{`-Dx=ab${Zq9!secret}`, hidden},
+		{`-Dx=${U:-${Zq9!secret}}`, hidden},
+	} {
+		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", ".mvn/jvm.config", ".mavenrc"} {
+			for _, version := range []string{"4.0.0-rc-5", "4.0.0-rc-7"} {
+				dir, home, vars, in := t.TempDir(), t.TempDir(), map[string]string{}, name
+				switch name {
+				case ".mvn/jvm.config":
+					// The script takes double quotes off first.
+					if strings.Contains(tc.word, `"`) {
+						continue
+					}
+					writeFiles(t, dir, map[string]string{name: tc.word + "\n"})
+				case ".mavenrc":
+					in = "MAVEN_OPTS"
+					writeFiles(t, home, map[string]string{name: "MAVEN_OPTS='" + tc.word + "'\n"})
+				case "MAVEN_ARGS":
+					// rc-7 does not run it through eval.
+					if version == "4.0.0-rc-7" {
+						continue
+					}
+					fallthrough
+				default:
+					vars[name] = tc.word
+				}
+				vars["HOME"] = home
+				base := func(k string) string { return vars[k] }
+				env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
+				env.version = version
+				f := mavenSettingsFiles(true, dir, home, env)
+				if len(f.warnings) != 1 || !strings.Contains(f.warnings[0], " for "+tc.want+" in "+in) || strings.Contains(f.warnings[0], "Zq9") {
+					t.Errorf("%s in %s, %s: %q, want %q", tc.word, name, version, f.warnings, tc.want)
+				}
+			}
+		}
+	}
+}
+
 // The script's own variables, which it sets after reading its rc files:
 // CLASSWORLDS_CONF, JAVACMD, LAUNCHER_CLASS, MAVEN_MAIN_CLASS, LAUNCHER_JAR,
 // cygwin, MAVEN_OPTS with the space the script adds; a variable set empty
@@ -119,8 +179,8 @@ func TestEvalScriptVariables(t *testing.T) {
 	}
 }
 
-// The warning for a ${NAME:?word} names the expansion alone and what the
-// shell reports.
+// The warning for a ${NAME:?word} names the expansion alone, without its
+// word, and what the shell reports.
 func TestEvalStopWarning(t *testing.T) {
 	old := mavenrcSystemFiles
 	t.Cleanup(func() { mavenrcSystemFiles = old })
@@ -132,7 +192,7 @@ func TestEvalStopWarning(t *testing.T) {
 	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
 	env.version = "4.0.0-rc-4"
 	f := mavenSettingsFiles(true, dir, home, env)
-	if len(f.warnings) != 1 || !strings.Contains(f.warnings[0], `"parameter null or not set" for ${CI_TOKEN:?set CI_TOKEN} in MAVEN_ARGS`) || strings.Contains(f.warnings[0], "s3cret") {
+	if len(f.warnings) != 1 || !strings.Contains(f.warnings[0], `"parameter null or not set" for ${CI_TOKEN:?...} in MAVEN_ARGS`) || strings.Contains(f.warnings[0], "s3cret") {
 		t.Errorf("warnings %q", f.warnings)
 	}
 }

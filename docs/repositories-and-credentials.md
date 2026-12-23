@@ -606,8 +606,11 @@ shells read (`${NAME:1:2}`). A
 `${session.topDirectory}` unquoted or in double quotes, makes the shell
 stop with "bad substitution" before Maven starts, and so does
 `${NAME:?word}` (or `${NAME?word}`) when `NAME` is not set (or empty);
-jvmup warns, naming the `${...}` alone, and reads the argument as written
-(write a Maven `${...}` in single quotes, or as `\${...}`) (observed with
+jvmup warns, naming the `${...}` alone, and reads the argument as written.
+The warning leaves out the `word`, and the whole `${...}` where it may be a
+part of a password: after a name that holds one (`-Drepo.password=…`),
+before an `@`, or when it holds more than a name (write a Maven `${...}`
+in single quotes, or as `\${...}`) (observed with
 the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a `java` that
 printed its arguments, the operators under macOS's `sh` and `dash`).
 That script also puts its own arguments through the `eval`, in double

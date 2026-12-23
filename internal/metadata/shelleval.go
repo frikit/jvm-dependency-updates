@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // shellVars looks a variable up as the mvn script's shell holds it when
@@ -65,6 +67,34 @@ func (st *evalState) lookup(name string) (string, bool, bool) {
 type evalStop struct {
 	text, reason string
 	doubtful     bool
+	// hidden is set when the ${...} may be a part of a password itself
+	// (stopHidden).
+	hidden bool
+}
+
+// plainStop is a ${...} that holds a name alone, a shell variable's or a
+// Maven property's, with ? or :? and the message the shell would print.
+var plainStop = regexp.MustCompile(`^\$\{([A-Za-z0-9_.-]*)(?:(:?\?)(.*))?\}$`)
+
+// shown is the ${...} as a warning names it: with no word of an operator,
+// and not at all when it may be a part of a password (#132).
+func (s evalStop) shown() string {
+	m := plainStop.FindStringSubmatch(s.text)
+	switch {
+	case s.hidden || m == nil:
+		return "a ${...} (not shown, as it may be a part of a password)"
+	case m[3] != "":
+		return "${" + m[1] + m[2] + "...}"
+	}
+	return s.text
+}
+
+// stopHidden reports whether text, a ${...} of word, may be a part of a
+// password: what stands before it names one (-Drepo.password=ab${c.d}), or
+// an @ follows it, as in user:ab${c.d}@host.
+func stopHidden(word, text string) bool {
+	before, after, _ := strings.Cut(word, text)
+	return redact.SecretName(before) || strings.Contains(after, "@")
 }
 
 // evalArgs splits s as the shell parses a command line (evalWord): at
@@ -122,6 +152,7 @@ func (st *evalState) eval(s, dir string) (r evalResult) {
 			n = wordEnd(s)
 			if status == evalBad && r.stop.text == "" {
 				r.stop = refused
+				r.stop.hidden = stopHidden(s[:n], refused.text)
 			}
 			// What the word assigns is not known either; a later word kept
 			// as written may read it too, also when jvmup takes this one out
@@ -491,7 +522,7 @@ func evalParameter(inner, text string, st *evalState, quoted bool) ([]piece, int
 			if colon {
 				reason = "parameter null or not set"
 			}
-			return nil, evalBad, evalStop{text, reason, st.doubts > doubts}
+			return nil, evalBad, evalStop{text: text, reason: reason, doubtful: st.doubts > doubts}
 		}
 	default:
 		// The pattern's own quotes count, also in double quotes.
