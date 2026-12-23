@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -107,8 +108,9 @@ func MaskAroundVersion(parts ...string) {
 // versionPath reports whether parts, with the same version
 // (redact.IsVersion) in place between each two, are an absolute path that
 // exists. The version is looked for in the names of the folder that holds
-// the first one; a folder that cannot be listed gives false, and the value
-// is masked.
+// the first one, compared without case, as a file system that ignores
+// case finds them (#159); a folder that cannot be listed gives false, and
+// the value is masked.
 func versionPath(parts []string) bool {
 	const mark = "\x00"
 	joined := strings.Join(parts, mark)
@@ -131,13 +133,17 @@ func versionPath(parts []string) bool {
 	pieces := strings.Split(joined[start:end], mark)
 	entries, _ := os.ReadDir(joined[:start])
 	for _, e := range entries {
+		// Names are compared without case: on a file system that ignores
+		// case (macOS, Windows), mill-$MILL_VERSION is Mill-1.4.1. Stat
+		// decides whether the path exists as the value writes it.
 		name := e.Name()
-		if !strings.HasPrefix(name, pieces[0]) {
+		at, ok := foldPrefix(name, pieces[0])
+		if !ok {
 			continue
 		}
-		for k := len(pieces[0]) + 1; k <= len(name); k++ {
-			v := name[len(pieces[0]):k]
-			if redact.IsVersion(v) && strings.Join(pieces, v) == name {
+		for k := at + 1; k <= len(name); k++ {
+			v := name[at:k]
+			if redact.IsVersion(v) && strings.EqualFold(strings.Join(pieces, v), name) {
 				if _, err := os.Stat(strings.Join(parts, v)); err == nil {
 					return true
 				}
@@ -145,6 +151,21 @@ func versionPath(parts []string) bool {
 		}
 	}
 	return false
+}
+
+// foldPrefix returns where prefix ends in s when s starts with it, case
+// ignored rune by rune: a rune and its case equivalent may differ in
+// length (ſ and s, K and the Kelvin sign).
+func foldPrefix(s, prefix string) (int, bool) {
+	at := 0
+	for _, r := range prefix {
+		c, n := utf8.DecodeRuneInString(s[at:])
+		if n == 0 || !strings.EqualFold(string(r), string(c)) {
+			return 0, false
+		}
+		at += n
+	}
+	return at, true
 }
 
 // secretParts returns what to mask of v, a value build code read: nothing

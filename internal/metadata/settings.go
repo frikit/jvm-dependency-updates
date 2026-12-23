@@ -632,7 +632,14 @@ func readSettings(opts Options) (s settings, err error) {
 	if opts.Build != nil {
 		effective = opts.Build.MavenSettings
 	}
-	if eff, ok := readEffectiveSettings(effective, home, files); ok {
+	eff, effOK := readEffectiveSettings(effective, home, files)
+	if !effOK && opts.Tool == "maven" && files.global == "" && mavenHomeOf(opts) == "" {
+		// The wrapper's global settings were looked for and not found.
+		if w := wrapperUnlistedWarning(opts.ProjectDir, home, mavenEnv); w != "" {
+			s.warnings = append(s.warnings, w)
+		}
+	}
+	if effOK {
 		s.Servers, s.Mirrors, s.Proxies, s.Profiles, s.ActiveProfiles = eff.Servers, eff.Mirrors, eff.Proxies, eff.Profiles, eff.ActiveProfiles
 	} else if err := s.readMavenFiles(files, home); err != nil {
 		return s, err
