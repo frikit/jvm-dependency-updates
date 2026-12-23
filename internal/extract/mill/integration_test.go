@@ -208,6 +208,68 @@ func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 	}
 }
 
+// Mill 1.0.x names a cross module of two axes cr[a,x], whose comma would
+// split the path inside the {a,b} selector of showNamed (#128). Every task
+// is exported, and the repositories jvmup's plugin reports join the
+// modules.
+func TestIntegrationMill10TwoAxisCross(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	bin := versionedMill(t, "1.0.6")
+	// Mill's default repositories, which the expected ones below hold.
+	t.Setenv("COURSIER_REPOSITORIES", "")
+	os.Unsetenv("COURSIER_REPOSITORIES")
+	dir := t.TempDir()
+	extracttest.RealMill(t, dir, bin)
+	writeFiles(t, dir, map[string]string{"build.mill": `//| mill-version: 1.0.6
+package build
+import mill.*, javalib.*
+
+object cr extends Cross[M](Seq(("a", "x"), ("b", "y")))
+trait M extends JavaModule with Cross.Module2[String, String] {
+  def repositories = Seq("https://repo.example.com/maven/")
+  def runMvnDeps = Seq(mvn"ch.qos.logback:logback-classic:1.4.0")
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+  object test extends JavaTests with TestModule.Junit4
+}
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}
+`})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	noDaemonStarted(t, dir)
+	if p.ToolVersion != "1.0.6" {
+		t.Fatalf("%s ran Mill %s, not 1.0.6", bin, p.ToolVersion)
+	}
+	if len(p.Warnings) != 0 {
+		t.Errorf("warnings %v", p.Warnings)
+	}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		var deps, repos []string
+		for _, d := range m.Dependencies {
+			deps = append(deps, d.Artifact+":"+d.Scope)
+		}
+		for _, r := range m.Repositories {
+			repos = append(repos, r.URL)
+		}
+		got[m.Name] = strings.Join(deps, " ") + " | " + strings.Join(repos, " ")
+	}
+	for name, want := range map[string]string{
+		"app":     "slf4j-api:compile | https://repo1.maven.org/maven2/",
+		"cr[a,x]": "slf4j-api:compile logback-classic:runtime | https://repo.example.com/maven https://repo1.maven.org/maven2/",
+		"cr[b,y]": "slf4j-api:compile logback-classic:runtime | https://repo.example.com/maven https://repo1.maven.org/maven2/",
+	} {
+		if got[name] != want {
+			t.Errorf("module %s: %q, want %q", name, got[name], want)
+		}
+	}
+}
+
 // Mill 0.12 is refused without leaving its server behind (#81, #83): the
 // version probe runs it with -i, which it reads as --no-server. Its server
 // would keep its state in out/mill-server.
@@ -281,22 +343,37 @@ func TestIntegrationPinWithFailedProbe(t *testing.T) {
 
 // A Mill 1.x of unknown version whose mill-opts hold --no-daemon refuses -i
 // once; the export's later runs get --no-daemon at once (#112). The command
-// fails --version, so that the version is not known.
+// fails --version, so that the version is not known. On Windows it is a
+// batch file that runs the real mill.bat, which reads the arguments again
+// when a flag comes first: the showNamed runs hold no comma there, one per
+// task name, __.mvnDeps for the two modules' mvnDeps (#128).
 func TestIntegrationOneRefusedLaunch(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	if runtime.GOOS == "windows" {
-		t.Skip("the command is a shell script")
-	}
 	launcher := versionedMill(t, "1.4.1")
 	bin := filepath.Join(t.TempDir(), "mill-without-version")
 	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && exit 1; done\nexec '" + launcher + "' \"$@\"\n"
+	if runtime.GOOS == "windows" {
+		// Each argument is only compared; mill.bat gets them as they came.
+		bin += ".bat"
+		script = "@echo off\r\n" +
+			"for %%a in (%*) do if \"%%~a\"==\"--version\" exit /b 1\r\n" +
+			"call \"" + launcher + "\" %*\r\n" +
+			"exit /b %ERRORLEVEL%\r\n"
+	}
 	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	dir := fixtureFor(t, "mill-java", bin)
-	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	build, err := os.ReadFile(filepath.Join(dir, "build.mill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{
+		".mill-opts": "--no-daemon\n",
+		"build.mill": string(build) + "object lib extends JavaModule {\n  def mvnDeps = Seq(mvn\"org.slf4j:slf4j-api:1.7.36\")\n}\n",
+	})
 	var log strings.Builder
 	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
 	if err != nil {
@@ -306,7 +383,8 @@ func TestIntegrationOneRefusedLaunch(t *testing.T) {
 	if n := strings.Count(log.String(), flagRefused); n != 1 {
 		t.Errorf("Mill refused -i %d times, want once:\n%s", n, log.String())
 	}
-	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
+	if len(p.Warnings) != 0 || len(p.Modules) < 2 || p.Modules[0].Name != "app" || len(p.Modules[0].Dependencies) != 4 ||
+		p.Modules[1].Name != "lib" || len(p.Modules[1].Dependencies) != 1 {
 		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
 	}
 }

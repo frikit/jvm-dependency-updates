@@ -516,6 +516,14 @@ func TestShowSelectors(t *testing.T) {
 		// A cross module of two axes, as Mill 1.0.x names it.
 		{[]string{"core[2.13,jvm].mvnDeps"}, true, []string{"__.mvnDeps"}},
 		{[]string{"core[2.13,jvm].mvnDeps"}, false, []string{"core[2.13,jvm].mvnDeps"}},
+		// Inside {a,b} the comma of a cross segment would split the path
+		// (#128): the segment becomes [__], every value of the cross module.
+		{[]string{"app.mvnDeps", "cr[a,x].mvnDeps", "cr[a,x].test.mvnDeps", "cr[b,y].mvnDeps", "cr[b,y].test.mvnDeps", "dv[2.13.12,jvm].mvnDeps", "one[a].mvnDeps"}, false,
+			[]string{"{app.mvnDeps,cr[__].mvnDeps,cr[__].test.mvnDeps,dv[__].mvnDeps,one[a].mvnDeps}"}},
+		{[]string{"out[a].in[b,c].mvnDeps", "out[b].in[b,c].mvnDeps"}, false, []string{"{out[a].in[__].mvnDeps,out[b].in[__].mvnDeps}"}},
+		// One path left: Mill does not read a brace of one.
+		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, false, []string{"cr[__].mvnDeps"}},
+		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, true, []string{"__.mvnDeps"}},
 	} {
 		if got := showSelectors(tc.paths, tc.commasLost); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q (commas lost %v): %q, want %q", tc.paths, tc.commasLost, got, tc.want)

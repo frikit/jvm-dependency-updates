@@ -5,6 +5,7 @@ package mill
 import (
 	"errors"
 	"syscall"
+	"testing"
 	"time"
 )
 
@@ -20,3 +21,7 @@ func processEnds(pid int, d time.Duration) bool {
 		}
 	}
 }
+
+// treeStopsAfterExit reports whether killTree stops the processes of a
+// command once its launcher has exited: on Unix, by their process group.
+func treeStopsAfterExit(*testing.T) bool { return true }

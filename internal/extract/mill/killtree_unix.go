@@ -10,13 +10,13 @@ import (
 // killTree starts cmd in a process group of its own and makes a cancelled
 // context kill the whole group: Mill's launcher (the native one, or ./mill
 // running it) starts the JVM that runs the build as its child, which a kill
-// of the launcher alone leaves running. It returns that kill for run, which
-// also needs it once the launcher has exited.
+// of the launcher alone leaves running. It returns that kill as stop for
+// run, which also needs it once the launcher has exited.
 //
 // In a group of its own, Mill no longer gets the signals a terminal sends
 // to jvmup's group (Ctrl-C, a hangup): jvmup turns them into the
 // cancellation (cmd/jvmup).
-func killTree(cmd *exec.Cmd) (stopTree func()) {
+func killTree(cmd *exec.Cmd) processTree {
 	if cmd.SysProcAttr == nil {
 		cmd.SysProcAttr = &syscall.SysProcAttr{}
 	}
@@ -30,5 +30,5 @@ func killTree(cmd *exec.Cmd) (stopTree func()) {
 		}
 		return nil
 	}
-	return func() { kill() }
+	return processTree{stop: func() { kill() }}
 }
