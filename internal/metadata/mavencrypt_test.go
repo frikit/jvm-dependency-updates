@@ -130,9 +130,18 @@ func TestMavenSecurityFile(t *testing.T) {
 		{name: "relative is kept", maven: true, mavenArgs: "-Dsettings.security=sec.xml", want: "sec.xml"},
 		{name: "empty", maven: true, mavenArgs: "-Dsettings.security=", want: ""},
 		{name: "a missing -D value", maven: true, mavenArgs: "-D", want: def},
+		// Maven 3.9.2 and later expand the value of a -D option, not that
+		// of a JVM option (observed with Maven 3.9.1, 3.9.9 and 3.10.3)
+		// (#115).
+		{name: "MAVEN_ARGS expanded", maven: true, mavenArgs: "-Dx=/q -Dsettings.security=${x}/a.xml", want: "/q/a.xml"},
+		{name: "maven.config expanded", maven: true, mavenConfig: "-Dsettings.security=${user.home}/c.xml", want: home + "/c.xml"},
+		{name: "a JVM option's -D in the value", maven: true, mavenOpts: "-Dx=/j", mavenArgs: "-Dsettings.security=${x}/a.xml", want: "/j/a.xml"},
+		{name: "MAVEN_OPTS as written", maven: true, mavenOpts: "-Dsettings.security=${user.home}/b.xml", want: "${user.home}/b.xml"},
+		{name: "-f moves topDirectory", maven: true, mavenArgs: "-f sub -Dsettings.security=${session.topDirectory}/a.xml", want: filepath.Join(dir, "sub") + "/a.xml"},
+		{name: "3.9.1 as written", maven: true, version: "3.9.1", mavenArgs: "-Dx=/q -Dsettings.security=${x}/a.xml", want: "${x}/a.xml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig, ".mvn/maven.config": tc.mavenConfig})
+			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig, ".mvn/maven.config": tc.mavenConfig, "sub/pom.xml": ""})
 			env := mavenEnv{getenv: func(k string) string {
 				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs}[k]
 			}, goos: "linux", version: tc.version}

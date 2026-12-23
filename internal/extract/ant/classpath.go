@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -45,13 +46,14 @@ const (
 //     not on Ant's own class path: Ant's class loaders ask their parent
 //     first, and Ivy looks HttpClient up from the loader that loaded it.
 //
-// -lib on the command line, ~/.antrc and ant.conf, and jars that the build
-// downloads before it resolves, are not seen.
+// ANT_ARGS, ANT_HOME and CLASSPATH are read as Ant's rc files leave them
+// (b.env). -lib on the command line, and jars that the build downloads
+// before it resolves, are not seen.
 func (b *build) ivyClient() string {
 	// In the launcher's order (Launcher.getJarArray in Ant 1.10.15):
 	// CLASSPATH, -lib, ~/.ant/lib, then $ANT_HOME/lib; the first Ivy wins.
 	var lib []string
-	args := strings.Fields(env("ANT_ARGS"))
+	args := strings.Fields(b.env("ANT_ARGS"))
 	userLib, classPath := true, true
 	for i, a := range args {
 		switch a {
@@ -67,13 +69,13 @@ func (b *build) ivyClient() string {
 	}
 	var core []string
 	if classPath {
-		core = append(core, pathEntries(launcherPath(env("CLASSPATH")), false)...)
+		core = append(core, pathEntries(launcherPath(b.env("CLASSPATH")), false)...)
 	}
 	core = append(core, lib...)
 	if h, err := userHome(); userLib && err == nil && h != "" {
 		core = append(core, jarsIn(filepath.Join(h, ".ant", "lib"))...)
 	}
-	if home := antHome(); home != "" {
+	if home := b.antHome(); home != "" {
 		core = append(core, jarsIn(filepath.Join(home, "lib"))...)
 	}
 	var task []string
@@ -121,25 +123,47 @@ func clientOf(core, task []string) string {
 	return model.ClientIvy
 }
 
-// warnByName says when a target that Ant does not run by default holds a
-// definition that makes the class loader key, which Ivy's definition
-// shares, with a class path that gives Ivy another client than the one
-// task gives it: running that target by name before Ivy's makes the loader
-// (observed with Ant 1.10.15 and Ivy 2.5.3) (#97).
+// warnByName says when running a target that Ant does not run by default
+// first (ant other r) gives Ivy another client than the one task gives it:
+// a definition in it makes the class loader key, which Ivy's definition
+// shares, with another class path (observed with Ant 1.10.15 and Ivy 2.5.3)
+// (#97). jvmup runs that target as Ant would, its depends first and then
+// the targets of the default run, as Ant runs the targets named on its
+// command line one after the other, and compares the client: a target
+// whose if or unless does not hold, or a loader that the top level or the
+// target's depends make first with a class path that gives the same
+// client, warn nothing (#115).
 func (b *build) warnByName(pl plan, key string, core, task []string) {
 	want := clientOf(core, task)
 	ivy := pl.steps[pl.ivy]
-	for _, d := range b.taskdefs {
-		t := b.enclosingTarget(d.n)
-		if t == nil || slices.Contains(pl.order, t) || b.loaderKey(d.n) != key {
+	ivyTargets := b.ivyTargets()
+	warned := map[*node]bool{}
+	for _, t := range b.targetList {
+		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool {
+			return b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key
+		}) {
 			continue
 		}
-		other := clientOf(core, b.definitionClasspath(d.n))
+		alt, ok := b.planFor(append(b.runOrder(t), pl.order...), ivyTargets)
+		if !ok || alt.steps[alt.ivy].n != ivy.n {
+			continue
+		}
+		altKey := b.loaderKeyAt(alt.steps[alt.ivy])
+		if altKey == "" {
+			continue
+		}
+		maker := alt.steps[alt.maker(b, altKey)]
+		in := b.enclosingTarget(maker.n)
+		if in == nil || slices.Contains(pl.order, in) || warned[maker.n] {
+			continue
+		}
+		other := clientOf(core, b.classpathAt(maker))
 		if other == want {
 			continue
 		}
-		b.warn(d.file, d.n.line, "the <%s> in target %q makes the class loader %q, which Ivy's <%s> at %s:%d shares; Ant does not run that target by default, but when it runs first (ant %s ...), Ivy reads the repositories with %s rather than %s",
-			d.n.name, t.name, key, ivy.n.name, ivy.file, ivy.n.line, t.name, clientName(other), clientName(want))
+		warned[maker.n] = true
+		b.warn(maker.file, maker.n.line, "the <%s> in target %q makes the class loader %q, which Ivy's <%s> at %s:%d shares; Ant does not run that target by default, but when it runs first (ant %s ...), Ivy reads the repositories with %s rather than %s",
+			maker.n.name, in.name, altKey, ivy.n.name, ivy.file, ivy.n.line, t.name, clientName(other), clientName(want))
 	}
 }
 
@@ -150,7 +174,20 @@ func clientName(client string) string {
 	return "the JDK's HTTP client"
 }
 
-func env(name string) string {
+// env is the environment variable name as Ant's launcher passes it on:
+// ANT_OPTS, ANT_ARGS, ANT_HOME and CLASSPATH as the files it runs first
+// leave them (metadata.AntGetenv) (#115).
+func (b *build) env(name string) string {
+	if b.getenv == nil {
+		var warnings []string
+		b.getenv, warnings = metadata.AntGetenv(processEnv, runtime.GOOS)
+		b.warnings = append(b.warnings, warnings...)
+	}
+	return b.getenv(name)
+}
+
+// processEnv is the environment jvmup runs in.
+func processEnv(name string) string {
 	v, _ := lookupEnv(name)
 	return v
 }
@@ -158,8 +195,8 @@ func env(name string) string {
 // antHome is ANT_HOME, else the installation of the ant on PATH: the
 // launcher script's parent folder, following links, or its libexec folder
 // (Homebrew installs a script that runs libexec/bin/ant). "" when unknown.
-func antHome() string {
-	if h := strings.TrimSpace(env("ANT_HOME")); h != "" {
+func (b *build) antHome() string {
+	if h := strings.TrimSpace(b.env("ANT_HOME")); h != "" {
 		return h
 	}
 	bin, err := lookPath("ant")

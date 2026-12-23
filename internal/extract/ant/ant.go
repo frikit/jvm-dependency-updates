@@ -9,12 +9,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -40,6 +43,23 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	}
 	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}, paths: map[string]located{}, basedir: root}
 	buildFile := filepath.Join(root, "build.xml")
+	// The -D options of ANT_ARGS are user properties, which win over every
+	// other; then the JVM's system properties (ANT_OPTS and the JVM's own
+	// variables), which Ant makes properties of the build too (Main and
+	// Project.setSystemProperties in Ant 1.10.15; observed with Ant 1.10.15:
+	// -Dant.reuse.loader in ANT_ARGS, in ANT_OPTS from ~/.antrc and in
+	// JAVA_TOOL_OPTIONS) (#115).
+	// A password among them, also one an rc file sets, stays out of the
+	// output (redact.Property).
+	for _, kv := range antArgDefines(b.env("ANT_ARGS")) {
+		redact.Property(kv[0], kv[1])
+		b.props.define(kv[0], kv[1])
+	}
+	system := metadata.AntSystemProperties(processEnv)
+	for _, k := range slices.Sorted(maps.Keys(system)) {
+		redact.Property(k, system[k])
+		b.props.define(k, system[k])
+	}
 	b.props.define("basedir", root)
 	b.props.define("ant.file", buildFile)
 	if _, err := os.Stat(buildFile); err == nil {
@@ -52,6 +72,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	ivyFile := filepath.Join(root, "ivy.xml")
 	_, ivyErr := os.Stat(ivyFile)
 	if ivyErr == nil || len(b.ivyDeps) > 0 {
+		b.props.ivy = true
 		settings := &ivySettings{props: b.props, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
 		settingsFile := b.ivySettings
 		if settingsFile == "" {
@@ -72,6 +93,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 				return nil, err
 			}
 		}
+		b.props.ivy = false
 		deps = append(deps, b.ivyDeps...)
 		p.Warnings = append(p.Warnings, settings.warnings...)
 		// Ivy reads its repositories with the JDK's HTTP client or with
@@ -95,6 +117,31 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("no ivy.xml and no dependencies declared in build.xml in %s", root)
 	}
 	return p, nil
+}
+
+// antArgDefines are the -D options of Ant's arguments args, in order, the
+// last of a name first: -Dname=value, or -Dname followed by the value
+// (Main.handleArgDefine in Ant 1.10.15).
+func antArgDefines(args string) [][2]string {
+	words := strings.Fields(args)
+	var out [][2]string
+	for i := 0; i < len(words); i++ {
+		name, ok := strings.CutPrefix(words[i], "-D")
+		if !ok {
+			continue
+		}
+		var value string
+		if k, v, found := strings.Cut(name, "="); found && k != "" {
+			name, value = k, v
+		} else if i+1 < len(words) {
+			i++
+			value = words[i]
+		} else {
+			continue
+		}
+		out = append([][2]string{{name, value}}, out...)
+	}
+	return out
 }
 
 func dedupe(repos []model.Repository) []model.Repository {
@@ -139,6 +186,14 @@ type build struct {
 	// gaps counts the parts of a class path that jvmup could not read (an
 	// undefined property, a missing file or reference): see knownPath.
 	gaps int
+	// seq is each element's place in the order jvmup read them, which is
+	// the order Ant runs the tasks outside targets: an imported file's at
+	// its <import> (#115).
+	seq map[*node]int
+	// ivyNames caches ivyTaskNames.
+	ivyNames map[taskName]bool
+	// getenv caches env.
+	getenv func(string) string
 }
 
 type located struct {
@@ -178,6 +233,10 @@ func ivyNamespace(n *node) bool { return strings.Contains(n.space, "org.apache.i
 
 func (b *build) walk(file string, n *node) error {
 	for _, c := range n.children {
+		if b.seq == nil {
+			b.seq = map[*node]int{}
+		}
+		b.seq[c] = len(b.seq)
 		switch c.name {
 		case "property":
 			if c.parent.name != "project" && c.parent.name != "target" {
@@ -188,22 +247,21 @@ func (b *build) walk(file string, n *node) error {
 				b.props.in, b.props.at = c.parent, c.offset
 			}
 			if f := c.attr("file"); f != "" {
-				f, _ = b.props.expand(f)
-				b.props.addFile(resolvePath(file, f))
+				f, _ = b.props.expandNow(f)
+				b.props.addAntFile(resolvePath(file, f))
 			} else if name := c.attr("name"); name != "" {
 				v := c.attr("value")
 				if v == "" {
 					v = c.attr("location")
 				}
 				// Kept exact: the value may end up in a password.
-				v, _ = b.props.expandExact(v)
-				b.props.define(name, v)
+				b.props.defineElement(name, v)
 			}
 			b.props.in, b.props.at = nil, 0
 			continue
 		case "import", "include":
 			if f := c.attr("file"); f != "" && c.parent.name == "project" {
-				target, unresolved := b.props.expand(f)
+				target, unresolved := b.props.expandNow(f)
 				target = resolvePath(file, target)
 				if _, err := os.Stat(target); unresolved != "" || err != nil {
 					if c.attr("optional") != "true" {

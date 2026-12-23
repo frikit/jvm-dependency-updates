@@ -83,6 +83,10 @@ type mavenrc struct {
 	// unknown names the first rc file whose effect jvmup cannot tell
 	// (file, line and why), "" when every file was read through.
 	unknown string
+	// read are the variables taken from the files, and tool the launcher
+	// they are for: nil and "" for Maven's (names); Ant's (readAntrc).
+	read []string
+	tool string
 }
 
 // markUnknown records that what an rc file sets is not known (where says
@@ -93,6 +97,10 @@ func (rc *mavenrc) markUnknown(where string) {
 		return
 	}
 	rc.unknown = where
+	if rc.tool != "" {
+		rc.warnings = append(rc.warnings, "jvmup cannot tell what "+where+" sets; it reads "+orList(rc.names(), "and")+" as the lines it can read leave them, which may differ from "+rc.tool+"'s")
+		return
+	}
 	rc.warnings = append(rc.warnings, "jvmup cannot tell what "+where+" sets; for Maven 3.10 and later it takes maven.repository.credentialScope=strict, so settings.xml credentials go only to the repositories they declare an origin for")
 }
 
@@ -161,6 +169,9 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 // skipped lines get a warning: MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME, and
 // for a JAR-based Maven wrapper MAVEN_CONFIG in place of MAVEN_ARGS.
 func (rc *mavenrc) names() []string {
+	if rc.read != nil {
+		return rc.read
+	}
 	if rc.config {
 		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "JAVA_HOME"}
 	}
@@ -514,8 +525,19 @@ func shellHeredocs(line string) []heredoc {
 }
 
 func (rc *mavenrc) warn(file string, line int) {
-	n := rc.names()
-	rc.warnings = append(rc.warnings, fmt.Sprintf("%s line %d sets %s, %s or %s in a way jvmup does not read (only plain assignments outside conditions and blocks are read); jvmup's lookups may differ from Maven's", file, line, n[0], n[1], n[2]))
+	tool := rc.tool
+	if tool == "" {
+		tool = "Maven"
+	}
+	rc.warnings = append(rc.warnings, fmt.Sprintf("%s line %d sets %s in a way jvmup does not read (only plain assignments outside conditions and blocks are read); jvmup's lookups may differ from %s's", file, line, orList(rc.names(), "or"), tool))
+}
+
+// orList joins names as "a, b or c" (with the word given).
+func orList(names []string, word string) string {
+	if len(names) < 2 {
+		return strings.Join(names, "")
+	}
+	return strings.Join(names[:len(names)-1], ", ") + " " + word + " " + names[len(names)-1]
 }
 
 // shellAssignments parses a line of only assignments ([export] NAME=value

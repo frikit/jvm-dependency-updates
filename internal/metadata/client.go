@@ -117,6 +117,8 @@ type Client struct {
 	// proxyAsked holds the repository ID and proxy host pairs whose proxy
 	// asked for credentials (challengeOnce).
 	proxyAsked sync.Map
+	// socksTransports holds a transport per SOCKS proxy (routing.transport).
+	socksTransports sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
@@ -181,7 +183,7 @@ func (c *Client) mixedRoutes(repo model.Repository) error {
 		if m.err != nil {
 			return "error"
 		}
-		rt, err := m.s.route(u, repo.ID)
+		rt, err := m.s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
 		if err != nil {
 			return "error"
 		}
@@ -358,6 +360,17 @@ func (c *Client) init() {
 				restoreStatus(req.Response)
 				return http.ErrUseLastResponse
 			}
+		}
+		// The JDK's answer to a 401 (Ivy over the JDK) goes with that
+		// request only: HttpURLConnection removes the Authorization it set
+		// once the answer is not a 401, and resends none after a redirect
+		// to the same host and port, also into the same folder, until the
+		// new location answers with a 401 of its own (followRedirect0 in
+		// JDK 21; observed with Ant 1.10.15 and Ivy 2.5.3) (#115).
+		if answered, _ := req.Context().Value(jdkAnswerKey{}).(bool); answered && sameOrigin(req.URL, first) {
+			req.Header.Del("Authorization")
+			setSent(req.Context(), false)
+			return nil
 		}
 		// A coursier Authentication (coursierRedirects) is dropped on every
 		// redirect, to the same host too; other credentials stay with the
@@ -571,6 +584,25 @@ var errCircularRedirect = errors.New("circular redirect: the Location of a redir
 // does not see (routing.RoundTrip, sendOnce).
 type heldLocationKey struct{}
 
+// transport returns the transport for a request on route rt. A SOCKS proxy
+// is dialled in DialContext, which net/http's connection pool does not
+// tell apart: requests through a SOCKS proxy get a transport of their own
+// per proxy, so that a connection made through one is never reused for a
+// request that goes directly or through another (Grape's repositories and
+// the other repositories of a scripts build may reach the same host by
+// different routes) (#115).
+func (r routing) transport(rt route) *http.Transport {
+	if rt.socks == nil {
+		return r.t
+	}
+	key := rt.socks.scheme + "://" + rt.socks.proxy.String()
+	if t, ok := r.c.socksTransports.Load(key); ok {
+		return t.(*http.Transport)
+	}
+	t, _ := r.c.socksTransports.LoadOrStore(key, r.t.Clone())
+	return t.(*http.Transport)
+}
+
 // restoreStatus gives a 300 that went on as a 302 its own code again.
 func restoreStatus(resp *http.Response) {
 	restoreUseProxy(resp)
@@ -602,6 +634,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		return nil, err
 	}
 	req = req.WithContext(context.WithValue(req.Context(), routeKey{}, rt))
+	r.t = r.transport(rt)
 	d := rt.http
 	if d == nil || d.proxy.User == nil && d.answer == nil {
 		return r.base(req)
@@ -1220,6 +1253,10 @@ type sentKey struct{}
 // repoCtxKey marks a request with the repository it is for.
 type repoCtxKey struct{}
 
+// jdkAnswerKey marks the request by which Ivy over the JDK answers a 401:
+// its Authorization does not follow a redirect (CheckRedirect).
+type jdkAnswerKey struct{}
+
 // ivyJDK reports whether Ant's Ivy or Groovy Grape reads repo over the
 // JDK's HttpURLConnection.
 func (c *Client) ivyJDK(repo model.Repository) bool {
@@ -1555,17 +1592,22 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			if resp, err = c.send(ctx, w, at, cred); err != nil {
+			sendCtx := ctx
+			if repo.Client == model.ClientIvy {
+				sendCtx = context.WithValue(ctx, jdkAnswerKey{}, true)
+			}
+			if resp, err = c.send(sendCtx, w, at, cred); err != nil {
 				return nil, "", err
 			}
 			u = at
 			if repo.Client != model.ClientIvy || hops >= maxCoursierHops || resp.StatusCode != http.StatusUnauthorized {
 				break
 			}
-			// Another URL (after a redirect) that asks again is answered
-			// again, unless the answer would be the same: the same host,
-			// as Ivy looks it up, case and all (#111), port and realm.
-			if effectiveURL(resp, u).Host == at.Host && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
+			// Another URL (after a redirect, which the answer does not
+			// follow) that asks again is answered again, unless the answer
+			// would be the same: the same URL, its host as Ivy looks it up,
+			// case and all (#111), and realm (#115).
+			if effectiveURL(resp, u).String() == at.String() && ivyRealm(urlConnChallenges(resp.Header.Values("WWW-Authenticate"), nil, w.authPref).realm()) == realm {
 				break
 			}
 			cred = server{}
@@ -1671,7 +1713,12 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		if utf, changed := w.followChallenge(cred, resp.Header.Values("WWW-Authenticate"), resp.ProtoMajor == 2); changed && jdkHop(ctx, c.maxRedirects(repo)) {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			if resp, err = c.send(ctx, utf, u, cred); err != nil {
+			sendCtx := ctx
+			if repo.Client == model.ClientIvy {
+				// This answer does not follow a redirect either (#115).
+				sendCtx = context.WithValue(ctx, jdkAnswerKey{}, true)
+			}
+			if resp, err = c.send(sendCtx, utf, u, cred); err != nil {
 				return nil, "", err
 			}
 			w = utf

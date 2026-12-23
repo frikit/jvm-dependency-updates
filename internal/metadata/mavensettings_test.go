@@ -114,6 +114,26 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
 			want: want{user: `build:"a`}},
+		// Maven 4's script expands file name patterns in MAVEN_ARGS, and
+		// 4.0.0-rc-4 and rc-5 run it through eval: quotes and $NAME as on a
+		// command line (observed with the scripts of rc-3, rc-5 and rc-7)
+		// (#115).
+		{name: "4.0.0-rc-7: a pattern", maven: true, version: "4.0.0-rc-7",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c*.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-3: a pattern", maven: true, version: "4.0.0-rc-3",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c?.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-5: eval", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "a b/s.xml" -gs $G\x.xml`, "G": "g"},
+			want:  want{user: "build:a b/s.xml", global: "build:gx.xml"}},
+		{name: "4.0.0-rc-4: eval, a pattern and a variable that splits", maven: true, version: "4.0.0-rc-4",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml`, "OPTS": "-B -s"},
+			want:  want{user: "build:conf/ci.xml"}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},
@@ -460,5 +480,25 @@ func TestJARWrapperArgs(t *testing.T) {
 				t.Errorf("invocation args %q, want %q", inv.Args, tc.wantInv)
 			}
 		})
+	}
+}
+
+// With Maven 4.0.0-rc-4 and rc-5, MAVEN_ARGS without its -s and -gs goes
+// through the script's eval again: each argument is single-quoted, so eval
+// gives back the value jvmup read (observed with the rc-4 script running a
+// java that printed its arguments) (#115).
+func TestEvalMavenArgsRest(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"conf/ci.xml": "<settings/>"})
+	env := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml "x y" -Dq=it\'s $(cmd)`, "OPTS": "-B -s"}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: "4.0.0-rc-4", goos: "linux"}
+	got := mavenSettingsFiles(true, dir, t.TempDir(), env)
+	want := filepath.Join(dir, "conf", "ci.xml")
+	if got.user != want || !slices.Equal(got.args, []string{"-s", want}) {
+		t.Errorf("user %q args %q, want %q", got.user, got.args, want)
+	}
+	if w := `'-B' 'x y' '-Dq=it'\''s' $(cmd)`; got.rest != w {
+		t.Errorf("rest %s, want %s", got.rest, w)
 	}
 }

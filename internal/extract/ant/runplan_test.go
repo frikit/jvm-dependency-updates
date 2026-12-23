@@ -2,11 +2,15 @@ package ant
 
 import (
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
+	"fmt"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"time"
 )
 
 // The cases were run with Ant 1.10.15, Ivy 2.5.3 and HttpClient 4.5.14
@@ -216,5 +220,348 @@ func TestIvyPlanSkipsTargetThatDoesNotRun(t *testing.T) {
 	build := planProject(``, `<target name="a" if="not.set">`+hcDef+ivyUse+`</target><target name="b">`+jdkDef+ivyUse+`</target>`)
 	if got, _ := planClient(t, build, nil); got != model.ClientIvy {
 		t.Errorf("client %q", got)
+	}
+}
+
+// An Ivy task outside targets runs as Ant reads the files, before any
+// target: a definition outside targets after it, also one in a file
+// imported after it, comes too late for it (#115).
+func TestIvyPlanTopLevelUse(t *testing.T) {
+	const resolve = `<ivy:resolve inline="true" organisation="a" module="b" revision="1"/>`
+	importHC := `<project name="other" xmlns:ivy="antlib:org.apache.ivy.ant">` + hcDef + `</project>`
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		want  string
+	}{
+		{"a definition after the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+hcDef+`<target name="r">`+ivyUse+`</target>`)}, model.ClientIvy},
+		{"a definition before the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+hcDef+resolve+`<target name="r"/>`)}, model.ClientIvyHTTPClient},
+		{"a file imported after the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+`<import file="other.xml"/><target name="r">`+ivyUse+`</target>`), "other.xml": importHC}, model.ClientIvy},
+		{"a file imported before the task", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+`<import file="other.xml"/>`+resolve+`<target name="r"/>`), "other.xml": importHC}, model.ClientIvyHTTPClient},
+		{"a definition in a target", map[string]string{"build.xml": planProject(`default="r"`,
+			jdkDef+resolve+`<target name="r">`+hcDef+ivyUse+`</target>`)}, model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(noClasspath)
+			dir := t.TempDir()
+			tc.files["ivy.xml"] = planIvyXML
+			write(t, dir, tc.files)
+			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := module(t, got, "ivy").Repositories[0].Client; c != tc.want {
+				t.Errorf("client %q, want %q", c, tc.want)
+			}
+		})
+	}
+}
+
+// Ivy's definition is the last that registers the task the build uses, by
+// its name and namespace, not the last that defines Ivy's resolve task
+// (observed with Ant 1.10.15 and Ivy 2.5.3) (#115).
+func TestIvyPlanTaskName(t *testing.T) {
+	for _, tc := range []struct {
+		name, build, want string
+	}{
+		{"another name after Ivy's namespace", planProject(`default="r"`,
+			jdkDef+`<taskdef name="hcresolve" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar:lib/httpclient.jar"/>`+
+				`<target name="r">`+ivyUse+`</target>`), model.ClientIvy},
+		{"the task of that name", planProject(`default="r"`,
+			jdkDef+`<taskdef name="hcresolve" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar:lib/httpclient.jar"/>`+
+				`<target name="r"><hcresolve/></target>`), model.ClientIvyHTTPClient},
+		{"another namespace", `<project default="r" xmlns:ivy="antlib:org.apache.ivy.ant" xmlns:x="urn:x">` +
+			`<taskdef name="resolve" uri="urn:x" classname="org.apache.ivy.ant.IvyResolve" classpath="lib/ivy.jar"/>` + hcDef +
+			`<target name="r"><x:resolve/></target></project>`, model.ClientIvy},
+		{"an antlib in another namespace", `<project default="r" xmlns:x="urn:x">` +
+			`<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="urn:x" classpath="lib/ivy.jar:lib/httpclient.jar"/>` + jdkDef +
+			`<target name="r"><x:resolve/></target></project>`, model.ClientIvyHTTPClient},
+		{"an antlib in the default namespace", `<project default="r">` +
+			`<taskdef resource="org/apache/ivy/ant/antlib.xml" classpath="lib/ivy.jar"/>` + hcDef +
+			`<target name="r"><resolve/></target></project>`, model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got, _ := planClient(t, tc.build, nil); got != tc.want {
+				t.Errorf("client %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The warning runs the target as Ant would before the default ones: when
+// that changes nothing, it says nothing (#115).
+func TestIvyLoaderRunByNameSimulated(t *testing.T) {
+	const (
+		shared = `<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" loaderref="L" classpath="lib/ivy.jar:lib/httpclient.jar"/>`
+		jdk    = `<typedef name="x" classname="com.example.X" loaderref="L" classpath="lib/ivy.jar"/>`
+		hc     = `<typedef name="y" classname="com.example.Y" loaderref="L" classpath="lib/ivy.jar:lib/httpclient.jar"/>`
+		r      = `<target name="r">` + shared + ivyUse + `</target>`
+	)
+	for _, tc := range []struct {
+		name, body string
+		warn       bool
+	}{
+		{"made at the top level", hc + `<target name="other">` + jdk + `</target>` + r, false},
+		{"a target that is disabled", `<target name="other" if="not.set">` + jdk + `</target>` + r, false},
+		{"its depends make the loader first", `<target name="init">` + hc + `</target><target name="other" depends="init">` + jdk + `</target>` + r, false},
+		{"its depends make it with another client", `<target name="init">` + jdk + `</target><target name="other" depends="init">` + hc + `</target>` + r, true},
+		{"made first by the target", `<target name="other">` + jdk + `</target>` + r, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, warnings := planClient(t, planProject(`default="r"`, tc.body), nil)
+			warned := false
+			for _, w := range warnings {
+				warned = warned || strings.Contains(w, "Ant does not run that target by default")
+			}
+			if warned != tc.warn {
+				t.Errorf("warnings %q, want the warning: %v", warnings, tc.warn)
+			}
+		})
+	}
+}
+
+// ant.reuse.loader and Ant's other properties also come from -D in
+// ANT_ARGS (also -Dname value) and from the JVM's system properties
+// (ANT_OPTS, JAVA_TOOL_OPTIONS), any value counting; ANT_OPTS and ANT_ARGS
+// also from Ant's rc files (observed with Ant 1.10.15 and Ivy 2.5.3: each
+// of these made the class path's first loader Ivy's) (#115).
+func TestIvyLoaderReuseFromEnvironment(t *testing.T) {
+	const body = `<path id="cp"><pathelement location="lib/ivy.jar"/></path>` +
+		`<typedef name="x" classname="com.example.X" classpathref="cp"/>` +
+		`<target name="r"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpathref="cp"><classpath><pathelement location="lib/httpclient.jar"/></classpath></taskdef>` + ivyUse + `</target>`
+	rcFile := ".antrc"
+	if runtime.GOOS == "windows" {
+		rcFile = "antrc_pre.bat"
+	}
+	for _, tc := range []struct {
+		name string
+		env  map[string]string
+		rc   string
+		want string
+	}{
+		{"not set", nil, "", model.ClientIvyHTTPClient},
+		{"ANT_ARGS", map[string]string{"ANT_ARGS": "-Dant.reuse.loader=false"}, "", model.ClientIvy},
+		{"ANT_ARGS, the value apart", map[string]string{"ANT_ARGS": "-emacs -Dant.reuse.loader x"}, "", model.ClientIvy},
+		{"ANT_OPTS", map[string]string{"ANT_OPTS": "-Dant.reuse.loader"}, "", model.ClientIvy},
+		{"JAVA_TOOL_OPTIONS", map[string]string{"JAVA_TOOL_OPTIONS": "-Dant.reuse.loader=1"}, "", model.ClientIvy},
+		{"ANT_OPTS from the rc file", nil, "ANT_OPTS=-Dant.reuse.loader=true", model.ClientIvy},
+		{"ANT_ARGS from the rc file", nil, "ANT_ARGS=-Dant.reuse.loader=true", model.ClientIvy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			home := filepath.Join(dir, "home")
+			if tc.rc != "" {
+				text := tc.rc + "\n"
+				if runtime.GOOS == "windows" {
+					text = "set " + text
+				}
+				write(t, home, map[string]string{rcFile: text})
+			}
+			env := map[string]string{"HOME": home, "USERPROFILE": home, "ANT_HOME": filepath.Join(dir, "anthome")}
+			for k, v := range tc.env {
+				env[k] = v
+			}
+			write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, body), "ivy.xml": planIvyXML})
+			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
+			lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+			t.Cleanup(noClasspath)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := module(t, got, "ivy").Repositories[0].Client; c != tc.want {
+				t.Errorf("client %q, want %q", c, tc.want)
+			}
+		})
+	}
+}
+
+// -lib in an ANT_ARGS that ~/.antrc sets counts for Ant's class path, and
+// a line of the file jvmup cannot read is warned about (#115).
+func TestAntrcClassPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell rc file")
+	}
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	write(t, home, map[string]string{".antrc": "ANT_ARGS=\"-lib " + filepath.Join(dir, "extra") + "\"\ncase x in *) ANT_OPTS=-Dx ;; esac\n"})
+	write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, `<target name="r">`+jdkDef+ivyUse+`</target>`), "ivy.xml": planIvyXML})
+	writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
+	writeJar(t, filepath.Join(dir, "extra", "httpclient.jar"), httpClient...)
+	env := map[string]string{"HOME": home, "ANT_HOME": filepath.Join(dir, "anthome")}
+	lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+	t.Cleanup(noClasspath)
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// HttpClient on Ant's own class path, which the -lib adds, is found
+	// from Ivy's loader, whose parent that is.
+	if c := module(t, got, "ivy").Repositories[0].Client; c != model.ClientIvyHTTPClient {
+		t.Errorf("client %q", c)
+	}
+	warned := false
+	for _, w := range got.Warnings {
+		warned = warned || strings.Contains(w, "~/.antrc line 2")
+	}
+	if !warned {
+		t.Errorf("warnings %q", got.Warnings)
+	}
+}
+
+// Ant expands a <property>'s value when it sets the property, with the
+// properties set by then, and keeps it: outside targets those set before
+// it outside targets, in a target those set when the target runs; a
+// reference to a property set later stays as written (observed with Ant
+// 1.10.15 and <echo>) (#115).
+func TestPropertyExpandedWhenSet(t *testing.T) {
+	for _, tc := range []struct{ depends, want string }{
+		{"x,y", model.ClientIvyHTTPClient},
+		{"y,x", model.ClientIvy},
+	} {
+		build := planProject(`default="r"`, `<target name="x"><property name="hc" value="lib/httpclient.jar"/></target>`+
+			`<target name="y"><property name="cp" value="lib/ivy.jar:${hc}"/></target>`+
+			`<target name="r" depends="`+tc.depends+`"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`)
+		if got, _ := planClient(t, build, nil); got != tc.want {
+			t.Errorf("depends %s: client %q, want %q", tc.depends, got, tc.want)
+		}
+	}
+	// Outside targets: a property of a target, or one set later, is not set
+	// yet.
+	build := planProject(`default="r"`, `<target name="x"><property name="hc" value="lib/httpclient.jar"/></target>`+
+		`<property name="cp" value="lib/ivy.jar:${hc}"/><property name="late" value="${later}"/><property name="later" value="lib/httpclient.jar"/>`+
+		`<target name="r" depends="x"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}:${late}"/>`+ivyUse+`</target>`)
+	if got, _ := planClient(t, build, nil); got != model.ClientIvy {
+		t.Errorf("outside targets: client %q", got)
+	}
+	// A dependency's version names a property whose value names one set
+	// later: it stays unresolved.
+	dir := t.TempDir()
+	write(t, dir, map[string]string{"build.xml": `<project xmlns:resolver="antlib:org.apache.maven.resolver.ant">` +
+		`<property name="v" value="${version}"/><property name="version" value="1.0"/>` +
+		`<resolver:resolve><dependencies><dependency groupId="com.example" artifactId="lib" version="${v}"/></dependencies></resolver:resolve></project>`})
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := module(t, got, "build.xml").Dependencies[0]; d.UncheckedReason != "unresolved property ${version}" {
+		t.Errorf("dependency %+v", d)
+	}
+}
+
+// A property file's values are expanded as Ant loads it, with the
+// properties set by then and the file's own, and its path too (observed
+// with Ant 1.10.15 and <echo>) (#115).
+func TestPropertyFileExpandedWhenLoaded(t *testing.T) {
+	dep := `<resolver:resolve><dependencies><dependency groupId="com.example" artifactId="lib" version="${v}"/></dependencies></resolver:resolve>`
+	for _, tc := range []struct {
+		name, build, props, want, unresolved string
+	}{
+		{name: "a property set before", build: `<property name="a" value="1"/><property name="v" value="${a}.0"/>`, want: "1.0"},
+		{name: "file: one set before and its own", build: `<property name="a" value="1"/><property file="a.properties"/>`,
+			props: "w=${a}.2\nv=${w}.3\n", want: "1.2.3"},
+		{name: "file: one set later", build: `<property file="a.properties"/><property name="later" value="1.0"/>`,
+			props: "v=${later}\n", unresolved: "unresolved property ${later}"},
+		{name: "file: its path names one set later", build: `<property file="${d}/a.properties"/><property name="d" value="."/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "2.0"},
+		{name: "file: its path names one set in a target", build: `<target name="x"><property name="d" value="."/></target><property file="${d}/a.properties"/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "2.0"},
+		{name: "file: its path names one set before", build: `<property name="d" value="."/><property file="${d}/a.properties"/><property name="v" value="2.0"/>`,
+			props: "v=1.0\n", want: "1.0"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			files := map[string]string{"build.xml": `<project xmlns:resolver="antlib:org.apache.maven.resolver.ant">` + tc.build + dep + `</project>`}
+			if tc.props != "" {
+				files["a.properties"] = tc.props
+			}
+			write(t, dir, files)
+			got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := module(t, got, "build.xml").Dependencies[0]
+			if d.Version != tc.want && tc.want != "" || d.UncheckedReason != tc.unresolved {
+				t.Errorf("version %q (%s), want %q (%s)", d.Version, d.UncheckedReason, tc.want, tc.unresolved)
+			}
+		})
+	}
+}
+
+// Ivy expands a variable's value again, also one Ant set with a reference
+// it could not resolve then (observed with Ant 1.10.15 and Ivy 2.5.3: <echo>
+// showed the reference, Ivy's requests the expanded URL) (#115).
+func TestIvyExpandsAntValuesAgain(t *testing.T) {
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml":       `<project><property name="repo" value="${ivy.repo.root}/m2/"/></project>`,
+		"ivysettings.xml": `<ivysettings><property name="ivy.repo.root" value="https://repo.example.com"/><resolvers><ibiblio name="r" m2compatible="true" root="${repo}"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+		"ivy.xml":         planIvyXML,
+	})
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if u := urls(module(t, got, "ivy").Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/" {
+		t.Errorf("repositories %q", u)
+	}
+}
+
+// A password set with -D in ANT_ARGS, also from an rc file, or in the JVM's
+// options is a build property: it is kept out of the output (#115).
+func TestAntDefinesRedacted(t *testing.T) {
+	t.Cleanup(redact.ForgetSecrets)
+	dir := t.TempDir()
+	home := filepath.Join(dir, "home")
+	rcFile, text := ".antrc", "ANT_ARGS=-Drepo.password=rc-secret-71\n"
+	if runtime.GOOS == "windows" {
+		rcFile, text = "antrc_pre.bat", "set "+text
+	}
+	write(t, home, map[string]string{rcFile: text})
+	write(t, dir, map[string]string{"build.xml": `<project/>`, "ivy.xml": planIvyXML})
+	env := map[string]string{"HOME": home, "USERPROFILE": home, "ANT_HOME": filepath.Join(dir, "anthome"), "JAVA_TOOL_OPTIONS": "-Dproxy.password=jvm-secret-72"}
+	lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
+	t.Cleanup(noClasspath)
+	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{}); err != nil {
+		t.Fatal(err)
+	}
+	if got := redact.Values("rc-secret-71 jvm-secret-72"); strings.Contains(got, "secret") {
+		t.Errorf("not redacted: %s", got)
+	}
+}
+
+// A property file whose values name each other many times over is read
+// quickly, and Ivy takes the value Ant set, expanding only what is left in
+// it (#115).
+func TestPropertyFileFrozen(t *testing.T) {
+	var text strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&text, "p%d=${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}\n", i, i+1, i+1, i+1, i+1, i+1, i+1, i+1, i+1)
+	}
+	text.WriteString("p30=x\nloop=${loop}\n")
+	dir := t.TempDir()
+	write(t, dir, map[string]string{
+		"build.xml":       `<project><property name="base" value="https://repo.example.com"/><property file="a.properties"/></project>`,
+		"a.properties":    text.String() + "repo=${base}/m2/${tail}\n",
+		"ivysettings.xml": `<ivysettings><property name="base" value="https://other.example.com" override="true"/><property name="tail" value="t/"/><resolvers><ibiblio name="r" m2compatible="true" root="${repo}"/></resolvers><settings defaultResolver="r"/></ivysettings>`,
+		"ivy.xml":         planIvyXML,
+	})
+	start := time.Now()
+	got, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
+	if u := urls(module(t, got, "ivy").Repositories); len(u) != 1 || u[0] != "https://repo.example.com/m2/t/" {
+		t.Errorf("repositories %q", u)
 	}
 }
