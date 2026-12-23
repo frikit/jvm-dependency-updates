@@ -1504,10 +1504,27 @@ coordinates are checked.
   when the target runs, so a reference to a property set later stays as
   written (`${name}`, unresolved). The path of a `<property file>` in a
   target is expanded, and the file read, when the target runs, also with
-  a property that a target written later but run first sets. When Ant runs
-  an Ivy task by default, `ivysettings.xml` and `ivy.xml` see the
-  properties of the targets of that run, in the order they run, not those
-  of a target that does not run; what the settings set stays Ivy's. Ivy expands such a value again in
+  a property that a target written later but run first sets. The file of
+  a `<property file>`, of Ivy's `<settings>` or `<configure>` and of a
+  `<dependencies file>` is found against the project's `basedir` (a
+  `-Dbasedir` in `ANT_ARGS` winning over `<project basedir>`), also in a
+  file imported from another folder. The Ivy settings file is that of the
+  first `<settings>` or `<configure>` that runs, else of the first
+  written; when it names a property that is not set or does not exist,
+  Ivy fails, and jvmup warns and looks up no repository for `ivy.xml`. An inline dependency (Ivy's or
+  Maven Resolver's) sees the properties set when its task runs: in a
+  target, those of the targets that ran before it in the default run
+  (in the run of its own target when the default run does not run it)
+  and those set before it in its target; outside targets, those set
+  before it there. When Ant runs an Ivy task by default,
+  `ivysettings.xml` sees the properties set when the first Ivy task that
+  loads the settings runs (a `<settings>` only declares them, the first
+  task that uses them loads them; `<configure>` loads them at once), and
+  `ivy.xml` those set when the first task that reads it runs (`resolve`,
+  `info`, and the tasks that resolve it when no resolve ran before them;
+  not a resolve of nested dependencies or of another file),
+  not those of a later target or of a target that does not run; what the
+  settings set stays Ivy's. Ivy expands such a value again in
   `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
   `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
   properties too, the first winning over every other.
@@ -2383,24 +2400,43 @@ matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
 The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
 `eval`: the shell reads it as a command line, quotes and backslashes
-removed, `$NAME` and `${NAME}` replaced, an unquoted expansion split at
+removed, a leading `~` or `~/` replaced by `HOME`, `$NAME` and `${NAME}`
+replaced, also with the operators every `sh` reads (`${NAME:-word}`,
+`${NAME-word}`, `:=` and `=`, which also set it for later words, `:+` and
+`+`, `${#NAME}`, and `#`, `##`, `%` and `%%`, which remove a matching
+prefix or suffix; the word is expanded only when it is used), `$?` (0)
+and `$!` (empty), an unquoted expansion split at
 white space, and file name patterns expanded, where only an unquoted `*`,
 `?` or `[` makes one (`"$HOME"/conf/*.xml` is a pattern,
 `conf/"*".xml` and `"$P"` are not), and `[!...]` matches what the class
 does not hold, as in every unquoted `MAVEN_ARGS` above. The variables are those of the
 script's own shell: the environment, every variable the rc files set,
 also one they do not export (`CONF=/etc/maven` followed by
-`MAVEN_ARGS='-s $CONF/settings.xml'`), and the script's
-`MAVEN_PROJECTBASEDIR` and `MAVEN_HOME` (the installation that runs, or
-that of the `mvn` on `PATH`, its links followed). A password-like `-D`
+`MAVEN_ARGS='-s $CONF/settings.xml'`), and the variables the script
+sets after reading them: `MAVEN_PROJECTBASEDIR`, `MAVEN_HOME` (the
+installation that runs, or that of the `mvn` on `PATH`, its links
+followed), `CLASSWORLDS_CONF`, `LAUNCHER_JAR`, `JAVACMD` (from
+`JAVA_HOME`, else the `java` on `PATH`), `LAUNCHER_CLASS`,
+`MAVEN_MAIN_CLASS`, `cygwin`, `mingw`, and `MAVEN_OPTS` with the space
+the script adds when there is no `.mvn/jvm.config`. A password-like `-D`
 value that the `eval` gives `MAVEN_ARGS` is masked in the output. jvmup does the same, keeping a
-word with command substitution or another expansion as written. A
+word it cannot evaluate as written, whole, up to where the shell ends it:
+one with command substitution, a positional parameter (`$1`, `$@`, `$#`:
+the arguments jvmup runs Maven with, which differ between its runs and
+hold the `-s` read from `MAVEN_ARGS` itself), `MAVEN_OPTS` with a
+`.mvn/jvm.config`, or a form only some shells read (`${NAME:1:2}`). A
 `${...}` that is no shell expansion, such as Maven's
 `${session.topDirectory}` unquoted or in double quotes, makes the shell
-stop with "bad substitution" before Maven starts; jvmup warns, naming the
-`${...}` alone, and reads the argument as written (write it in single quotes, or as `\${...}`)
-(observed with the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a
-`java` that printed its arguments).
+stop with "bad substitution" before Maven starts, and so does
+`${NAME:?word}` (or `${NAME?word}`) when `NAME` is not set (or empty);
+jvmup warns, naming the `${...}` alone, and reads the argument as written
+(write a Maven `${...}` in single quotes, or as `\${...}`) (observed with
+the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a `java` that
+printed its arguments, the operators under macOS's `sh` and `dash`).
+That script also puts its own arguments through the `eval`, in double
+quotes, so when the settings path holds `$`, `` ` ``, `"` or `\`, jvmup
+leaves the `-s` and `-gs` options in `MAVEN_ARGS`, single-quoted, rather
+than passing them as arguments of their own.
 
 #### How `.mvn/maven.config` is read
 

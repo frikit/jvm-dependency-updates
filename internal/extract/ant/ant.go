@@ -41,7 +41,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if err != nil {
 		return nil, err
 	}
-	b := &build{props: &props{}, visited: map[string]bool{}, managed: map[string]bool{}, repoDefs: map[string]located{}, paths: map[string]located{}, basedir: root}
+	b := &build{props: &props{}, visited: map[string]bool{}, repoDefs: map[string]located{}, paths: map[string]located{}, basedir: root, root: root}
 	buildFile := filepath.Join(root, "build.xml")
 	// The -D options of ANT_ARGS are user properties, which win over every
 	// other; then the JVM's system properties (ANT_OPTS and the JVM's own
@@ -60,6 +60,11 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		redact.Property(k, system[k])
 		b.props.define(k, system[k])
 	}
+	if v, ok := b.props.lookup("basedir", true); ok {
+		// A basedir property of the user's wins over <project basedir>
+		// (ProjectHelper2 in Ant 1.10.15) (#144).
+		b.basedir, b.userBasedir = resolveIn(root, v), true
+	}
 	b.props.define("basedir", root)
 	b.props.define("ant.file", buildFile)
 	if _, err := os.Stat(buildFile); err == nil {
@@ -67,8 +72,8 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, err
 		}
 		b.props.loadLate()
-		for _, f := range b.late {
-			f()
+		if err := b.collect(); err != nil {
+			return nil, err
 		}
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
@@ -76,25 +81,39 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	ivyFile := filepath.Join(root, "ivy.xml")
 	_, ivyErr := os.Stat(ivyFile)
 	if ivyErr == nil || len(b.ivyDeps) > 0 {
-		ivyProps := b.ivyProps()
-		ivyProps.ivy = true
-		settings := &ivySettings{props: ivyProps, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
-		settingsFile := b.ivySettings
-		if settingsFile == "" {
+		settingsProps, xmlProps, order := b.ivyProps()
+		settingsProps.ivy = true
+		settings := &ivySettings{props: settingsProps, visited: map[string]bool{}, skipCredentials: opts.SkipBuildConfig}
+		settingsFile, unresolved := b.ivySettingsFile(order)
+		named := settingsFile != ""
+		if !named {
 			settingsFile = filepath.Join(root, "ivysettings.xml")
 		}
-		if _, err := os.Stat(settingsFile); err == nil {
+		_, statErr := os.Stat(settingsFile)
+		switch {
+		case named && unresolved != "":
+			// Ivy fails on the file it cannot find: no repository is
+			// looked up, rather than Maven Central (#144).
+			b.warnings = append(b.warnings, fmt.Sprintf("the Ivy settings file %s names %s, which is not set when Ivy loads it; Ivy's repositories are not looked up", settingsFile, unresolved))
+		case named && statErr != nil:
+			b.warnings = append(b.warnings, fmt.Sprintf("the Ivy settings file %s does not exist; Ivy's repositories are not looked up", settingsFile))
+		case statErr == nil:
 			if err := settings.read(settingsFile); err != nil {
 				return nil, err
 			}
-		} else {
+		default:
 			// Ivy's built-in settings resolve from Maven Central.
 			settings.repos = []model.Repository{model.MavenCentral}
 		}
 		// Settings come first: their properties can be used in ivy.xml.
 		var deps []model.Dependency
 		if ivyErr == nil {
-			if deps, err = readIvy(ivyFile, ivyProps); err != nil {
+			if xmlProps == nil {
+				xmlProps = settings.props
+			} else {
+				xmlProps = withSettings(xmlProps, settings.props)
+			}
+			if deps, err = readIvy(ivyFile, xmlProps); err != nil {
 				return nil, err
 			}
 		}
@@ -123,13 +142,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	return p, nil
 }
 
-// ivyProps are the properties Ivy reads its settings and ivy.xml with:
-// when Ant runs an Ivy task by default (plan), those set once the targets
-// of that run have run, in that order, so that a target that does not run
-// sets nothing; else every property jvmup read. A copy, so that what Ivy's
+// ivyProps are the properties Ivy reads its settings with, and those it
+// reads ivy.xml with (nil when they are the same: then with what the
+// settings set too). When Ant runs an Ivy task by default (plan), those set
+// by then in that run (ivyViews), so that a target that does not run sets
+// nothing; else every property jvmup read. Copies, so that what Ivy's
 // settings set stays out of the build's own properties, which decide Ivy's
 // class loader (#132).
-func (b *build) ivyProps() *props {
+func (b *build) ivyProps() (settings, xml *props, order []*target) {
 	pl, ok := b.plan()
 	order, reached := pl.order, ok && pl.reached
 	if !reached {
@@ -137,15 +157,173 @@ func (b *build) ivyProps() *props {
 		order, reached = b.ivyRun()
 	}
 	if !reached {
-		return &props{sources: slices.Clone(b.props.sources), read: b.props.read}
+		return &props{sources: slices.Clone(b.props.sources), read: b.props.read}, nil, nil
+	}
+	settings, xml = b.ivyViews(order)
+	return settings, xml, order
+}
+
+// ivySettingsFile is the Ivy settings file that the run whose targets are
+// order names: that of the first <settings> or <configure> that runs,
+// outside targets first, then in the targets that run (their if and unless
+// holding), else that of the first written; resolved against the basedir,
+// as <property file> (#144). unresolved is the first ${...} its path
+// leaves; "" when no element names one.
+func (b *build) ivySettingsFile(order []*target) (path, unresolved string) {
+	if len(b.settingsDecls) == 0 {
+		return "", ""
+	}
+	pick := b.settingsDecls[0]
+	found := false
+	for _, d := range b.settingsDecls {
+		if b.enclosingTarget(d) == nil {
+			pick, found = d, true
+			break
+		}
 	}
 	var ran []*node
 	for _, t := range order {
-		if holds(t.n, b.props.ran(ran, nil, 0)) {
-			ran = append(ran, t.n)
+		if found {
+			break
+		}
+		if !holds(t.n, b.props.ran(ran, nil, 0)) {
+			continue
+		}
+		for _, d := range b.settingsDecls {
+			if b.enclosingTarget(d) == t {
+				pick, found = d, true
+				break
+			}
+		}
+		ran = append(ran, t.n)
+	}
+	v, unresolved := b.viewAt(pick).expand(pick.attr("file"))
+	return b.resolve(v), unresolved
+}
+
+// Of the tasks of Ivy's antlib (Ivy 2.5.3 sources), ivyNotLoading do not
+// load Ivy's settings: <settings> only declares them, the first task that
+// uses them loads them (observed with Ant 1.10.15 and Ivy 2.5.3), and the
+// others are no IvyTask; ivyReadingIvyXML read the build's ivy.xml: resolve,
+// info, and the tasks that resolve it when no resolve ran before them
+// (IvyPostResolveTask). A task under another name counts as both.
+var (
+	ivyNotLoading    = strings.Fields(`settings addpath extract workspaceresolver`)
+	ivyReadingIvyXML = strings.Fields(`resolve info retrieve cachepath cachefileset artifactproperty artifactreport
+		buildobr dependencytree checkdepsupdate fixdeps`)
+)
+
+// ivyViews are the properties set, in the run whose targets are order,
+// when the first Ivy task that loads Ivy's settings runs (ivyNotLoading;
+// <configure> loads them at once, observed with Ant 1.10.15 and Ivy
+// 2.5.3), and when the first that reads ivy.xml (ivyReadingIvyXML; not an
+// inline resolve) runs, nil when that is the same task: what runs later
+// sets nothing for them. Ivy reads the build's properties as each task
+// runs (observed with Ant 1.10.15 and Ivy 2.5.3: a second resolve saw a
+// property set after the first), so a later resolve may see more. Tasks
+// outside targets run first, as Ant reads the files, with the properties
+// set before them there. Without such a task, those of the whole run
+// (#144).
+func (b *build) ivyViews(order []*target) (settings, xml *props) {
+	// A task name is Ivy's once a definition that registers it ran before
+	// it (definedNames.ivyUse).
+	var defs []*node
+	for _, d := range b.taskdefs {
+		if ivy, _ := ivyDefinition(d.n); ivy {
+			defs = append(defs, d.n)
 		}
 	}
-	return b.props.ran(ran, nil, 0)
+	isIvy := func(n *node, ranBefore func(d *node) bool) bool {
+		if runsAs(n) != n {
+			return false
+		}
+		if ivyNamespace(n) || n.attr("inline") == "true" {
+			return true
+		}
+		for _, d := range defs {
+			if ranBefore(d) && slices.Contains(registers(d, b.props), taskName{n.space, n.name}) {
+				return true
+			}
+		}
+		return false
+	}
+	antlib := func(n *node) bool { return slices.Contains(ivyAntlibTasks, n.name) }
+	// readsIvyXML: not a resolve of nested dependencies, which make a
+	// module of their own, nor of another file (IvyResolve in Ivy 2.5.3).
+	readsIvyXML := func(n *node) bool {
+		for _, c := range n.children {
+			if c.name == "dependency" {
+				return false
+			}
+		}
+		if f := n.attr("file"); f != "" {
+			v, _ := b.props.expand(f)
+			return b.resolve(v) == filepath.Join(b.root, "ivy.xml")
+		}
+		return true
+	}
+	visit := func(n *node, view func() *props) bool {
+		loads := settings == nil && !(antlib(n) && slices.Contains(ivyNotLoading, n.name))
+		reads := xml == nil && n.attr("inline") != "true" && (!antlib(n) || slices.Contains(ivyReadingIvyXML, n.name)) && readsIvyXML(n)
+		switch {
+		case loads && reads:
+			settings = view()
+			return true // the same view: xml stays nil
+		case loads:
+			settings = view()
+		case reads:
+			xml = view()
+		}
+		return settings != nil && xml != nil
+	}
+	var tasks []*node
+	for n, i := range b.seq {
+		if topLevel(n) && isIvy(n, func(d *node) bool { return b.enclosingTarget(d) == nil && b.seq[runsAs(d)] < i }) {
+			tasks = append(tasks, n)
+		}
+	}
+	slices.SortFunc(tasks, func(x, y *node) int { return b.seq[x] - b.seq[y] })
+	for _, n := range tasks {
+		if visit(n, func() *props { return b.props.before(b.seq[n]) }) {
+			return settings, xml
+		}
+	}
+	var ran []*node
+	for _, t := range order {
+		if !holds(t.n, b.props.ran(ran, nil, 0)) {
+			continue
+		}
+		done := false
+		var walk func(n *node)
+		walk = func(n *node) {
+			for _, c := range n.children {
+				if done {
+					return
+				}
+				if isIvy(c, func(d *node) bool {
+					own := b.enclosingTarget(d)
+					return own == nil || slices.Contains(ran, own.n) || own == t && d.offset < c.offset
+				}) {
+					done = visit(c, func() *props { return b.props.ran(ran, t.n, c.offset) })
+					continue
+				}
+				walk(c)
+			}
+		}
+		walk(t.n)
+		if done {
+			return settings, xml
+		}
+		ran = append(ran, t.n)
+	}
+	all := b.props.ran(ran, nil, 0)
+	if settings == nil {
+		return all, nil
+	}
+	if xml == nil {
+		xml = all
+	}
+	return settings, xml
 }
 
 // ivyRun is the order of the targets Ant runs by default when an Ivy task
@@ -206,16 +384,16 @@ func dedupe(repos []model.Repository) []model.Repository {
 
 // build collects what build.xml and the files it imports declare.
 type build struct {
-	props       *props
-	visited     map[string]bool
-	deps        []model.Dependency // Maven Resolver Ant Tasks / maven-ant-tasks
-	ivyDeps     []model.Dependency // inline Ivy tasks
-	managed     map[string]bool
-	boms        []string
-	repoDefs    map[string]located // remoterepo(s) by id
-	tasks       []located          // resolve tasks
-	ivySettings string
-	warnings    []string
+	props    *props
+	visited  map[string]bool
+	deps     []model.Dependency // Maven Resolver Ant Tasks / maven-ant-tasks
+	ivyDeps  []model.Dependency // inline Ivy tasks
+	repoDefs map[string]located // remoterepo(s) by id
+	tasks    []located          // resolve tasks
+	// settingsDecls are the <settings> and <configure> elements that name
+	// an Ivy settings file, in the order jvmup read them (ivySettingsFile).
+	settingsDecls []*node
+	warnings      []string
 	// taskdefs are the <taskdef>, <typedef>, <componentdef> and
 	// <scriptdef> elements, and the other elements that may make a shared
 	// loader (the script components and XSLT's classloaderforpath, see
@@ -225,8 +403,13 @@ type build struct {
 	paths    map[string]located
 	// basedir is the folder Ant resolves a task's file names against: the
 	// main build file's <project basedir>, else its folder, also for the
-	// files it imports.
-	basedir string
+	// files it imports; userBasedir is set when a basedir property of the
+	// user's (-D) gives it instead.
+	basedir     string
+	userBasedir bool
+	// root is the folder of the main build file, which holds the ivy.xml
+	// jvmup reads.
+	root string
 	// targets are the targets by name (targets.go), defaultTarget the main
 	// file's <project default>; file is the build file being read.
 	targets       map[string]*target
@@ -247,24 +430,61 @@ type build struct {
 	dynamicNames bool
 	// getenv caches env.
 	getenv func(string) string
-	// late are what reads again, once every property is read, a value in
-	// a target that named a property jvmup had not read then (#132).
-	late []func()
+	// collectors read the dependencies, in the order they are declared,
+	// and the Ivy settings file, once every file is read: with the
+	// properties set when Ant runs the task that holds them (viewAt)
+	// (#132, #144).
+	collectors []func() error
 }
 
-// unresolved reports whether d names a property that was not set.
-func unresolved(d model.Dependency) bool {
-	return strings.HasPrefix(d.UncheckedReason, "unresolved property ")
+// collect runs the collectors.
+func (b *build) collect() error {
+	for _, f := range b.collectors {
+		if err := f(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// viewAt are the properties set when Ant runs the task that holds n:
+// outside targets those set before it there, as Ant reads the files; in a
+// target those of the targets that ran before it and of its own before n.
+// The run is the default target's when it runs n's target (which then
+// holds its if and unless), else that of n's target (ant <target>) (observed with Ant 1.10.15 and Ivy 2.5.3: an
+// inline resolve read the value of the target that ran, not that of a
+// target written first that did not run, nor one set after it) (#144).
+func (b *build) viewAt(n *node) *props {
+	t := b.enclosingTarget(n)
+	if t == nil {
+		return b.props.before(b.seq[runsAs(n)])
+	}
+	runs := func(order []*target) ([]*node, bool) {
+		var ran []*node
+		for _, o := range order {
+			if o == t {
+				return ran, holds(t.n, b.props.ran(ran, nil, 0))
+			}
+			if holds(o.n, b.props.ran(ran, nil, 0)) {
+				ran = append(ran, o.n)
+			}
+		}
+		return nil, false
+	}
+	ran, ok := runs(b.runOrder(b.targets[b.defaultTarget]))
+	if !ok {
+		ran, _ = runs(b.runOrder(t))
+	}
+	return b.props.ran(ran, t.n, n.offset)
 }
 
 // inlineIvy adds an Ivy dependency of n that ivyDependency reads from
-// group, name, rev and conf; in a target, one that names a property not
-// read yet is read again once every property is (#132).
+// group, name, rev and conf, once every file is read (viewAt).
 func (b *build) inlineIvy(file string, n *node, group, name, rev, conf string) {
-	b.ivyDeps = append(b.ivyDeps, ivyDependency(file, n.line, group, name, rev, conf, b.props))
-	if i := len(b.ivyDeps) - 1; n.within("target") && unresolved(b.ivyDeps[i]) {
-		b.late = append(b.late, func() { b.ivyDeps[i] = ivyDependency(file, n.line, group, name, rev, conf, b.props) })
-	}
+	b.collectors = append(b.collectors, func() error {
+		b.ivyDeps = append(b.ivyDeps, ivyDependency(file, n.line, group, name, rev, conf, b.viewAt(n)))
+		return nil
+	})
 }
 
 type located struct {
@@ -285,7 +505,7 @@ func (b *build) read(file string) error {
 	b.file.setPrefix(root.attr("name"))
 	if len(b.visited) == 1 {
 		b.defaultTarget = root.attr("default")
-		if dir := root.attr("basedir"); dir != "" {
+		if dir := root.attr("basedir"); dir != "" && !b.userBasedir {
 			if dir, unresolved := b.props.expand(dir); unresolved == "" {
 				// ${basedir} too (ProjectHelper2 in Ant 1.10.15).
 				b.basedir = resolvePath(file, dir)
@@ -319,7 +539,7 @@ func (b *build) walk(file string, n *node) error {
 			}
 			b.props.seq = b.seq[c] + 1
 			if f := c.attr("file"); f != "" {
-				b.props.addAntFile(f, file)
+				b.props.addAntFile(f, b.basedir)
 			} else if name := c.attr("name"); name != "" {
 				v := c.attr("value")
 				if v == "" {
@@ -354,15 +574,8 @@ func (b *build) walk(file string, n *node) error {
 				b.addTarget(c)
 			}
 		case "settings", "configure":
-			if f := c.attr("file"); f != "" && b.ivySettings == "" && (ivyNamespace(c) || strings.Contains(strings.ToLower(f), "ivy")) {
-				v, unresolved := b.props.expand(f)
-				b.ivySettings = resolvePath(file, v)
-				if unresolved != "" && c.within("target") {
-					b.late = append(b.late, func() {
-						v, _ := b.props.expand(f)
-						b.ivySettings = resolvePath(file, v)
-					})
-				}
+			if f := c.attr("file"); f != "" && (ivyNamespace(c) || strings.Contains(strings.ToLower(f), "ivy")) {
+				b.settingsDecls = append(b.settingsDecls, c)
 				continue
 			}
 		case "dependency":
@@ -372,10 +585,12 @@ func (b *build) walk(file string, n *node) error {
 			continue
 		case "dependencies":
 			if f := c.attr("file"); f != "" {
-				f, _ = b.props.expand(f)
-				if err := b.textFile(resolvePath(file, f)); err != nil {
-					return err
-				}
+				b.collectors = append(b.collectors, func() error {
+					// Against the basedir, as <property file> (#144).
+					p := b.viewAt(c)
+					f, _ := p.expand(f)
+					return b.textFile(b.resolve(f), p)
+				})
 			}
 			if c.attr("pomRef") != "" || c.attr("pomRefId") != "" {
 				b.warn(file, c.line, "dependencies taken from a POM are not read here; check the POM with jvmup --tool maven")
@@ -530,23 +745,19 @@ func (b *build) dependency(file string, n *node) error {
 		}
 	}
 	src, managed, system := &model.Source{File: file, Line: n.line}, n.within("dependencyManagement"), n.attr("systemPath") != ""
-	b.add(c, src, managed, system)
-	if i := len(b.deps) - 1; n.within("target") && unresolved(b.deps[i]) {
-		// Read again once every property is (#132).
-		b.late = append(b.late, func() {
-			b.add(c, src, managed, system)
-			b.deps[i] = b.deps[len(b.deps)-1]
-			b.deps = b.deps[:len(b.deps)-1]
-		})
-	}
+	b.collectors = append(b.collectors, func() error {
+		b.add(c, src, managed, system, b.viewAt(n))
+		return nil
+	})
 	return nil
 }
 
-func (b *build) add(c coords, src *model.Source, managed, system bool) {
+// add adds the dependency c, its properties expanded with p.
+func (b *build) add(c coords, src *model.Source, managed, system bool, p *props) {
 	var bad string
 	for _, f := range []*string{&c.group, &c.artifact, &c.version, &c.typ, &c.scope} {
 		var unresolved string
-		if *f, unresolved = b.props.expand(*f); unresolved != "" && bad == "" {
+		if *f, unresolved = p.expand(*f); unresolved != "" && bad == "" {
 			bad = unresolved
 		}
 	}
@@ -554,10 +765,8 @@ func (b *build) add(c coords, src *model.Source, managed, system bool) {
 	switch {
 	case c.typ == "pom" && c.scope == "import":
 		d.Kind = model.KindBOM
-		b.boms = append(b.boms, c.group+":"+c.artifact)
 	case managed:
 		d.Scope = "dependencyManagement"
-		b.managed[c.group+":"+c.artifact] = true
 	}
 	switch {
 	case bad != "":
@@ -568,25 +777,37 @@ func (b *build) add(c coords, src *model.Source, managed, system bool) {
 	b.deps = append(b.deps, d)
 }
 
-// manage names the owner of every dependency declared without a version.
+// manage names the owner of every dependency declared without a version:
+// the dependencyManagement that names it, else the first BOM, each as the
+// dependencies read it (#144).
 func (b *build) manage() {
+	managed := map[string]bool{}
+	var boms []string
+	for _, d := range b.deps {
+		switch {
+		case d.Kind == model.KindBOM:
+			boms = append(boms, d.Group+":"+d.Artifact)
+		case d.Scope == "dependencyManagement":
+			managed[d.Group+":"+d.Artifact] = true
+		}
+	}
 	for i := range b.deps {
 		d := &b.deps[i]
 		if strings.TrimSpace(d.Version) != "" || d.UncheckedReason != "" {
 			continue
 		}
 		switch {
-		case b.managed[d.Group+":"+d.Artifact]:
+		case managed[d.Group+":"+d.Artifact]:
 			d.ManagedBy = "dependencyManagement"
-		case len(b.boms) > 0:
-			d.ManagedBy = "bom " + b.boms[0]
+		case len(boms) > 0:
+			d.ManagedBy = "bom " + boms[0]
 		}
 	}
 }
 
 // textFile reads <dependencies file="...">: one coords string per line,
-// everything after # is a comment.
-func (b *build) textFile(file string) error {
+// everything after # is a comment; p expands them.
+func (b *build) textFile(file string, p *props) error {
 	data, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		b.warnings = append(b.warnings, "dependencies file not found: "+file)
@@ -605,7 +826,7 @@ func (b *build) textFile(file string) error {
 		if !ok {
 			return fmt.Errorf("%s:%d: bad dependency coordinates %q", file, line, text)
 		}
-		b.add(c, &model.Source{File: file, Line: line}, false, false)
+		b.add(c, &model.Source{File: file, Line: line}, false, false, p)
 	}
 	return s.Err()
 }

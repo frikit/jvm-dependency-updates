@@ -22,6 +22,8 @@ const (
 	jdkDef     = `<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar"/>`
 	hcDef      = `<taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="lib/ivy.jar:lib/httpclient.jar"/>`
 	ivyUse     = `<ivy:settings file="ivysettings.xml"/><ivy:resolve/>`
+	// planSettings resolve from Maven Central.
+	planSettings = `<ivysettings><resolvers><ibiblio name="central" m2compatible="true"/></resolvers><settings defaultResolver="central"/></ivysettings>`
 )
 
 func planProject(attrs, body string) string {
@@ -34,7 +36,8 @@ func planClient(t *testing.T, build string, jars map[string][]string) (string, [
 	t.Helper()
 	t.Cleanup(noClasspath)
 	dir := t.TempDir()
-	write(t, dir, map[string]string{"build.xml": build, "ivy.xml": planIvyXML})
+	// The settings ivyUse names: Ivy fails without them (#144).
+	write(t, dir, map[string]string{"build.xml": build, "ivy.xml": planIvyXML, "ivysettings.xml": planSettings})
 	if jars == nil {
 		jars = map[string][]string{"lib/ivy.jar": ivy26, "lib/httpclient.jar": httpClient}
 	}
@@ -248,7 +251,7 @@ func TestIvyPlanTopLevelUse(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Cleanup(noClasspath)
 			dir := t.TempDir()
-			tc.files["ivy.xml"] = planIvyXML
+			tc.files["ivy.xml"], tc.files["ivysettings.xml"] = planIvyXML, planSettings
 			write(t, dir, tc.files)
 			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
 			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
@@ -367,7 +370,7 @@ func TestIvyLoaderReuseFromEnvironment(t *testing.T) {
 			for k, v := range tc.env {
 				env[k] = v
 			}
-			write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, body), "ivy.xml": planIvyXML})
+			write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, body), "ivy.xml": planIvyXML, "ivysettings.xml": planSettings})
 			writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
 			writeJar(t, filepath.Join(dir, "lib", "httpclient.jar"), httpClient...)
 			lookupEnv = func(n string) (string, bool) { v, ok := env[n]; return v, ok }
@@ -392,7 +395,7 @@ func TestAntrcClassPath(t *testing.T) {
 	dir := t.TempDir()
 	home := filepath.Join(dir, "home")
 	write(t, home, map[string]string{".antrc": "ANT_ARGS=\"-lib " + filepath.Join(dir, "extra") + "\"\ncase x in *) ANT_OPTS=-Dx ;; esac\n"})
-	write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, `<target name="r">`+jdkDef+ivyUse+`</target>`), "ivy.xml": planIvyXML})
+	write(t, dir, map[string]string{"build.xml": planProject(`default="r"`, `<target name="r">`+jdkDef+ivyUse+`</target>`), "ivy.xml": planIvyXML, "ivysettings.xml": planSettings})
 	writeJar(t, filepath.Join(dir, "lib", "ivy.jar"), ivy26...)
 	writeJar(t, filepath.Join(dir, "extra", "httpclient.jar"), httpClient...)
 	env := map[string]string{"HOME": home, "ANT_HOME": filepath.Join(dir, "anthome")}
@@ -577,8 +580,9 @@ func TestPropertyFileInTarget(t *testing.T) {
 	dir := t.TempDir()
 	t.Cleanup(noClasspath)
 	write(t, dir, map[string]string{
-		"build.xml": planProject(`default="r"`, `<target name="r" depends="load"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`+load),
-		"ivy.xml":   `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="${v}"/></dependencies></ivy-module>`,
+		"build.xml":       planProject(`default="r"`, `<target name="r" depends="load"><taskdef resource="org/apache/ivy/ant/antlib.xml" uri="antlib:org.apache.ivy.ant" classpath="${cp}"/>`+ivyUse+`</target>`+load),
+		"ivy.xml":         `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="${v}"/></dependencies></ivy-module>`,
+		"ivysettings.xml": planSettings,
 		// The run reads conf's; other's, which the first target written
 		// that sets d names, gives the JDK's client and another version:
 		// Ivy too reads the properties of the targets that run.
@@ -604,6 +608,7 @@ func TestPropertyFileInTarget(t *testing.T) {
 	write(t, dir, map[string]string{
 		"build.xml":          planProject(`default="r"`, `<target name="r" depends="load">`+ivyUse+`</target>`+load),
 		"ivy.xml":            `<ivy-module version="2.0"><dependencies><dependency org="a" name="b" rev="${v}"/></dependencies></ivy-module>`,
+		"ivysettings.xml":    planSettings,
 		"conf/x.properties":  "v=1.0\n",
 		"other/x.properties": "v=9.9\n",
 	})
