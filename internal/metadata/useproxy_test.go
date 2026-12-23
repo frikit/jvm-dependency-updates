@@ -365,6 +365,77 @@ func TestIvyJDKUseProxyAsWritten(t *testing.T) {
 	}
 }
 
+// Behind a configured HTTP proxy, the host a 305 names gets the request
+// line the proxy got, the whole URL, also when that host answers with
+// another 305; the redirect after it goes through the configured proxy
+// again. The proxy's own credentials go to the configured proxy only
+// (observed with JDK 21 and 25 against logging servers) (#211).
+func TestIvyJDKUseProxyBehindProxy(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "corp")
+	const file = "/m2/g/a/maven-metadata.xml"
+	var mu sync.Mutex
+	var got []string
+	serve := func(name string, answer func(r *http.Request) (status int, loc string)) string {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			mu.Lock()
+			got = append(got, strings.TrimSpace(name+" "+r.RequestURI+" "+r.Host+" "+r.Header.Get("Proxy-Authorization")))
+			mu.Unlock()
+			status, loc := answer(r)
+			switch status {
+			case http.StatusOK:
+				io.WriteString(w, useProxyMetadata)
+				return
+			case http.StatusProxyAuthRequired:
+				w.Header().Set("Proxy-Authenticate", `Basic realm="p"`)
+			default:
+				w.Header().Set("Location", loc)
+			}
+			w.WriteHeader(status)
+		}))
+		t.Cleanup(srv.Close)
+		return srv.URL
+	}
+	second := serve("second", func(*http.Request) (int, string) { return http.StatusFound, "/m2/plain?x=1" })
+	first := serve("first", func(*http.Request) (int, string) { return http.StatusUseProxy, second + "/" })
+	proxy := serve("proxy", func(r *http.Request) (int, string) {
+		switch {
+		case r.Header.Get("Proxy-Authorization") == "":
+			return http.StatusProxyAuthRequired, ""
+		case r.URL.Path == "/m2/plain":
+			return http.StatusOK, ""
+		}
+		return http.StatusUseProxy, first
+	})
+	host, port, err := net.SplitHostPort(strings.TrimPrefix(proxy, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("ANT_OPTS", "")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "sbt", ToolVersion: "1.11.7", Build: &model.BuildConfig{ProxyProperties: model.JVMProperties{
+		"http.proxyHost": host, "http.proxyPort": port, "http.proxyUser": "pu", "http.proxyPassword": "pp"}}})
+	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid:8081/m2/", Client: model.ClientIvy}
+	if vs, err := c.Versions(t.Context(), repo, "g", "a"); err != nil || !slices.Equal(vs, []string{"1.0"}) {
+		t.Errorf("versions %q, %v", vs, err)
+	}
+	const url, at = " http://repo.example.invalid:8081", " repo.example.invalid:8081"
+	auth := " " + basicBytes("pu:pp")
+	want := []string{
+		"proxy" + url + file + at,
+		"proxy" + url + file + at + auth,
+		"first" + url + file + at,
+		"second" + url + file + at,
+		"proxy" + url + "/m2/plain?x=1" + at + auth,
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(got, want) {
+		t.Errorf("requests\n%q\nwant\n%q", got, want)
+	}
+}
+
 // A 305 that is not followed keeps its code and Location.
 func TestRestoreUseProxy(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "http://repo.example/m2/x", nil)

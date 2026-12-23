@@ -277,7 +277,7 @@ func (c *Client) init() {
 		}
 		return nil
 	}
-	c.useProxy = newUseProxyTransport(t)
+	c.useProxy = newUseProxyTransport(t, c.httpProxied)
 	c.http.Transport = routing{c, t}
 	c.http.CheckRedirect = func(req *http.Request, via []*http.Request) (err error) {
 		// coursier's requests follow their redirects one hop at a time
