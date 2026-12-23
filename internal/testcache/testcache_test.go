@@ -460,3 +460,14 @@ func TestEnvWithoutProperties(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+func TestWithoutPropertiesIn(t *testing.T) {
+	opts := `-Xmx1g -Dgradle.user.home="/tmp/My Cache" -D"gradle.user.home"=/mine '-Duser.home=/h' -Duser.homely=x -Dfoo=1`
+	got := WithoutPropertiesIn(opts, "-Dgradle.user.home=", "-Duser.home=")
+	if want := "-Xmx1g -Duser.homely=x -Dfoo=1"; got != want {
+		t.Errorf("%q, want %q", got, want)
+	}
+	if got := WithoutPropertiesIn("-Xmx1g", "-Duser.home="); got != "-Xmx1g" {
+		t.Errorf("%q", got)
+	}
+}

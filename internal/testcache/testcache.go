@@ -178,6 +178,14 @@ func EnvWithoutProperties(properties ...string) map[string]string {
 	return changed
 }
 
+// WithoutPropertiesIn drops the properties named (each "-Dname=") from
+// the JVM options opts, each whole argument as HotSpot reads it (quotes
+// group, and do not hide a name: -D"name"=v), for a variable
+// WithoutProperties does not cover, such as GRADLE_OPTS.
+func WithoutPropertiesIn(opts string, properties ...string) string {
+	return withoutProperties(opts, properties)
+}
+
 // strip drops properties from the developer's JVM options.
 func strip(properties []string, getenv func(string) string, setenv func(string, string) error) {
 	for _, name := range javaOptions {

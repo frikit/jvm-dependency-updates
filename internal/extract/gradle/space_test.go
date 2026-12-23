@@ -30,6 +30,8 @@ func TestIntegrationWrapperInPathWithSpaces(t *testing.T) {
 	if got, _ := gradleCommand(dir, "", runtime.GOOS); got != wrapper {
 		t.Fatalf("command %q, want %q", got, wrapper)
 	}
+	// The tests' Gradle user home (isolateHome) has no distribution.
+	seedWrapper(t, dir, os.Getenv("GRADLE_USER_HOME"))
 	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: os.Stderr})
 	if err != nil {
 		t.Fatal(err)

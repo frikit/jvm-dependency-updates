@@ -459,6 +459,16 @@ func (r routing) base(req *http.Request) (*http.Response, error) {
 // roundTripHop sends one request.
 func (r routing) roundTripHop(req *http.Request) (*http.Response, error) {
 	resp, err := r.roundTrip(req)
+	if err == nil {
+		// A Location may carry userinfo (https://token@host/...), which
+		// net/http sends as Basic when it follows the redirect: masked in
+		// all output, whether followed or not (#140).
+		for _, loc := range resp.Header.Values("Location") {
+			if _, user, pass, ok := redact.SplitUserinfo(loc); ok {
+				redact.Credentials(user, pass)
+			}
+		}
+	}
 	// The JDK's HttpURLConnection, over which Ivy reads, follows a 300
 	// with a Location as it follows a 302 (followRedirect in JDK 21 and
 	// 25; observed with Ant 1.10.15 and Ivy 2.5.3, also for a relative
@@ -1286,12 +1296,17 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// a user without a password is masked itself (a token) (#135).
 	redact.Credentials(cred.Username, cred.Password)
 	if c.coursierLoop(repo) {
-		resp, cred, note, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
+		var unfollowed string
+		resp, cred, note, unfollowed, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
 		if err != nil {
 			return nil, "", err
 		}
 		u = effectiveURL(resp, u)
-		return c.answered(ctx, w, repo, u, resp, cred, note)
+		resp, hint, err = c.answered(ctx, w, repo, u, resp, cred, note)
+		if err == nil && hint == "" && unfollowed != "" {
+			hint = " (" + unfollowed + ")"
+		}
+		return resp, hint, err
 	}
 	held := cred.held()
 	if held {
@@ -1627,8 +1642,8 @@ const maxCoursierHops = 20
 // the same case (coursierCredential.matchesAs); after a redirect, the
 // Location's, or the same for one without a scheme (#120). A redirect
 // coursier does not follow (coursierFollows, redirectTarget) is the
-// answer.
-func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _ string, err error) {
+// answer, and unfollowed says why (unfollowedNote).
+func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _, unfollowed string, err error) {
 	ctx = context.WithValue(ctx, hopsKey{}, true)
 	old := c.settings.oldHops(sc)
 	if !auth.sends() {
@@ -1642,13 +1657,13 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		}
 		redact.Credentials(sent.Username, sent.Password)
 		if resp, err = c.send(ctx, w, u, sent); err != nil {
-			return nil, server{}, "", err
+			return nil, server{}, "", "", err
 		}
 		if to, ok := redirectTarget(resp, u); ok && coursierFollows(scheme, resp.Header.Get("Location")) {
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
 			if hops >= maxCoursierHops {
-				return nil, server{}, "", errors.New("too many redirects")
+				return nil, server{}, "", "", errors.New("too many redirects")
 			}
 			// java.net.URI.resolve keeps the scheme of an absolute
 			// Location as written, and the base's for a relative one.
@@ -1662,7 +1677,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 			continue
 		}
 		if !c.asksForCredentials(resp.StatusCode, sc) {
-			return resp, sent, note, nil
+			return resp, sent, note, unfollowedNote(resp, u, scheme), nil
 		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
@@ -1688,11 +1703,11 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 			// coursier's maxRedirections counts these retries too.
 			io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 			resp.Body.Close()
-			return nil, server{}, "", errors.New("too many redirects")
+			return nil, server{}, "", "", errors.New("too many redirects")
 		}
 		if stop {
 			if sent.sends() {
-				return resp, sent, note, nil
+				return resp, sent, note, "", nil
 			}
 			if auth.sends() && auth.realm != "" && auth.realm != asked {
 				note = heldNote(auth, asked)
@@ -1707,7 +1722,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 					note = c.settings.schemeNote(u, scheme, asked, sc)
 				}
 			}
-			return resp, sent, note, nil
+			return resp, sent, note, "", nil
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
@@ -1752,7 +1767,41 @@ func redirectTarget(resp *http.Response, u *url.URL) (*url.URL, bool) {
 		return nil, false
 	}
 	to.Fragment, to.RawFragment = "", ""
+	// coursier never sends a Location's userinfo, not even after a 401
+	// (observed with scala-cli 1.20.0); net/http would send it as Basic
+	// (#140).
+	to.User = nil
 	return to, true
+}
+
+// unfollowedNote explains resp, the answer to u (whose scheme is written
+// scheme), when it is a redirect that coursier does not follow
+// (coursierFollows, redirectTarget), and is "" for any other answer
+// (#140). Schemes are not secrets.
+func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
+	switch resp.StatusCode {
+	case 301, 302, 303, 304, 307, 308:
+	default:
+		return ""
+	}
+	loc := resp.Header.Get("Location")
+	if loc == "" {
+		return ""
+	}
+	to, err := u.Parse(loc)
+	if err != nil || to.Scheme != "http" && to.Scheme != "https" {
+		return ""
+	}
+	if !coursierFollows(scheme, loc) {
+		if s, ok := uriScheme(loc); ok && s != "http" && s != "https" {
+			return fmt.Sprintf("redirect not followed: coursier follows none to a Location whose scheme is not written in lower case (%s://)", s)
+		}
+		return fmt.Sprintf("redirect not followed: coursier follows none from a URL whose scheme is not written in lower case (%s://)", scheme)
+	}
+	if strings.EqualFold(u.Scheme, "https") && to.Scheme == "http" {
+		return "redirect not followed: coursier follows none from https to http"
+	}
+	return ""
 }
 
 // sentTracker records whether the last request of a lookup sent
@@ -1824,6 +1873,12 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 		var ue *url.Error
 		if errors.As(err, &ue) {
 			err = ue.Err
+		}
+		// A Location net/http cannot parse is quoted whole, userinfo and
+		// all, also one without a scheme (//user:pass@host), which
+		// redactURLs does not find (#140).
+		if strings.HasPrefix(err.Error(), "failed to parse Location header") {
+			err = errors.New("failed to parse the Location header of a redirect")
 		}
 		return nil, err
 	}
