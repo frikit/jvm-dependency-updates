@@ -249,6 +249,10 @@ func isolateMaven(t *testing.T) {
 	for _, k := range []string{"MAVEN_ARGS", "MAVEN_OPTS", "MAVEN_HOME", "M2_HOME", "MAVEN_USER_HOME", "MAVEN_BASEDIR"} {
 		unsetenv(t, k)
 	}
+	// Maven before 3.10 fills ${version} and its like from these.
+	for _, k := range pomFields {
+		unsetenv(t, k)
+	}
 	t.Setenv("PATH", "")
 	t.Setenv("PROGRAMDATA", t.TempDir())
 	old := mavenrcBatchFiles

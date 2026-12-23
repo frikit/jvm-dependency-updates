@@ -161,7 +161,8 @@ type mavenrc struct {
 	read []string
 	tool string
 	// exported are the variables a shell rc file exports (export NAME or
-	// export NAME=value), which reach the programs the script then runs.
+	// export NAME=value): with those the process environment already has,
+	// they reach the programs the script then runs (mavenrcLookupOf).
 	exported map[string]bool
 	// maybe are the variables a line jvmup does not read may set (an
 	// assignment it cannot evaluate, one in a condition, read P, export
@@ -192,6 +193,11 @@ type mavenrc struct {
 	// in order: a line that runs at another time (a function body, a
 	// loop) may read any of them, and jvmup masks each (#188).
 	history map[string][]string
+	// undecided are the texts of the shell rc files whose effect jvmup
+	// cannot tell; anyName is set when one of them runs a command that may
+	// set or export a variable it does not name. mayTouch reads them.
+	undecided []string
+	anyName   bool
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -382,6 +388,27 @@ func shellMaybeSet(line string) []string {
 		}
 	}
 	return out
+}
+
+// anyNameWords are the shell commands that may set, export or unset a
+// variable whose name the file does not spell out.
+var anyNameWords = map[string]bool{"eval": true, "source": true, ".": true, "command": true, "builtin": true}
+
+// mayTouch reports whether a shell rc file whose effect jvmup cannot tell may
+// set, export or unset the variable name: one that names it as a word
+// (also in a condition, a function or an unset), or one that may set any
+// variable (anyName). Unlike doubtful it also counts a variable that a
+// later line assigns: whether it is exported (set -a, declare -x) is not
+// known.
+func (rc *mavenrc) mayTouch(name string) bool {
+	if rc.anyName {
+		return true
+	}
+	if len(rc.undecided) == 0 {
+		return false
+	}
+	word := regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
+	return slices.ContainsFunc(rc.undecided, word.MatchString)
 }
 
 // markUnknown records that what an rc file sets is not known (where says
@@ -666,6 +693,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
 	var heredocs []heredoc
+	// anyName is set when the file runs a command that may set a variable
+	// it does not name, also in a function body.
+	anyName := false
 	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		if len(heredocs) > 0 {
 			end := raw
@@ -721,6 +751,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	words:
 		for k, w := range words {
 			again = again || inLoop(blocks, bodies)
+			anyName = anyName || anyNameWords[w]
 			body := inBody()
 			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
 				doubts = append(doubts, "arithmetic")
@@ -863,6 +894,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 	}
 	if unknown != "" {
+		rc.undecided = append(rc.undecided, text)
+		rc.anyName = rc.anyName || anyName
 		rc.markUnknown(unknown)
 		return
 	}
@@ -1514,6 +1547,43 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 			return v
 		}
 		return getenv(name)
+	}
+}
+
+// mavenrcLookupOf is the environment of the JVM that the mvn script at
+// script starts, telling a variable set empty from one not set: a variable
+// a shell rc file assigns reaches it when the file exports it or the
+// process environment already has it (with the file's value), as the shell
+// passes it on; any other from lookup. On Windows a batch file's set NAME=
+// removes the variable. Checked with Maven 3.9.16: export version= in
+// ~/.mavenrc gives Maven an empty version, version= alone does not, and
+// version= over an exported version empties it (#168). The answer is
+// yes (set, with its value), no (not set, "") or maybe when an rc file
+// whose effect jvmup cannot tell may set, export or unset it (mayTouch):
+// a condition, unset, set -a, eval and the like.
+func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) func(string) (string, tri) {
+	getenv := func(name string) string {
+		v, _ := lookup(name)
+		return v
+	}
+	return func(name string) (string, tri) {
+		rc := readMavenrcOf(getenv, goos, script)
+		if rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
+			return "", maybe
+		}
+		if goos == "windows" {
+			if v, ok := rc.vars[strings.ToUpper(name)]; ok {
+				return v, triOf(v != "")
+			}
+		} else if v, ok := rc.vars[name]; ok {
+			if _, set := lookup(name); set || rc.exported[name] {
+				return v, yes
+			}
+		}
+		if v, set := lookup(name); set {
+			return v, yes
+		}
+		return "", no
 	}
 }
 

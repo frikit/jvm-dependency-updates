@@ -132,8 +132,11 @@ func triOf(b bool) tri {
 // A profile is active when its activation holds (activation) or, for one
 // active by default, when no other profile of the POM is, whatever its own
 // conditions; coursier takes one active by default whatever the others
-// (Resolution.profileIsActive of 2.1.24). id is the POM's coordinates.
-func (c *Client) profileProperties(doc *pomDoc, id [3]string, rules pomRules) (values map[string]string, unknown map[string]bool) {
+// (Resolution.profileIsActive of 2.1.24). id is the POM's coordinates,
+// requested the POM whose parent chain led to doc (doc itself when it was
+// requested); bazelMaven is set when Bazel's maven resolver reads it
+// (bazelMavenProfiles).
+func (c *Client) profileProperties(doc, requested *pomDoc, id [3]string, rules pomRules, bazelMaven bool) (values map[string]string, unknown map[string]bool) {
 	if len(doc.profiles) == 0 || rules == ivyPOMRules {
 		// sbt's Ivy applies no profile, not even one active by default
 		// (checked with sbt 1.9.9).
@@ -147,7 +150,7 @@ func (c *Client) profileProperties(doc *pomDoc, id [3]string, rules pomRules) (v
 			// <property> unread (PomReader.parseActivePomProfiles).
 			continue
 		}
-		conds[i] = c.activation(doc, id, p.activation, rules)
+		conds[i] = c.activation(doc, requested, id, p.activation, rules, bazelMaven)
 		anyActive = or(anyActive, conds[i])
 	}
 	values, unknown = map[string]string{}, map[string]bool{}
@@ -160,7 +163,7 @@ func (c *Client) profileProperties(doc *pomDoc, id [3]string, rules pomRules) (v
 				state = or(state, not(anyActive))
 			}
 		}
-		if !c.profilesChecked(rules) && p.activation != nil {
+		if !c.profilesChecked(rules, bazelMaven) && p.activation != nil {
 			// A tool whose profile rules jvmup has not checked.
 			state = maybe
 		}
@@ -178,12 +181,13 @@ func (c *Client) profileProperties(doc *pomDoc, id [3]string, rules pomRules) (v
 }
 
 // profilesChecked reports whether jvmup knows how the build tool activates
-// profiles in a dependency's POM: Maven, coursier, Gradle and sbt's Ivy.
-// Bazel's maven and gradle resolvers, Ant's Ivy and tools jvmup does not
-// know keep Maven's placeholder rules, but not its profile activation,
-// which was not checked against them.
-func (c *Client) profilesChecked(rules pomRules) bool {
-	return rules != mavenPOMRules || c.opts.Tool == "maven"
+// profiles in a dependency's POM: Maven, coursier, Gradle (also Bazel's
+// gradle resolver), sbt's Ivy and Bazel's maven resolver (bazelMaven). Ant's
+// Ivy, a Bazel resolver jvmup does not know and tools jvmup does not know
+// keep Maven's placeholder rules, but not its profile activation, which was
+// not checked against them.
+func (c *Client) profilesChecked(rules pomRules, bazelMaven bool) bool {
+	return rules != mavenPOMRules || c.opts.Tool == "maven" || bazelMaven
 }
 
 // activation is whether a profile's activation conditions hold, all of
@@ -198,8 +202,18 @@ func (c *Client) profilesChecked(rules pomRules) bool {
 //     os.arch, os.version and path.separator, and <property> with its user
 //     and system properties (Maven 4 also the POM's and its parents'). It
 //     ignores <file> from 3.10 (Maven 3.9 and older check the file), and
-//     Maven 4 knows <packaging> and <condition>.
-func (c *Client) activation(doc *pomDoc, id [3]string, a *pomActivation, rules pomRules) tri {
+//     Maven 4 knows <packaging> and <condition>. Maven 3.9 and 4 make the
+//     requested POM's packaging a user property, which its parents'
+//     profiles see too; Maven 3.10 does not (checked with 3.9.16, 3.10.3
+//     and 4.0.0-rc-7, #168);
+//   - Bazel's maven resolver (bazelMaven) has Maven 3.9's rules with the
+//     system properties of the pin's JVM, which jvmup does not know (its
+//     -D options come from JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+//     _JAVA_OPTIONS, the java_binary launcher's JVM_FLAGS and the Java
+//     configuration's default JVM options, among others), and no user
+//     property but the requested POM's packaging: only that and the POM
+//     itself decide.
+func (c *Client) activation(doc, requested *pomDoc, id [3]string, a *pomActivation, rules pomRules, bazelMaven bool) tri {
 	if a == nil {
 		return no
 	}
@@ -225,22 +239,31 @@ func (c *Client) activation(doc *pomDoc, id [3]string, a *pomActivation, rules p
 		}
 		return holds
 	}
+	if bazelMaven {
+		return c.mavenActivation(doc, requested, a, "3.9.10", true)
+	}
 	if c.opts.Tool != "maven" {
 		return triOf(a.jdk != nil || a.os != nil || a.property != nil || a.file || a.other)
 	}
 	tool := c.opts.ToolVersion
 	if tool != "" {
-		return c.mavenActivation(doc, a, tool)
+		return c.mavenActivation(doc, requested, a, tool, false)
 	}
-	// The Maven version is not known: the rules of 3.9 and of 4 must agree.
-	if v3, v4 := c.mavenActivation(doc, a, "3.9.16"), c.mavenActivation(doc, a, "4.0.0"); v3 == v4 && v3 == c.mavenActivation(doc, a, "3.8.8") {
-		return v3
+	// The Maven version is not known: the rules of 3.8, 3.9, 3.10 and 4
+	// must agree.
+	v := c.mavenActivation(doc, requested, a, "3.9.16", false)
+	for _, other := range []string{"4.0.0", "3.8.8", "3.10.3"} {
+		if c.mavenActivation(doc, requested, a, other, false) != v {
+			return maybe
+		}
 	}
-	return maybe
+	return v
 }
 
-// mavenActivation is activation for a Maven build run by Maven tool.
-func (c *Client) mavenActivation(doc *pomDoc, a *pomActivation, tool string) tri {
+// mavenActivation is activation for a Maven build run by Maven tool, or
+// for Bazel's maven resolver (bazel), whose JVM's system properties are
+// not known.
+func (c *Client) mavenActivation(doc, requested *pomDoc, a *pomActivation, tool string, bazel bool) tri {
 	major, _, _ := strings.Cut(tool, ".")
 	maven4 := version.Compare(major, "4") >= 0
 	system := c.settings.pomProperties
@@ -253,19 +276,22 @@ func (c *Client) mavenActivation(doc *pomDoc, a *pomActivation, tool string) tri
 		add(mavenJDKActivation(strings.TrimSpace(*a.jdk), system["java.version"]))
 	}
 	if a.os != nil {
-		if t, ok := mavenOSActivation(a.os, system, maven4); ok {
-			add(t)
-		}
+		add(mavenOSActivation(a.os, system, maven4))
 	}
 	if a.property != nil {
 		add(propertyActivation(a.property.name, a.property.value, func(name string) (string, tri) {
-			if name == "packaging" && version.Compare(tool, "3.9.0") >= 0 && !c.settings.pomUserDefines[name] {
-				// Maven 3.9 and later take the POM's packaging as written,
-				// jar when it has none, unless a user property names it.
-				if doc.packaging == "" {
+			if name == "packaging" && version.Compare(tool, "3.9.0") >= 0 && (maven4 || version.Compare(tool, "3.10.0") < 0) &&
+				!c.settings.pomUserDefines[name] {
+				// Maven 3.9 and 4 take the requested POM's packaging as
+				// written, jar when it has none, unless a user property
+				// names it.
+				if requested.packaging == "" {
 					return "jar", yes
 				}
-				return doc.packaging, yes
+				return requested.packaging, yes
+			}
+			if bazel {
+				return "", maybe
 			}
 			v, defined := c.systemProperty(name)
 			if maven4 && defined == no {
@@ -362,7 +388,9 @@ var (
 // "" when it is a -D option whose value jvmup does not take (maybe then),
 // maybe for a name the JVM or Maven may set on its own, no otherwise.
 // env.NAME is an environment variable (on Windows, where Maven keeps the
-// names in upper case, maybe).
+// names in upper case, maybe): one exported empty is set, with "" (with
+// version=, <value>!</value> left a profile inactive in Maven 3.8.8 to
+// 4.0.0-rc-7, unlike an unset version, #168).
 func (c *Client) systemProperty(name string) (string, tri) {
 	if v, ok := c.settings.pomProperties[name]; ok {
 		return v, yes
@@ -370,12 +398,15 @@ func (c *Client) systemProperty(name string) (string, tri) {
 	if c.settings.pomDefines[name] {
 		return "", maybe
 	}
-	if env, ok := strings.CutPrefix(name, "env."); ok && c.settings.pomGetenv != nil {
-		if c.settings.pomGetenv(env) != "" {
-			// Its value is never taken.
+	if env, ok := strings.CutPrefix(name, "env."); ok && c.settings.pomLookupEnv != nil {
+		switch v, set := c.settings.pomLookupEnv(env); {
+		case set == no:
+			return "", no
+		case set == maybe || v != "":
+			// Its value is never taken; an rc file may change it.
 			return "", maybe
 		}
-		return "", no
+		return "", yes
 	}
 	for _, p := range builtinPrefixes {
 		if strings.HasPrefix(name, p) {
@@ -436,11 +467,12 @@ func mavenJDKActivation(jdk, javaVersion string) tri {
 // mavenOSActivation is Maven's OperatingSystemProfileActivator: family,
 // name, arch and version, each compared in lower case and negated with !,
 // against the system properties jvmup knows; maybe when one it needs is
-// not known. ok is false for an <os> without any of them, which Maven
-// does not count. Maven 4's version ranges are not followed.
-func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) (t tri, ok bool) {
+// not known. An <os> without any of them never holds, which leaves the
+// whole activation false (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
+// 4.0.0-rc-7, #168). Maven 4's version ranges are not followed.
+func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) tri {
 	if o.name == nil && o.family == nil && o.arch == nil && o.version == nil {
-		return no, false
+		return no
 	}
 	holds := yes
 	test := func(spec *string, property string, match func(test, actual string) bool) {
@@ -461,7 +493,7 @@ func mavenOSActivation(o *pomOS, system map[string]string, maven4 bool) (t tri, 
 	test(o.name, "os.name", equal)
 	test(o.arch, "os.arch", equal)
 	test(o.version, "os.version", equal)
-	return holds, true
+	return holds
 }
 
 type jdkRangeValue struct {

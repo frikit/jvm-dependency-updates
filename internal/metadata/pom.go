@@ -392,14 +392,7 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 	case !coursierTools[c.opts.Tool] || repo.ReadByIvy():
 		return mavenPOMRules
 	case c.opts.Tool == "bazel":
-		resolver := ""
-		if c.opts.Build != nil {
-			resolver = c.opts.Build.BazelResolvers[repo.ID]
-		}
-		if resolver == "" && c.settings.bazel != nil {
-			resolver = c.settings.bazel.resolver
-		}
-		switch resolver {
+		switch c.bazelResolver(repo) {
 		case "gradle":
 			return gradlePOMRules
 		case "coursier":
@@ -408,6 +401,32 @@ func (c *Client) pomRules(repo model.Repository) pomRules {
 		}
 	}
 	return coursierPOMRules
+}
+
+// bazelResolver is the rules_jvm_external resolver that reads repo in a
+// Bazel build: that of the installs that declare it, else the build's
+// (coursier when not known).
+func (c *Client) bazelResolver(repo model.Repository) string {
+	resolver := ""
+	if c.opts.Build != nil {
+		resolver = c.opts.Build.BazelResolvers[repo.ID]
+	}
+	if resolver == "" && c.settings.bazel != nil {
+		resolver = c.settings.bazel.resolver
+	}
+	return resolver
+}
+
+// bazelMavenProfiles reports whether repo is read by Bazel's maven
+// resolver in a rules_jvm_external version whose profile activation jvmup
+// knows: from 6.1, which added it, it builds a dependency's POM with
+// Maven's model builder (3.9.6 in 6.1, 3.9.10 in 6.9 to 7.3), the system
+// properties of the pin's JVM and no user property but the requested POM's
+// packaging (read in the sources of 6.1, 6.9, 7.2 and 7.3 and of the
+// DefaultArtifactDescriptorReader, DefaultModelBuilder and profile
+// activation of Maven 3.9.6 and 3.9.10; not run, #168).
+func (c *Client) bazelMavenProfiles(repo model.Repository) bool {
+	return c.opts.Tool == "bazel" && !repo.ReadByIvy() && c.bazelResolver(repo) == "maven" && c.settings.bazel != nil && !c.settings.bazel.before("6.1")
 }
 
 // resolve replaces the ${property} references in value, a value of doc,
@@ -465,6 +484,7 @@ func (c *Client) resolve(ctx context.Context, at pomAt, doc *pomDoc, value strin
 // parents.
 func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value string, ownOnly bool) (string, error) {
 	rules := c.pomRules(at.repo)
+	bazelMaven := rules == mavenPOMRules && c.bazelMavenProfiles(at.repo)
 	// chain holds the POM and the parents read so far, ids their
 	// coordinates; ended is set once there are no more.
 	chain := []*pomDoc{doc}
@@ -509,7 +529,7 @@ func (c *Client) resolveIn(ctx context.Context, at pomAt, doc *pomDoc, value str
 				chain, ids = append(chain, parent), append(ids, id)
 			}
 			for len(overlays) <= i {
-				values, unknown := c.profileProperties(chain[len(overlays)], ids[len(overlays)], rules)
+				values, unknown := c.profileProperties(chain[len(overlays)], doc, ids[len(overlays)], rules, bazelMaven)
 				overlays = append(overlays, &overlay{values, unknown})
 			}
 			if overlays[i].unknown[name] {
@@ -887,16 +907,19 @@ var pomFields = []string{"groupId", "artifactId", "version", "packaging", "paren
 // the environment variable of that name after the system properties, so
 // such a variable wins over the POM's own ${version} (checked with Maven
 // 3.8.8 and 3.9.16; 3.10.3 and 4.0.0-rc-7 take no environment variable,
-// #155). Only the names are kept, never the values. On Windows Maven
-// keeps the names in upper case, which none of these is: nil, as when the
-// build is not a Maven build.
+// #155). One exported empty wins too, with its empty value (version= gave
+// Maven 3.8.8 and 3.9.16 an empty ${version}, #168); a shell rc file's
+// export counts, and so does a variable an rc file may change in a way
+// jvmup cannot tell (jvmEnv). Only the names are kept, never the values. On
+// Windows Maven keeps the names in upper case, which none of these is:
+// nil, as when the build is not a Maven build.
 func mavenPOMEnv(opts Options, env mavenEnv) map[string]bool {
 	if opts.Tool != "maven" || env.goos == "windows" {
 		return nil
 	}
 	names := map[string]bool{}
 	for _, name := range pomFields {
-		if env.getenv(name) != "" {
+		if _, set := env.jvmEnv(name); set != no {
 			names[name] = true
 		}
 	}

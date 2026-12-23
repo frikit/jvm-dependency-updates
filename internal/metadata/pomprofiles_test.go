@@ -54,12 +54,13 @@ func TestRelocationProfiles(t *testing.T) {
 	isolateMaven(t)
 	t.Setenv("MAVEN_SKIP_RC", "1")
 	t.Setenv("JVMUPX", "set")
+	t.Setenv("JVMUPEMPTY", "")
 	unsetenv(t, "JVMUPNONE")
 	// On Windows Maven keeps environment names in upper case: jvmup does
 	// not decide env. conditions there.
-	noenv := "noenv"
+	noenv, bangnone, emptyBase, emptyNeg := "noenv", "bangnone", "base", "notempty"
 	if runtime.GOOS == "windows" {
-		noenv = ""
+		noenv, bangnone, emptyBase, emptyNeg = "", "", "", ""
 	}
 	def := [2]string{"<activeByDefault>true</activeByDefault>", "default"}
 	root := t.TempDir()
@@ -84,17 +85,23 @@ func TestRelocationProfiles(t *testing.T) {
 			[2]string{"<property><name>!nosuchprop2</name></property>", "second"}),
 		"profparent": `<project><groupId>g</groupId><artifactId>profparent</artifactId><version>1</version><packaging>pom</packaging>` +
 			`<profiles><profile><id>d</id><activation><activeByDefault>true</activeByDefault></activation><properties><pv>fromparent</pv></properties></profile></profiles></project>`,
-		"child":    profilePOM("child", "profparent", true, ""),
-		"child2":   profilePOM("child2", "profparent", false, ""),
-		"noact":    profilePOM("noact", "", true, "", [2]string{"", "noact"}),
-		"defcond":  profilePOM("defcond", "", true, "", [2]string{"<activeByDefault>true</activeByDefault><jdk>1.8</jdk>", "defcond"}),
-		"negval":   profilePOM("negval", "", true, "", [2]string{"<property><name>java.vendor</name><value>!nobody</value></property>", "negval"}),
-		"and":      profilePOM("and", "", true, "", [2]string{"<jdk>1.8</jdk><property><name>!nosuchprop</name></property>", "and"}),
-		"env":      profilePOM("env", "", true, "", [2]string{"<property><name>!env.JVMUPNONE</name></property>", "noenv"}),
-		"envset":   profilePOM("envset", "", true, "", [2]string{"<property><name>env.JVMUPX</name></property>", "envset"}),
-		"builtin":  profilePOM("builtin", "", true, "", [2]string{"<property><name>!user.name</name></property>", "nouser"}),
-		"expanded": profilePOM("expanded", "", true, "", [2]string{"<property><name>${x}</name></property>", "expanded"}),
-		"cond":     profilePOM("cond", "", true, "", [2]string{"<condition>true</condition>", "cond"}),
+		"child":   profilePOM("child", "profparent", true, ""),
+		"child2":  profilePOM("child2", "profparent", false, ""),
+		"noact":   profilePOM("noact", "", true, "", [2]string{"", "noact"}),
+		"defcond": profilePOM("defcond", "", true, "", [2]string{"<activeByDefault>true</activeByDefault><jdk>1.8</jdk>", "defcond"}),
+		"negval":  profilePOM("negval", "", true, "", [2]string{"<property><name>java.vendor</name><value>!nobody</value></property>", "negval"}),
+		"and":     profilePOM("and", "", true, "", [2]string{"<jdk>1.8</jdk><property><name>!nosuchprop</name></property>", "and"}),
+		"env":     profilePOM("env", "", true, "", [2]string{"<property><name>!env.JVMUPNONE</name></property>", "noenv"}),
+		"envset":  profilePOM("envset", "", true, "", [2]string{"<property><name>env.JVMUPX</name></property>", "envset"}),
+		// A variable exported empty is set: <value>!</value> needs a value
+		// other than "", which an unset one is not (#168).
+		"bangempty": profilePOM("bangempty", "", true, "", [2]string{"<property><name>env.JVMUPEMPTY</name><value>!</value></property>", "bangempty"}),
+		"bangnone":  profilePOM("bangnone", "", true, "", [2]string{"<property><name>env.JVMUPNONE</name><value>!</value></property>", "bangnone"}),
+		"empty":     profilePOM("empty", "", true, "", [2]string{"<property><name>env.JVMUPEMPTY</name></property>", "empty"}),
+		"notempty":  profilePOM("notempty", "", true, "", [2]string{"<property><name>!env.JVMUPEMPTY</name></property>", "notempty"}),
+		"builtin":   profilePOM("builtin", "", true, "", [2]string{"<property><name>!user.name</name></property>", "nouser"}),
+		"expanded":  profilePOM("expanded", "", true, "", [2]string{"<property><name>${x}</name></property>", "expanded"}),
+		"cond":      profilePOM("cond", "", true, "", [2]string{"<condition>true</condition>", "cond"}),
 		// A default profile and another active one setting another name.
 		"defother": rawProfilePOM("defother", "",
 			`<profile><id>a</id><activation><activeByDefault>true</activeByDefault></activation><properties><pv>default</pv></properties></profile>`+
@@ -105,6 +112,17 @@ func TestRelocationProfiles(t *testing.T) {
 				`<profile><id>b</id><activation><activeByDefault>true</activeByDefault><property><name>!nosuchprop</name></property></activation><properties><qv>x</qv></properties></profile>`),
 		"pkg": rawProfilePOM("pkg", "<packaging>bundle</packaging>",
 			`<profile><id>a</id><activation><property><name>packaging</name><value>bundle</value></property></activation><properties><pv>pkg</pv></properties></profile>`),
+		// Maven 3.9 and 4 give a parent's profiles the packaging of the
+		// requested POM, jar here (#168).
+		"pkgpar": `<project><groupId>g</groupId><artifactId>pkgpar</artifactId><version>1</version><packaging>pom</packaging>` +
+			`<properties><pv>base</pv></properties><profiles><profile><id>p</id><activation><property><name>packaging</name><value>pom</value></property></activation>` +
+			`<properties><pv>parpom</pv></properties></profile><profile><id>j</id><activation><property><name>packaging</name><value>jar</value></property></activation>` +
+			`<properties><pv>parjar</pv></properties></profile></profiles></project>`,
+		"pkgkid": profilePOM("pkgkid", "pkgpar", false, ""),
+		// An empty <os> never holds, so the profile is not active whatever
+		// its other conditions (#168).
+		"osempty": rawProfilePOM("osempty", "",
+			`<profile><id>a</id><activation><os/><property><name>packaging</name><value>jar</value></property></activation><properties><pv>osempty</pv></properties></profile>`),
 		"cver": rawProfilePOM("cver", "",
 			`<profile><id>a</id><activation><property><name>project.version</name><value>1</value></property></activation><properties><pv>cver</pv></properties></profile>`),
 	}
@@ -151,6 +169,15 @@ func TestRelocationProfiles(t *testing.T) {
 		{"maven", "3.10.3", "and", "base"},
 		{"maven", "3.10.3", "env", noenv},
 		{"maven", "3.10.3", "envset", ""},
+		{"maven", "3.8.8", "bangempty", emptyBase},
+		{"maven", "3.9.16", "bangempty", emptyBase},
+		{"maven", "3.10.3", "bangempty", emptyBase},
+		{"maven", "4.0.0-rc-7", "bangempty", emptyBase},
+		{"maven", "", "bangempty", emptyBase},
+		{"maven", "3.9.16", "bangnone", bangnone},
+		{"maven", "4.0.0-rc-7", "bangnone", bangnone},
+		{"maven", "3.10.3", "empty", emptyBase},
+		{"maven", "3.10.3", "notempty", emptyNeg},
 		{"maven", "3.10.3", "builtin", ""},
 		{"maven", "3.10.3", "expanded", ""},
 		{"maven", "3.10.3", "cond", "base"},
@@ -159,6 +186,14 @@ func TestRelocationProfiles(t *testing.T) {
 		{"maven", "3.10.3", "gdefneg", "base"},
 		{"maven", "3.9.16", "pkg", "pkg"},
 		{"maven", "3.8.8", "pkg", "base"},
+		{"maven", "3.10.3", "pkg", "base"},
+		{"maven", "4.0.0-rc-7", "pkg", "pkg"},
+		{"maven", "3.9.16", "pkgkid", "parjar"},
+		{"maven", "3.10.3", "pkgkid", "base"},
+		{"maven", "4.0.0-rc-7", "pkgkid", "parjar"},
+		{"maven", "", "pkgkid", ""},
+		{"maven", "3.9.16", "osempty", "base"},
+		{"maven", "4.0.0-rc-7", "osempty", "base"},
 		{"maven", "", "pkg", ""},
 		{"maven", "3.10.3", "cver", "base"},
 		{"sbt", "1.11.7", "defother", "default"},
@@ -236,6 +271,44 @@ func TestRelocationProfiles(t *testing.T) {
 			t.Errorf("%s's Ivy %s: got %+v, %v", tc.name, tc.artifact, got, err)
 		}
 	}
+
+	// Bazel's maven resolver builds the POM with Maven 3.9's model builder,
+	// the system properties of the pin's JVM, which jvmup does not know,
+	// and the POM's packaging as the only user property (rules_jvm_external
+	// 6.1 to 7.3 and Maven 3.9.10, read in their sources, #168). Only a
+	// resolver known to be maven decides.
+	bazel := func(resolver, rje string, perRepo map[string]string) *Client {
+		return NewClient(Options{HomeDir: t.TempDir(), Tool: "bazel", ProjectDir: t.TempDir(), BazelResolver: resolver,
+			Build: &model.BuildConfig{RulesJVMExternal: rje, BazelResolvers: perRepo}})
+	}
+	rje, latest := bazel("maven", "7.3", nil), bazel("maven", "", nil)
+	mixed := bazel("coursier", "7.3", map[string]string{"a": model.BazelMixedResolvers})
+	for _, tc := range []struct {
+		name     string
+		c        *Client
+		artifact string
+		want     *Relocation
+	}{
+		{"7.3", rje, "default", &Relocation{"g", "new-default", "1"}},
+		{"latest", latest, "default", &Relocation{"g", "new-default", "1"}},
+		{"7.3", rje, "pkg", &Relocation{"g", "new-pkg", "1"}},
+		{"7.3", rje, "pkgkid", &Relocation{"g", "new-parjar", "1"}},
+		{"7.3", rje, "osempty", base},
+		{"7.3", rje, "noact", base},
+		{"7.3", rje, "cond", base},
+		{"7.3", rje, "absent", nil},
+		{"7.3", rje, "env", nil},
+		{"7.3", rje, "jdk", nil},
+		{"7.3", rje, "family", nil},
+		{"7.3", rje, "file", nil},
+		{"7.3", rje, "defother", nil},
+		{"mixed", mixed, "default", nil},
+		{"mixed", mixed, "noact", base},
+	} {
+		if got, err := tc.c.Relocation(t.Context(), repo, "g", tc.artifact, "1"); err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("Bazel's maven resolver %s, %s: got %+v, %v; want %+v", tc.name, tc.artifact, got, err, tc.want)
+		}
+	}
 }
 
 func TestTri(t *testing.T) {
@@ -284,23 +357,22 @@ func TestMavenOSActivation(t *testing.T) {
 		system map[string]string
 		maven4 bool
 		want   tri
-		ok     bool
 	}{
-		{"empty", pomOS{}, mac, false, no, false},
-		{"family", pomOS{family: s("mac")}, mac, false, yes, true},
-		{"unix", pomOS{family: s("unix")}, mac, false, yes, true},
-		{"not windows", pomOS{family: s("!windows")}, mac, false, yes, true},
-		{"windows", pomOS{family: s("Windows")}, mac, false, no, true},
-		{"arch", pomOS{name: s("mac os x"), arch: s("aarch64")}, mac, false, yes, true},
-		{"other arch", pomOS{arch: s("amd64")}, mac, false, no, true},
-		{"version", pomOS{version: s("15.1")}, mac, false, yes, true},
-		{"version on Maven 4", pomOS{version: s("15.1")}, mac, true, maybe, true},
-		{"version regex", pomOS{version: s("regex:15.*")}, mac, false, maybe, true},
-		{"name not known", pomOS{name: s("linux")}, map[string]string{}, false, maybe, true},
-		{"one fails", pomOS{name: s("linux"), version: s("regex:x")}, mac, false, no, true},
+		{"empty never holds", pomOS{}, mac, false, no},
+		{"family", pomOS{family: s("mac")}, mac, false, yes},
+		{"unix", pomOS{family: s("unix")}, mac, false, yes},
+		{"not windows", pomOS{family: s("!windows")}, mac, false, yes},
+		{"windows", pomOS{family: s("Windows")}, mac, false, no},
+		{"arch", pomOS{name: s("mac os x"), arch: s("aarch64")}, mac, false, yes},
+		{"other arch", pomOS{arch: s("amd64")}, mac, false, no},
+		{"version", pomOS{version: s("15.1")}, mac, false, yes},
+		{"version on Maven 4", pomOS{version: s("15.1")}, mac, true, maybe},
+		{"version regex", pomOS{version: s("regex:15.*")}, mac, false, maybe},
+		{"name not known", pomOS{name: s("linux")}, map[string]string{}, false, maybe},
+		{"one fails", pomOS{name: s("linux"), version: s("regex:x")}, mac, false, no},
 	} {
-		if got, ok := mavenOSActivation(&tc.os, tc.system, tc.maven4); got != tc.want || ok != tc.ok {
-			t.Errorf("%s: %v %v", tc.name, got, ok)
+		if got := mavenOSActivation(&tc.os, tc.system, tc.maven4); got != tc.want {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }
