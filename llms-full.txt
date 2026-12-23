@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.50.0
+VERSION=0.51.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.50.1-0.20261223120000-abcdef123456`.
+`0.51.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -5380,7 +5380,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.50.0
+          VERSION: 0.51.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5445,8 +5445,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.50.0/jvmup_0.50.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.50.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.50.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.51.0/jvmup_0.51.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.51.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.51.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -7202,6 +7202,29 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.51.0 — 2026-12-23
+
+### Fixed
+
+- Bazel: a `.bazelrc` stop (such as a `BAZELRC` file or an `import` that
+  cannot be read) is now reported before the lock file's stop in
+  `jvmup check` and `check --model`, because Bazel's client reads the
+  `.bazelrc` files before the server reads `MODULE.bazel.lock`. Before, the
+  lock file's stop that the check or the model kept was reported instead
+  (#118).
+- Bazel: without an exact Bazel version and without
+  `--lockfile_mode=error`, jvmup now checks the lock file's schema where
+  it can tell. A lock file without `lockFileVersion` is not used. Nor is
+  one of an older schema than the newest known release reads, for a
+  track `N.x`/`N.*` (that track's newest) or for `latest` or no version
+  set (the newest overall). In those cases jvmup warns and takes the root
+  module's `bazel_dep`. `bazelbuild/` before a version counts as Bazel's
+  own, as in Bazelisk. For other selectors (`latest-N`, release
+  candidates, forks, local binaries, or after a Bazelisk stop), jvmup
+  keeps the lock file's rules_jvm_external version. When that version is
+  above the `bazel_dep`, it warns that it cannot tell whether Bazel reads
+  the lock file (#118).
 
 ## 0.50.0 — 2026-12-23
 
