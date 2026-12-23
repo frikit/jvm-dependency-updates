@@ -70,8 +70,12 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 	// through the proxy (observed).
 	case host == "":
 		d.err = "http_proxy names no host, so every request through it fails"
+	// Before the port: it may be a password's first digits (#173).
+	case proxyURLCut(v, host, u.port) || !namesProxyHost(host):
+		d.err = "http_proxy's host is not a host name, or a /, ? or # in its user or password ends it early, as Leiningen reads the value, so every request through it fails (the value may hold a password, and is not shown)"
+		host = "invalid"
 	case port < 1 || port > 65535:
-		d.err = "http_proxy has port " + strconv.Itoa(port) + ", which Leiningen cannot connect to, so every request through it fails"
+		d.err = "http_proxy has a port that is not between 1 and 65535, which Leiningen cannot connect to, so every request through it fails"
 	}
 	d.proxy = &url.URL{Scheme: "http", Host: net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(max(port, 0)))}
 	if u.userinfo != nil {

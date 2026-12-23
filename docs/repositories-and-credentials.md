@@ -3163,9 +3163,13 @@ use:
     that guess: while such an entry is set, a lookup of a plain `http`
     repository that would send its credentials through the proxy fails
     and names the entry; lookups without credentials, and `https` ones,
-    whose credentials only the repository sees, go on. A proxy Leiningen cannot connect to (two `@`, a
-    `file:` URL, port 0 or out of range) fails only the lookups that go
-    through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
+    whose credentials only the repository sees, go on. In an
+    `http_proxy` whose user or password holds a `/`, `?` or `#`, Leiningen
+    takes what stands before that character for the host and port
+    (`http://user/x:pw@proxy.example`): jvmup sends nothing through such a
+    proxy, and its error leaves the value out. A proxy Leiningen cannot
+    connect to (two `@`, a `file:` URL, port 0 or out of range) fails only
+    the lookups that go through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and
     maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
     Clojure CLI take `-DsocksProxyHost` as JBang does, also to

@@ -43,7 +43,7 @@ func checkModel(t *testing.T, tool, client, repoURL string) map[string]string {
 // A proxy's host that holds a user and password, or a part of them, is never
 // shown, whatever sets it: the lookups fail with a message that names the
 // setting. The parts of the credentials here all hold Zq9, 99917171 or
-// 40417 (#115).
+// 40417 (#115, #142, #158, #173).
 func TestProxyCredentialsNotShown(t *testing.T) {
 	hosts := []string{
 		"puser:Zq9secret@proxy.example",
@@ -110,6 +110,7 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 		"Zq9Secret17/x:y@proxy.example:3128", "Zq9Secret17//x:y@proxy.example:3128",
 	} {
 		cases = append(cases,
+			testCase{name: "Leiningen http_proxy " + u, tool: "leiningen", env: map[string]string{"http_proxy": u}, want: "http_proxy's host is not a host name, or"},
 			testCase{name: "Bazel http_proxy " + u, tool: "bazel", env: map[string]string{"http_proxy": u}},
 			testCase{name: "scala-cli httpProxy.address " + u, tool: "scala-cli", files: map[string]string{"scala-cli.json": `{"httpProxy": {"address": "` + u + `"}}`},
 				env: map[string]string{"SCALA_CLI_CONFIG": "scala-cli.json"}, want: "httpProxy.address "},
