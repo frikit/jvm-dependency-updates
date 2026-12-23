@@ -153,6 +153,10 @@ type retryPolicy struct {
 	// to ask again in place of attempts, by that status (JeKa: more after
 	// a 429).
 	statusAttempts func(status int) int
+	// throttledHosts: a host whose 429s used up a request's attempts is
+	// asked once after each later 429, until it answers 200, 404 or 410
+	// (JeKa from 0.11.76: retrier.throttled) (#167).
+	throttledHosts bool
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -547,6 +551,9 @@ type retrier struct {
 	jitter func(limit time.Duration) time.Duration
 	mu     sync.Mutex
 	hosts  map[string]*hostState
+	// throttled are the hosts, by scheme://authority as written, whose
+	// 429s used up a request's attempts (retryPolicy.throttledHosts).
+	throttled map[string]bool
 }
 
 // hostState is coursier's HostThrottle state of a host, and whether a
@@ -614,6 +621,37 @@ func (r *retrier) host(p *retryPolicy, u *url.URL, scope string) *hostState {
 		r.hosts[key] = h
 	}
 	return h
+}
+
+// throttledKey is JeKa's key of a host: the scheme and the authority as
+// written, userinfo and all (RepoClient.hostOf in 0.11.79).
+func throttledKey(u *url.URL) string {
+	auth := u.Host
+	if u.User != nil {
+		auth = u.User.String() + "@" + auth
+	}
+	return u.Scheme + "://" + auth
+}
+
+// isThrottled reports whether u's host is in throttled.
+func (r *retrier) isThrottled(u *url.URL) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.throttled[throttledKey(u)]
+}
+
+// setThrottled adds u's host to throttled, or takes it out.
+func (r *retrier) setThrottled(u *url.URL, on bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !on {
+		delete(r.throttled, throttledKey(u))
+		return
+	}
+	if r.throttled == nil {
+		r.throttled = map[string]bool{}
+	}
+	r.throttled[throttledKey(u)] = true
 }
 
 // retryError is a request that got no answer, with why it was not tried
@@ -1046,6 +1084,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			}
 			r.mu.Unlock()
 		}
+		if p.throttledHosts {
+			switch resp.StatusCode {
+			case http.StatusOK, http.StatusNotFound, http.StatusGone:
+				r.setThrottled(u, false)
+			}
+		}
 		if kind == final {
 			return resp, hint, nil
 		}
@@ -1107,6 +1151,15 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 			if p.statusAttempts != nil {
 				limit = p.statusAttempts(resp.StatusCode)
 			}
+			if p.throttledHosts && resp.StatusCode == http.StatusTooManyRequests {
+				if r.isThrottled(u) {
+					note = fmt.Sprintf(" (after %d attempts; %s asks once after a 429 from a host that kept answering 429 to an earlier request in the run)", attempt, p.tool)
+					if attempt == 1 {
+						note = fmt.Sprintf(" (not retried: %s asks once after a 429 from a host that kept answering 429 to an earlier request in the run)", p.tool)
+					}
+					break
+				}
+			}
 			if attempt >= limit {
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 				if p.endless {
@@ -1166,6 +1219,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 		}
 		if note != "" {
 			giveUp()
+			if p.throttledHosts && resp.StatusCode == http.StatusTooManyRequests {
+				// Also when jvmup stops before the tool's last attempt
+				// (its 15 s, where JeKa's 8 attempts wait over a minute):
+				// the request failed on a 429, as JeKa's would.
+				r.setThrottled(u, true)
+			}
 			return resp, hint + note, nil
 		}
 		if p.httpWait != nil {
@@ -1263,6 +1322,9 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 		for k, v := range jvmProxyProperties(opts.Tool, opts.ProjectDir, home, getenv) {
 			props[k] = v.value
 		}
+	}
+	for k, v := range withAppended(map[string]jvmProperty{}, opts.Build) {
+		props[k] = v.value
 	}
 	switch opts.Tool {
 	case "gradle":

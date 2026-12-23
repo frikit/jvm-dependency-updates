@@ -1950,7 +1950,23 @@ func wrapperGlobalSettings(dir, home string, env mavenEnv) string {
 
 // wrapperInstallation finds the distribution that
 // .mvn/wrapper/maven-wrapper.properties names in the wrapper's cache: the
-// folder with its conf/settings.xml, or "".
+// folder with its conf/settings.xml, or "". Each kind of wrapper names
+// its folder its own way (from the sources of Maven Wrapper 3.3.4,
+// checked by running it) (#167):
+//
+//   - mvnw and mvnw.cmd of the script-only wrapper: the last segment of
+//     the URL without what follows its last dot, then without -bin
+//     (apache-maven-3.9.9-bin.zip is apache-maven-3.9.9, but
+//     apache-maven-3.9.9-bin.tar.gz apache-maven-3.9.9-bin.tar, which
+//     only a folder already there serves: the script downloads only a
+//     .zip), in MAVEN_USER_HOME's wrapper/dists, then the hash
+//     (wrapperFolders);
+//   - maven-wrapper.jar: the file name of the URL's path without what
+//     follows its last dot (PathAssembler.removeExtension), in the
+//     distributionPath (wrapper/dists) of the distributionBase,
+//     MAVEN_USER_HOME or PROJECT (the folder Maven runs in), then the
+//     hash, then the one folder the archive unpacked to, whatever its
+//     name (Installer).
 func wrapperInstallation(dir, home string, env mavenEnv) string {
 	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties"))
 	if err != nil {
@@ -1961,30 +1977,18 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 	if dist == "" {
 		return ""
 	}
-	// The file name of the URL's path, without a query or a fragment
-	// (PathAssembler.getBaseName of maven-wrapper.jar) (#153).
-	base, _, _ := strings.Cut(dist, "#")
-	base, _, _ = strings.Cut(base, "?")
-	name := strings.TrimSuffix(strings.TrimSuffix(path.Base(base), ".zip"), ".tar.gz") // apache-maven-3.9.9-bin
-	unpacked := strings.TrimSuffix(name, "-bin")                                       // apache-maven-3.9.9
-	cache := env.getenv("MAVEN_USER_HOME")
-	if cache == "" {
-		cache = filepath.Join(home, ".m2")
-	}
-	dists := filepath.Join(cache, "wrapper", "dists")
 	if !env.wrapperJAR(dir) && env.goos != "windows" && shellDistributionURL(data) == "" {
 		// The script stops: "cannot read distributionUrl property".
 		return ""
 	}
 	// The folder the wrapper itself unpacks to comes first, by the hash of
-	// the URL (wrapperFolders): the script-only one's (3.3), <name>/<hash>/,
-	// or the JAR-based one's (and older ones'), <name>-bin/<hash>/<name>/
-	// (seen with 3.3.2), as the script that runs says; then the other's;
+	// the URL (wrapperFolders): the script-only one's or the
+	// JAR-based one's, as the script that runs says; then the other's;
 	// then the folders listed by name, in name order: the cache's path, or
 	// the distribution's name, may hold characters that filepath.Glob reads
 	// as a pattern (a MAVEN_USER_HOME with [), which made it find none. A
 	// folder that cannot be listed is looked in by the wrapper's own name
-	// alone (#153, #179).
+	// alone (#153, #167, #179).
 	var cmd []byte
 	if env.goos == "windows" {
 		cmd, _ = os.ReadFile(filepath.Join(dir, "mvnw.cmd"))
@@ -1994,34 +1998,106 @@ func wrapperInstallation(dir, home string, env mavenEnv) string {
 		script = append(script, wrapperHashes(dist)...)
 	}
 	type layout struct {
-		dist, inner string
-		hashes      []string
+		dist   string
+		at     func(folder string) string
+		hashes []string
 	}
-	layouts := []layout{{unpacked, "", script}, {name, unpacked, jar}}
+	scriptDist, jarDist := wrapperDistFolders(dir, home, env, props)
+	layouts := []layout{{scriptDist, func(folder string) string { return folder }, script}, {jarDist, wrapperJarHome, jar}}
 	if env.wrapperJAR(dir) {
 		slices.Reverse(layouts)
 	}
 	for _, listed := range []bool{false, true} {
 		for _, layout := range layouts {
-			if layout.dist == "." || layout.dist == ".." {
+			if layout.dist == "" {
 				continue
 			}
 			hashes := layout.hashes
 			if listed {
 				hashes = nil
-				entries, _ := os.ReadDir(filepath.Join(dists, layout.dist))
+				entries, _ := os.ReadDir(layout.dist)
 				for _, e := range entries {
 					hashes = append(hashes, e.Name())
 				}
 			}
 			for _, h := range hashes {
-				if inst := filepath.Join(dists, layout.dist, h, layout.inner); isFile(filepath.Join(inst, "conf", "settings.xml")) {
+				if inst := layout.at(filepath.Join(layout.dist, h)); inst != "" && isFile(filepath.Join(inst, "conf", "settings.xml")) {
 					return inst
 				}
 			}
 		}
 	}
 	return ""
+}
+
+// wrapperDistFolders are the folders that hold the hashes' folders of the
+// distribution of the wrapper in dir, whose maven-wrapper.properties are
+// props: the script-only wrapper's and maven-wrapper.jar's, as
+// wrapperInstallation names them; "" for one that has none (a
+// distributionBase the JAR does not know, or a URL without a file name).
+func wrapperDistFolders(dir, home string, env mavenEnv, props map[string]string) (script, jar string) {
+	dist := props["distributionUrl"]
+	cache := env.getenv("MAVEN_USER_HOME")
+	if cache == "" {
+		cache = filepath.Join(home, ".m2")
+	}
+	in := func(folder, name string) string {
+		if folder == "" || name == "" || name == "." || name == ".." {
+			return ""
+		}
+		return filepath.Join(folder, name)
+	}
+	// The script's folder: ${distributionUrl##*/}, %.*, then %-bin.
+	scriptName := dist[strings.LastIndex(dist, "/")+1:]
+	if i := strings.LastIndex(scriptName, "."); i >= 0 {
+		scriptName = scriptName[:i]
+	}
+	scriptName = strings.TrimSuffix(scriptName, "-bin")
+	// The JAR's: the file name of the URI's path (no query, no fragment).
+	jarPath, _, _ := strings.Cut(dist, "#")
+	jarPath, _, _ = strings.Cut(jarPath, "?")
+	jarName := path.Base(jarPath)
+	if i := strings.LastIndex(jarName, "."); i > 0 {
+		jarName = jarName[:i]
+	}
+	jarDists := ""
+	switch props["distributionBase"] {
+	case "", "MAVEN_USER_HOME":
+		jarDists = cache
+	case "PROJECT":
+		jarDists = dir
+	}
+	if jarDists != "" {
+		sub := "wrapper/dists"
+		if v, ok := props["distributionPath"]; ok {
+			sub = v
+		}
+		if filepath.IsAbs(filepath.FromSlash(sub)) {
+			jarDists = filepath.FromSlash(sub)
+		} else {
+			jarDists = filepath.Join(jarDists, filepath.FromSlash(sub))
+		}
+	}
+	return in(filepath.Join(cache, "wrapper", "dists"), scriptName), in(jarDists, jarName)
+}
+
+// wrapperJarHome is the one folder that maven-wrapper.jar unpacked to in
+// folder, whatever its name; "" when there is none, or more than one.
+func wrapperJarHome(folder string) string {
+	entries, err := os.ReadDir(folder)
+	if err != nil {
+		return ""
+	}
+	home := ""
+	for _, e := range entries {
+		if e.IsDir() {
+			if home != "" {
+				return ""
+			}
+			home = filepath.Join(folder, e.Name())
+		}
+	}
+	return home
 }
 
 // wrapperJAR reports whether the Maven wrapper in dir runs maven-wrapper.jar

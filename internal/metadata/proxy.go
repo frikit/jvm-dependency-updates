@@ -1721,6 +1721,23 @@ func addNetProperties(props map[string]jvmProperty, javaHome string) {
 // system property.
 func isNetProperty(p jvmProperty) bool { return strings.HasSuffix(p.source, netPropertiesSuffix) }
 
+// withAppended sets in props the system properties the build tool sets
+// itself once its JVM started (model.BuildConfig.AppendedProperties:
+// JeKa's jeka.cmd._append), over the others, and returns props. JeKa
+// sets them before it reads a repository, and its HttpClient reads them
+// then: its proxy and its limits (checked with 0.11.79 and a logging
+// server: -Dhttp.proxyHost and -Djdk.httpclient.redirects.retrylimit in
+// jeka.cmd._append take effect) (#167).
+func withAppended(props map[string]jvmProperty, b *model.BuildConfig) map[string]jvmProperty {
+	if b == nil {
+		return props
+	}
+	for k, v := range b.AppendedProperties {
+		props[k] = jvmProperty{v, "jeka.cmd._append"}
+	}
+	return props
+}
+
 // buildProxyProperties are the proxy properties the exporter read inside
 // the build tool's JVM (Gradle's, sbt's, the JVM Mill resolves in), with
 // that JVM as their source; for Pants, those of its [coursier].jvm_options.

@@ -130,7 +130,34 @@ type wire struct {
 	// jvmup follows 9.
 	maxRedirects    int
 	limitsRedirects bool
+	// aether: the tool reads Maven repositories with maven-resolver, and
+	// Ivy's with Ivy (resolverRedirects).
+	aether bool
+	// wagonAuth says that the tool is Maven's Wagon, whose Apache
+	// HttpClient answers a 401 that asks for Basic authentication and
+	// sends no Basic authentication before it, for each file (its
+	// credentials only with a username and a password), unless the
+	// server's <httpConfiguration> asks for usePreemptive
+	// (server.wagonPreemptive) (#167).
+	wagonAuth bool
+	// redirects is the redirect mode of maven-resolver's native transport
+	// for the repository, noDowngrade that it does not follow a redirect
+	// from https to another scheme, and refuse why it reads no repository
+	// at all (resolverRedirects) (#167).
+	redirects   redirectMode
+	noDowngrade bool
+	refuse      error
 }
+
+// redirectMode is which redirects maven-resolver follows
+// (ConfigurationProperties.RedirectMode).
+type redirectMode int
+
+const (
+	redirectAny redirectMode = iota
+	redirectNone
+	redirectSameAuthority
+)
 
 // challengeReader is how a tool reads the challenges of a 401 or a 407
 // for Basic authentication.
@@ -237,6 +264,10 @@ type wireOptions struct {
 	// authPref is the -Dhttp.auth.preference of the JVM whose
 	// HttpURLConnection reads the challenges (settings.authPref).
 	authPref string
+	// otherClient: JeKa resolves with its Ivy engine, or
+	// rules_jvm_external's maven resolver is before 7.1, whose client is
+	// not the JDK's HttpClient (#167).
+	otherClient bool
 }
 
 // wireFor returns the encoding of the tool at this version ("" if not
@@ -321,8 +352,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		}
 		if toolVersion != "" && version.Compare(toolVersion, "3.9.0") < 0 {
 			// Maven 3.8 (Wagon): UTF-8 to the repository, US-ASCII to the
-			// proxy, userinfo as written (observed with 3.8.8).
+			// proxy, userinfo as written (observed with 3.8.8), after a 401
+			// that its Apache HttpClient reads as asking for Basic.
 			w.basic, w.proxy, w.userinfo = utf8Bytes, asciiBytes, userinfoRaw
+			w.wagonAuth, w.reader = true, readHTTPClient
 		} else {
 			// Maven 3.9 and later: maven-resolver's credentialEncoding,
 			// ISO-8859-1 by default (observed with 3.9.11 and 3.10.3), and
@@ -401,6 +434,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			// It reads a Location as the JDK's HttpClient does, with
 			// Redirect.ALWAYS (HttpDownloader) (#176).
 			w.location, w.locationAlways = locationJDK, true
+			if o.otherClient {
+				// maven-resolver's transport over Apache HttpClient.
+				w.location, w.locationAlways = locationHTTPClient, false
+			}
 		default:
 			// coursier's proxy Authenticator, as Mill's.
 			w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
@@ -470,6 +507,7 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// @file:DependsOn waits for a 401 again (observed); jvmup cannot
 		// tell their repositories from JBang's and keeps it (#175).
 		w.keepsAnswer = tool != "leiningen"
+		w.resolverRedirects()
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location and its
 		// userinfo as Maven's Apache HttpClient reads and sends them, within
@@ -477,14 +515,34 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// exporter (forRepository).
 		w.basic, w.header = latin1Bytes, httpcoreBytes
 		w.locationAfterBasic, w.location = true, locationHTTPClient
+		w.resolverRedirects()
 	case "jeka":
 		// JeKa encodes Basic authentication as UTF-8 itself (observed with
 		// 0.11.79) and sends headers through the JDK's HttpClient, whose
 		// reading of a Location its native engine has (#176).
 		w.basic, w.header = utf8Bytes, jdkBytes
 		w.location = locationJDK
+		if o.otherClient {
+			// Its Ivy engine, over HttpURLConnection.
+			w.location = locationURLConnection
+		}
 	}
 	return w
+}
+
+// resolverRedirects sets the redirect limit of the maven-resolver these
+// tools read Maven repositories with: 5, its maxRedirects by default, from
+// resolver 1.9.23 (from the sources of resolver 1.9.27 and 2.0.21 to
+// 2.0.27, and the versions the tools bundle: 1.9.25 for Leiningen 2.13.1,
+// through pomegranate 1.3.27; 1.9.27 for the Clojure CLI 1.12.8.1686,
+// through MIMA 2.4.48, and for Kotlin 2.5.0's scripting; 2.0.26 for JBang
+// 0.145.0, through MIMA 3.0.3; 2.0.21 for the Resolver Ant Tasks 2.0.0).
+// Observed with Leiningen 2.13.1, the Clojure CLI 1.12.8.1686, JBang
+// 0.145.0 and the Resolver Ant Tasks 2.0.0 through a logging server: 5
+// redirects followed, the sixth fails. Ivy's repositories keep their own
+// (forRepository) (#167).
+func (w *wire) resolverRedirects() {
+	w.maxRedirects, w.limitsRedirects, w.aether = 5, true, true
 }
 
 // mavenWire is the configuration of maven-resolver that decides how Maven
@@ -505,7 +563,8 @@ type mavenWire struct {
 // (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3):
 //
 //   - Wagon (maven.resolver.transport=wagon, unless Wagon cannot load:
-//     mavenTransportOf) sends as Maven 3.8 does.
+//     mavenTransportOf) sends as Maven 3.8 does, Basic authentication
+//     after the 401 (wagonAuth).
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
 //     1.9; aether.transport.http.* in 3.10, resolver 2), for the
 //     repository (with the suffix .<id>) or for all, sets the charset of
@@ -522,9 +581,7 @@ func (w wire) forRepo(id string) wire {
 		// Wagon keeps no Location's userinfo beyond the lookup (observed
 		// with Maven 3.8.8).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
-		// Of Maven 3.10, for a URL with a query, it goes after a 401
-		// (observed with 3.10.3) (#175).
-		w.userinfoAfterBasic = m.version != "" && version.Compare(m.version, "3.10.0") >= 0
+		w.wagonAuth = true
 		return w
 	}
 	if m.jdk {
@@ -599,7 +656,153 @@ func (w wire) forRepo(id string) wire {
 			}
 		}
 	}
+	var downgrade bool
+	w.redirects, downgrade, w.refuse = resolverRedirects(m.version, m.props, id)
+	w.noDowngrade = !downgrade
 	return w
+}
+
+// resolverRedirects returns which redirects the native transport of Maven
+// v ("" if not known, taken as the latest) follows for repository id, as
+// its maven-resolver reads its options (from the sources of resolver
+// 1.9.22 to 1.9.27 and 2.0.13 to 2.0.27; observed with Maven 3.9.9,
+// 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7 through a logging server,
+// over TLS for https):
+//
+//   - followRedirects, true unless set (aether.connector.http.followRedirects
+//     from resolver 1.9.23, Maven 3.9.10; aether.transport.apache.followRedirects
+//     in resolver 2), for the repository or for all, the first set read as
+//     Boolean.parseBoolean ("TRUE" is true, "yes" false): false follows
+//     none, and the 3xx fails the request;
+//   - followInsecureRedirects (aether.transport.apache.followInsecureRedirects,
+//     from resolver 2.0.23: Maven 4.0.0-rc-7, 3.10.0), false unless set: a
+//     redirect from https to another scheme fails the request;
+//   - from resolver 2.0.25 (Maven 3.10.1) aether.transport.http.redirectMode
+//     (NONE, SAME_AUTHORITY or ANY, in any case) wins over followRedirects,
+//     and aether.transport.http.followInsecureRedirect over the 2.0.23 name;
+//     SAME_AUTHORITY follows a redirect only to the repository URL's host,
+//     port and userinfo; another value reads no repository at all
+//     ("Cannot access ... using the available connector factories").
+//
+// Resolver 1.9 and Maven before 3.9.10 follow every redirect.
+func resolverRedirects(v string, props map[string]string, id string) (redirectMode, bool, error) {
+	at := func(min string) bool { return v == "" || version.Compare(v, min) >= 0 }
+	// get returns the first of keys that is set, each for the repository
+	// first.
+	get := func(keys ...string) (string, bool) {
+		for _, k := range keys {
+			for _, key := range []string{k + "." + id, k} {
+				if key == k+"." && id == "" {
+					continue
+				}
+				if value, ok := props[key]; ok {
+					return value, true
+				}
+			}
+		}
+		return "", false
+	}
+	maven4 := at("4.0.0-alpha-1")
+	follow := "aether.transport.apache.followRedirects"
+	switch {
+	case !maven4 && !at("3.9.10"):
+		return redirectAny, true, nil
+	case !maven4 && !at("3.10.0"):
+		follow = "aether.connector.http.followRedirects"
+	}
+	mode := redirectAny
+	if f, ok := get(follow); ok && !strings.EqualFold(f, "true") {
+		mode = redirectNone
+	}
+	// followInsecureRedirects is new in resolver 2.0.23 (Maven 4.0.0-rc-7)
+	// and 2.0.24 (Maven 3.10.0).
+	if !maven4 && !at("3.10.0") || maven4 && v != "" && version.Compare(v, "4.0.0-rc-7") < 0 {
+		return mode, true, nil
+	}
+	newNames := !maven4 && at("3.10.1") || maven4 && (v == "" || version.Compare(v, "4.0.0-rc-7") > 0)
+	if !newNames {
+		f, ok := get("aether.transport.apache.followInsecureRedirects")
+		return mode, ok && strings.EqualFold(f, "true"), nil
+	}
+	f, ok := get("aether.transport.http.followInsecureRedirect", "aether.transport.apache.followInsecureRedirects")
+	insecure := ok && strings.EqualFold(f, "true")
+	if m, ok := get("aether.transport.http.redirectMode"); ok {
+		switch strings.ToUpper(m) {
+		case "NONE":
+			mode = redirectNone
+		case "SAME_AUTHORITY":
+			mode = redirectSameAuthority
+		case "ANY":
+			mode = redirectAny
+		default:
+			return mode, insecure, fmt.Errorf("not sent: Maven reads no repository with aether.transport.http.redirectMode %q, which is not NONE, SAME_AUTHORITY or ANY", m)
+		}
+	}
+	return mode, insecure, nil
+}
+
+// resolverRedirect returns why Maven's native transport does not follow
+// the redirect to req, the next request after via, for the repository
+// whose URL is base, with the userinfo it was written with
+// (redirects, noDowngrade); nil when it follows it.
+// It checks the Location as written, before its count of redirects
+// (ResolverRedirectStrategy.isRedirected, then RedirectExec in HttpClient
+// 4.5.14) (#167).
+func (w wire) resolverRedirect(req *http.Request, via []*http.Request, base *url.URL) error {
+	if w.redirects == redirectAny && !w.noDowngrade {
+		return nil
+	}
+	loc := req.URL
+	if req.Response != nil {
+		targets, _ := req.Context().Value(redirectTargetsKey{}).(*redirectTargets)
+		if l, err := url.Parse(targets.location(req.Response)); err == nil {
+			loc = l
+		}
+	}
+	switch w.redirects {
+	case redirectNone:
+		return errors.New("redirect not followed: Maven follows none for this repository (its resolver's followRedirects is false or redirectMode NONE), and fails on the redirect")
+	case redirectSameAuthority:
+		// The Location resolved against the repository's URL, not the
+		// URL that answered (ResolverRedirectStrategy in resolver 2.0.25
+		// to 2.0.27).
+		if base != nil && !sameAuthority(base, base.ResolveReference(loc)) {
+			return errors.New("redirect not followed: Maven follows a redirect only to the repository's own host and port (redirectMode SAME_AUTHORITY)")
+		}
+	}
+	if w.noDowngrade && loc.Scheme != "" && strings.EqualFold(via[len(via)-1].URL.Scheme, "https") && !strings.EqualFold(loc.Scheme, "https") {
+		return errors.New("redirect not followed: Maven does not follow a redirect from https to " + strings.ToLower(loc.Scheme) + " unless its resolver's followInsecureRedirect is true")
+	}
+	return nil
+}
+
+// sameAuthority reports whether a and b have the same host, in any case,
+// port (80 or 443 when it is not written) and userinfo, as
+// TransporterUtils.isSameAuthority of maven-resolver 2.0.25 compares them.
+func sameAuthority(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		switch strings.ToLower(u.Scheme) {
+		case "https":
+			return "443"
+		case "http":
+			return "80"
+		}
+		return ""
+	}
+	// URI.getUserInfo: decoded.
+	info := func(u *url.URL) string {
+		if u.User == nil {
+			return ""
+		}
+		if p, ok := u.User.Password(); ok {
+			return u.User.Username() + ":" + p
+		}
+		return u.User.Username()
+	}
+	return a.Hostname() != "" && strings.EqualFold(a.Hostname(), b.Hostname()) && port(a) == port(b) && strings.EqualFold(info(a), info(b))
 }
 
 // forRepository returns the encoding for repo: forRepo, and Ivy's when the
@@ -619,6 +822,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 		w = *w.mavenQuery
 	}
 	w = w.forRepo(repo.ID)
+	if repo.Client != "" && w.aether {
+		w.limitsRedirects = false
+	}
 	switch repo.Client {
 	// Ivy's own choice between Basic and Digest is getOnce's.
 	case model.ClientIvy:

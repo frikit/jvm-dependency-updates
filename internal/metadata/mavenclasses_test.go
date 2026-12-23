@@ -348,6 +348,9 @@ func TestMavenWagonClassTypes(t *testing.T) {
 		{"a JDK class that is not there", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, cp, transportNative},
 		{"Java 8: a JDK class not to retry", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.SSLException,com.sun.crypto.provider.AESCipher"}, onJava8, transportWagon},
 		{"Java 8: a JDK class that is not there", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, onJava8, transportNative},
+		// A class of Java 11 and later (observed with Maven 3.9.16 on
+		// Zulu 8: HttpTransporter; on JDK 21 WagonTransporter) (#167).
+		{"Java 8: a class of a later JDK", "3.9.16", map[string]string{handlerKey: "default", listKey: "java.net.http.HttpTimeoutException"}, onJava8, transportNative},
 		{"a JDK class that is not there, JDK not known", "3.9.16", map[string]string{handlerKey: "default", listKey: "javax.net.ssl.Missing"}, noJDK, transportWagon},
 		{"a class elsewhere, JDK not known", "3.9.16", map[string]string{handlerKey: "default", listKey: "org.example.Missing"}, noJDK, transportNative},
 	} {

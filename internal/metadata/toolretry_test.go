@@ -1,10 +1,14 @@
 package metadata
 
 import (
+	"fmt"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -371,6 +375,15 @@ func TestJeKaRetries(t *testing.T) {
 		if got := count(path); got != 1 || len(slept()) != 0 {
 			t.Errorf("%d requests, waited %v; want 1", got, slept())
 		}
+		// Ivy takes a 5xx, a 429 and a 403 as a file that is not there
+		// (observed with 0.11.76); jvmup reports the status (#167).
+		for _, status := range []string{"500", "429", "403"} {
+			srv, _ := actionServer(t, n(status, 3))
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: "0.11.76", JekaEngine: "ivy"})
+			if _, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib"); err == nil || !strings.Contains(err.Error(), "HTTP "+status) {
+				t.Errorf("%s: error %v", status, err)
+			}
+		}
 	})
 	t.Run("redirect: the chain starts over", func(t *testing.T) {
 		fakeRetryClock(t)
@@ -394,5 +407,67 @@ func TestJeKaRetries(t *testing.T) {
 		if got := p.errKind(f); got != want {
 			t.Errorf("failure %d retried %v, want %v", f, got, want)
 		}
+	}
+}
+
+// JeKa from 0.11.76 asks a host once after a 429 when its 429s used up an
+// earlier request's attempts, until it answers 200, 404 or 410; a 403
+// leaves that, and a 5xx is still retried (THROTTLED_HOSTS; observed with
+// 0.11.79 through a logging server: the jar after a pom that got 429s to
+// the end, "HTTP 429 (1 attempt); the server has been rate-limiting
+// requests in this run, not retried") (#167).
+func TestJeKaThrottledHosts(t *testing.T) {
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JEKA_OPTS")
+	clearProxyEnv(t)
+	var mu sync.Mutex
+	// answers holds each artifact's status, asked holds its requests.
+	answers, asked := map[string]int{}, map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		a := strings.Split(r.URL.Path, "/")[3]
+		mu.Lock()
+		asked[a]++
+		status := answers[a]
+		mu.Unlock()
+		if status == http.StatusOK {
+			fmt.Fprint(w, fixture)
+			return
+		}
+		w.WriteHeader(status)
+	}))
+	defer srv.Close()
+	for _, tc := range []struct {
+		version string
+		// want is the requests for each artifact, asked in this order.
+		want []int
+	}{
+		// 429 to the end; a 403 (after which jvmup's own bound, one
+		// attempt for a host after a request that used up its retries,
+		// is over); a 503 retried; a 403; a 429 asked once; a 200 clears;
+		// a 429 retried.
+		{"0.11.79", []int{5, 1, 5, 1, 1, 1, 5}},
+		{"", []int{5, 1, 5, 1, 1, 1, 5}},
+		{"0.11.75", []int{5, 1, 5, 1, 5, 1, 5}},
+	} {
+		t.Run(tc.version, func(t *testing.T) {
+			fakeRetryClock(t)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka", ToolVersion: tc.version})
+			steps := []int{http.StatusTooManyRequests, http.StatusForbidden, http.StatusServiceUnavailable, http.StatusForbidden, http.StatusTooManyRequests, http.StatusOK, http.StatusTooManyRequests}
+			for i, status := range steps {
+				a := fmt.Sprintf("a%d", i)
+				mu.Lock()
+				answers[a], asked[a] = status, 0
+				mu.Unlock()
+				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/m2/"}, "g", a)
+				mu.Lock()
+				n := asked[a]
+				mu.Unlock()
+				if n != tc.want[i] || (status == http.StatusOK) != (err == nil) {
+					t.Errorf("step %d (%d): %d requests, error %v; want %d", i, status, n, err, tc.want[i])
+				}
+				if i == 4 && tc.version != "0.11.75" && (err == nil || !strings.Contains(err.Error(), "kept answering 429")) {
+					t.Errorf("step 2: error %v", err)
+				}
+			}
+		})
 	}
 }

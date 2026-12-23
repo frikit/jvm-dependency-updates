@@ -473,7 +473,7 @@ func (s *settings) registerSecrets() {
 		}
 		// A user without a password, too: a token given as the user (#135).
 		redact.Credentials(v.Username, v.Password)
-		for _, h := range [][]headerProperty{v.HTTPHeaders, v.WagonAll, v.WagonGet} {
+		for _, h := range [][]headerProperty{v.HTTPHeaders, v.WagonAll.headers(), v.WagonGet.headers()} {
 			for _, p := range h {
 				redact.Secret(p.Value)
 			}

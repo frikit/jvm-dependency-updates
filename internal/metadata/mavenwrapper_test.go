@@ -1,8 +1,10 @@
 package metadata
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -154,5 +156,80 @@ func TestWrapperInstallationURLWithQuery(t *testing.T) {
 	}}
 	if got, want := wrapperInstallation(dir, t.TempDir(), env), filepath.Join(cache, filepath.FromSlash(folder)); got != want {
 		t.Errorf("installation %q, want %q", got, want)
+	}
+}
+
+// Each wrapper names the folder of a distribution its own way (observed
+// by running Maven Wrapper 3.3.4: mvnw of the script-only wrapper with a
+// .tar.gz URL, and maven-wrapper.jar with distributionBase=PROJECT and a
+// distributionPath) (#167).
+func TestWrapperInstallationFolders(t *testing.T) {
+	const jarLauncher = "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain \"$@\"\n"
+	const scriptLauncher = "#!/bin/sh\n# script-only\n"
+	for _, tc := range []struct {
+		name, launcher, props string
+		// folders holds conf/settings.xml files, under the cache ("~/")
+		// or the project ("project/").
+		folders []string
+		want    string
+	}{
+		{name: "script-only, .tar.gz", launcher: scriptLauncher,
+			props:   "distributionUrl=https://repo.example/apache-maven-3.9.9-bin.tar.gz\n",
+			folders: []string{"~/wrapper/dists/apache-maven-3.9.9/622b776", "~/wrapper/dists/apache-maven-3.9.9-bin.tar/622b776"},
+			want:    "~/wrapper/dists/apache-maven-3.9.9-bin.tar/622b776"},
+		{name: "the JAR, .tar.gz", launcher: jarLauncher,
+			props:   "distributionUrl=https://repo.example/apache-maven-3.9.9-bin.tar.gz\n",
+			folders: []string{"~/wrapper/dists/apache-maven-3.9.9-bin/" + uriHash("https://repo.example/apache-maven-3.9.9-bin.tar.gz") + "/apache-maven-3.9.9", "~/wrapper/dists/apache-maven-3.9.9-bin.tar/" + uriHash("https://repo.example/apache-maven-3.9.9-bin.tar.gz") + "/apache-maven-3.9.9"},
+			want:    "~/wrapper/dists/apache-maven-3.9.9-bin.tar/" + uriHash("https://repo.example/apache-maven-3.9.9-bin.tar.gz") + "/apache-maven-3.9.9"},
+		{name: "the JAR, PROJECT and a distributionPath", launcher: jarLauncher,
+			props:   "distributionUrl=http://127.0.0.1:1/apache-maven-3.9.9-bin.zip\ndistributionBase=PROJECT\ndistributionPath=custom/dists\n",
+			folders: []string{"~/wrapper/dists/apache-maven-3.9.9-bin/a4cd49fe/apache-maven-3.9.9", "project/custom/dists/apache-maven-3.9.9-bin/a4cd49fe/anyname"},
+			want:    "project/custom/dists/apache-maven-3.9.9-bin/a4cd49fe/anyname"},
+		{name: "the JAR, a distributionPath", launcher: jarLauncher,
+			props:   "distributionUrl=http://127.0.0.1:1/apache-maven-3.9.9-bin.zip\ndistributionPath=custom/dists\n",
+			folders: []string{"~/wrapper/dists/apache-maven-3.9.9-bin/a4cd49fe/apache-maven-3.9.9", "~/custom/dists/apache-maven-3.9.9-bin/a4cd49fe/m"},
+			want:    "~/custom/dists/apache-maven-3.9.9-bin/a4cd49fe/m"},
+		// An unknown base stops the JAR; the script's folder is still read.
+		{name: "the JAR, an unknown base", launcher: jarLauncher,
+			props:   "distributionUrl=http://127.0.0.1:1/apache-maven-3.9.9-bin.zip\ndistributionBase=OTHER\n",
+			folders: []string{"~/wrapper/dists/apache-maven-3.9.9-bin/a4cd49fe/apache-maven-3.9.9"},
+			want:    ""},
+		// The script-only wrapper ignores distributionBase.
+		{name: "script-only, PROJECT", launcher: scriptLauncher,
+			props:   "distributionUrl=http://127.0.0.1:1/apache-maven-3.9.9-bin.zip\ndistributionBase=PROJECT\n",
+			folders: []string{"project/wrapper/dists/apache-maven-3.9.9-bin/a4cd49fe/apache-maven-3.9.9", "~/wrapper/dists/apache-maven-3.9.9/" + byteHash("http://127.0.0.1:1/apache-maven-3.9.9-bin.zip")},
+			want:    "~/wrapper/dists/apache-maven-3.9.9/" + byteHash("http://127.0.0.1:1/apache-maven-3.9.9-bin.zip")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, cache := t.TempDir(), t.TempDir()
+			writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": tc.props, "mvnw": tc.launcher})
+			where := func(f string) string {
+				if rest, ok := strings.CutPrefix(f, "project/"); ok {
+					return filepath.Join(dir, filepath.FromSlash(rest))
+				}
+				return filepath.Join(cache, filepath.FromSlash(strings.TrimPrefix(f, "~/")))
+			}
+			for _, f := range tc.folders {
+				if err := os.MkdirAll(filepath.Join(where(f), "conf"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(where(f), "conf", "settings.xml"), []byte("<settings/>"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			env := mavenEnv{goos: "linux", getenv: func(k string) string {
+				if k == "MAVEN_USER_HOME" {
+					return cache
+				}
+				return ""
+			}}
+			want := ""
+			if tc.want != "" {
+				want = where(tc.want)
+			}
+			if got := wrapperInstallation(dir, t.TempDir(), env); got != want {
+				t.Errorf("installation %q, want %q", got, want)
+			}
+		})
 	}
 }

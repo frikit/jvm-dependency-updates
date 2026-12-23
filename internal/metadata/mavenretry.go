@@ -109,8 +109,9 @@ const (
 // (mavenTransportOf), and for a URL the JDK transport refuses once more
 // (forURL); its retries (mavenTransportPolicy), the encoding of what it
 // sends (wireFor) and a settings.xml proxy's wait for a 407 follow the
-// repository's; the headers of the servers (mavenSession) and the JVM's
-// proxies (mavenJVM) follow the build's.
+// repository's, and so do a server's Wagon <httpConfiguration> headers
+// (settings.wagonReads); the other headers of the servers (mavenSession)
+// and the JVM's proxies (mavenJVM) follow the build's.
 type mavenTransport struct {
 	version string // the Maven version, "" if not known
 	// name, when set, names the tool in messages in place of "Maven

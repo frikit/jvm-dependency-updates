@@ -127,6 +127,9 @@ type Client struct {
 	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
+	// held404 and heldReads are what repositories answered requests
+	// without credentials held for a challenge (heldAnswered).
+	held404, heldReads sync.Map
 	// tlsConfig, when set (by tests), replaces the default TLS settings.
 	tlsConfig *tls.Config
 	// useProxy sends the requests that follow a 305 (newUseProxyTransport).
@@ -325,6 +328,13 @@ func (c *Client) init() {
 		// The request's own wire: a retry may have switched it (UTF-8
 		// after a challenge that asked for it).
 		w := c.requestWire(req.Context())
+		// Maven's native transport decides on the Location before it
+		// counts the redirect (#167).
+		if rc, ok := req.Context().Value(repoCtxKey{}).(model.Repository); ok {
+			if err := w.resolverRedirect(req, via, c.settings.writtenUserinfo(rc)); err != nil {
+				return err
+			}
+		}
 		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
 			restoreStatus(req.Response)
 			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
@@ -333,7 +343,7 @@ func (c *Client) init() {
 		// answers (jdkHop); other clients each request's own. The JDK's
 		// HttpClient has a limit of its own (jdkClientStops), which may be
 		// above jvmup's.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && w.location != locationJDK && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && !w.jdkClient() && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -435,6 +445,12 @@ func (c *Client) init() {
 		wo.bazelResolver = c.opts.BazelResolver
 	}
 	wo.authPref = c.settings.authPref
+	// JeKa's Ivy engine and rules_jvm_external's maven resolver before 7.1
+	// do not read repositories with the JDK's HttpClient, which JeKa's
+	// native engine (RepoClient: Redirect.NORMAL) and the resolver from 7.1
+	// (HttpDownloader: Redirect.ALWAYS) read them with (#167).
+	b := c.settings.bazel
+	wo.otherClient = c.opts.Tool == "jeka" && c.opts.JekaEngine == "ivy" || b != nil && b.before("7.1")
 	if c.opts.Tool == "bazel" && c.opts.Build != nil {
 		for _, r := range c.opts.Build.BazelResolvers {
 			if _, ok := c.bazel[r]; ok || r == c.opts.BazelResolver || r == model.BazelMixedResolvers {
@@ -1114,6 +1130,12 @@ func (c *Client) Warnings() []string {
 		met = append(met, k.(string))
 		return true
 	})
+	c.held404.Range(func(k, v any) bool {
+		if _, read := c.heldReads.Load(k); !read {
+			met = append(met, v.(string))
+		}
+		return true
+	})
 	slices.Sort(met)
 	out := append(slices.Clone(c.settings.warnings), met...)
 	for _, r := range slices.Sorted(maps.Keys(c.bazel)) {
@@ -1482,6 +1504,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		ctx = withJDKHops(ctx)
 	}
 	w := c.wire.forRepository(repo)
+	if w.refuse != nil {
+		return nil, "", w.refuse
+	}
 	// The URL's userinfo goes as the tool sends it, never as net/http
 	// would (decoded, UTF-8). The model's URLs have none
 	// (extract.MoveUserinfo keeps it in the build's credentials), but a
@@ -1536,10 +1561,37 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
 	}
-	if w.maven != nil && w.maven.jdk {
+	// JVMUP_REPO_<ID>_* are jvmup's own credentials, not Maven's: they go
+	// with the first request, as for every tool (repoCredentials), so a
+	// repository that answers without them with no challenge still gets
+	// them.
+	if w.wagonAuth && cred.Username != "" && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+		// Wagon puts a server's username and password in its credentials
+		// only when neither is empty (AbstractHttpClientWagon in
+		// wagon-http-shared 3.5.3), and answers a 401 with them, for each
+		// file: the first request goes without, the server's headers on it
+		// (observed with Maven 3.8.8, 3.9.16 with
+		// maven.resolver.transport=wagon, and 3.10.3 and 4.0.0-rc-7 for a
+		// repository whose URL has a query; also for userinfo, and an
+		// empty password is never sent) (#167).
+		switch {
+		case cred.Password == "":
+			if note == "" {
+				note = "the username from " + cred.source + " was not sent: Maven's Wagon sends a username only with a password"
+			}
+			cred.Username = ""
+		case !cred.wagonPreemptive():
+			cred.afterBasic, cred.headersFirst = true, true
+		}
+	}
+	if w.jdkClient() {
 		// One request of the JDK's HttpClient: its attempts count together
-		// (jdkAttempts).
-		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(c.settings.mavenWagon)})
+		// (jdkAttempts), afresh for each of the tool's retries.
+		props := c.settings.jdkProps
+		if w.maven != nil {
+			props = c.settings.mavenWagon
+		}
+		ctx = context.WithValue(ctx, jdkExchangeKey{}, &jdkExchange{limit: jdkAttempts(props)})
 	}
 	if w.maven != nil && w.maven.jdk && cred.Username != "" {
 		// Maven 4's JDK transport answers a 401 that asks for Basic
@@ -1805,8 +1857,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			at := effectiveURL(resp, u)
 			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
 				if hops == 0 {
-					if held && resp.StatusCode == http.StatusUnauthorized && cred.sends() {
-						note = notAskedNote(cred, challenges, c.wire.tool)
+					if held && cred.sends() {
+						c.heldAnswered(repo, cred, w0, resp.StatusCode)
+						switch resp.StatusCode {
+						case http.StatusUnauthorized:
+							note = notAskedNote(cred, challenges, w0.tool)
+						case http.StatusForbidden:
+							note = fmt.Sprintf("credentials from %s were held back: %s sends them only after a 401 that asks for Basic authentication, and the repository answered the request without them with HTTP 403, asking for none", cred.source, w0.tool)
+						}
 					}
 					cred = server{}
 				}
@@ -1834,6 +1892,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// (its Authenticator answers any host; observed with rc-5 on
 				// JDK 21) (#139), but jvmup sends a repository's credentials
 				// only to the repository (SECURITY.md).
+				note = fmt.Sprintf("credentials from %s not sent: the 401 came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, at.Host)
 				cred = server{}
 				break
 			}
@@ -2284,6 +2343,21 @@ func unfollowedNote(resp *http.Response, u *url.URL, scheme string) string {
 		return "redirect not followed: coursier follows none from https to http"
 	}
 	return ""
+}
+
+// heldAnswered records how repo answered a request without the
+// credentials cred, which wait for a 401 that asks for Basic
+// authentication: a 404 becomes a warning for the run unless the
+// repository also answered such a request with a file, as it then reads
+// without credentials (#167).
+func (c *Client) heldAnswered(repo model.Repository, cred server, w wire, status int) {
+	key := repoKey(repo)
+	switch status {
+	case http.StatusOK:
+		c.heldReads.Store(key, true)
+	case http.StatusNotFound:
+		c.held404.LoadOrStore(key, fmt.Sprintf("repository %s answered HTTP 404 to requests without the credentials from %s, which %s sends only after a 401 that asks for Basic authentication, and answered no such request with a file: what it has only for those credentials is not found, by the build either", repo.ID, cred.source, w.tool))
+	}
 }
 
 // sentTracker records whether the last request of a lookup sent

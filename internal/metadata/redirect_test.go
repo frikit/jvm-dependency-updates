@@ -510,10 +510,12 @@ func TestMavenJDKTransportRedirects(t *testing.T) {
 	})
 
 	t.Run("https to http", func(t *testing.T) {
+		// rc-7's Apache transport (resolver 2.0.23) refuses it too, unless
+		// followInsecureRedirects (#167).
 		for _, tc := range []struct {
 			version string
 			asked   bool
-		}{{"4.0.0-rc-5", false}, {"4.0.0-rc-7", true}} {
+		}{{"4.0.0-rc-5", false}, {"4.0.0-rc-7", false}} {
 			var asked atomic.Bool
 			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Store(true); fmt.Fprint(w, fixture) }))
 			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -237,6 +237,11 @@ func jekaRetryPolicy(jekaVersion string, props map[string]string) *retryPolicy {
 		}
 		return wait, ""
 	}
+	// From 0.11.76 a host whose 429s used up the 8 attempts of a request
+	// gets one attempt for each later 429 in the run, until it answers
+	// 200, 404 or 410; a 5xx and a failure still get 5 (THROTTLED_HOSTS of
+	// RepoClient in 0.11.76 to 0.11.79; 0.11.75 has none) (#167).
+	p.throttledHosts = jekaVersion == "" || version.Compare(jekaVersion, "0.11.76") >= 0
 	jdkResends(p, props)
 	return p
 }

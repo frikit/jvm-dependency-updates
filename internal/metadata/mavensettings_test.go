@@ -485,6 +485,18 @@ func TestWrapperUnlistedFolderWarns(t *testing.T) {
 	if err != nil || !warned(s, folder) || slices.ContainsFunc([]string{"Tok3n", "Us3r", "Frag"}, func(v string) bool { return strings.Contains(strings.Join(s.warnings, " "), v) }) {
 		t.Errorf("signed URL: %q, %v", s.warnings, err)
 	}
+	// The script takes the last dot off the whole last segment: a token
+	// with one leaves a part in the folder's name.
+	dir, home, _ = build(t, "0other0")
+	dists := filepath.Join(home, ".m2", "wrapper", "dists")
+	if err := os.Mkdir(filepath.Join(dists, "apache-maven-3.9.9-bin.zip?token=Tok3n"), 0); err != nil {
+		t.Fatal(err)
+	}
+	writeFiles(t, dir, map[string]string{".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https\\://repo.example/maven/apache-maven-3.9.9-bin.zip?token=Tok3n.Valu3\n"})
+	s, err = readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir})
+	if err != nil || !warned(s, dists) || strings.Contains(strings.Join(s.warnings, " "), "Tok3n") {
+		t.Errorf("signed URL with a dot in its token: %q, %v", s.warnings, err)
+	}
 	dir, home, folder = build(t, "")
 	if s, err := readSettings(Options{HomeDir: home, Tool: "maven", ProjectDir: dir}); err != nil || warned(s, folder) || len(s.warnings) != 0 {
 		t.Errorf("not downloaded: %q, %v", s.warnings, err)
