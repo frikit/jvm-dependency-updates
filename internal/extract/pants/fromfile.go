@@ -73,7 +73,7 @@ func interpolationSeeds(root string, environ []string, lookupEnv func(string) (s
 		seeds[d.name] = filepath.Join(root, d.def)
 		for _, env := range []string{"PANTS_GLOBAL_" + strings.ToUpper(d.name), "PANTS_" + strings.ToUpper(d.name)} {
 			if v, ok := lookupEnv(env); ok {
-				if s, found, err := expandScalar(root, v); err == nil && found {
+				if s, found, err := expandScalar(root, v, false); err == nil && found {
 					seeds[d.name] = s
 				}
 				break
@@ -301,9 +301,12 @@ type fileValue struct {
 	// falsy is set for an 'o' value Python takes as false: False or a
 	// number equal to 0.
 	falsy bool
-	str   string
-	list  []fileValue
-	dict  map[string]fileValue
+	// boolean is set for an 'o' value that is a boolean (true unless
+	// falsy).
+	boolean bool
+	str     string
+	list    []fileValue
+	dict    map[string]fileValue
 }
 
 // fileType is json, yaml or toml by the file's extension, else "".
@@ -374,6 +377,12 @@ func deserialize(path, content string, typed bool) (fileValue, error) {
 		// with Pants 2.33.2, #122).
 		n, err := yamlite.ParseWith([]byte(content), yamlite.Options{DuplicateKeys: true, LibYAML: true})
 		var ye *yamlite.Error
+		if errors.As(err, &ye) && ye.ComplexKey() {
+			// serde_yaml reads a key that is a list or a map, but Pants'
+			// values have string keys only, and a list of strings no map:
+			// Pants stops, whatever the option (checked with Pants 2.33.2).
+			return fileValue{}, fmt.Errorf(stopPrefix+"@%s has a map key that is not a string at line %d, which Pants does not read", path, ye.Line)
+		}
 		if errors.As(err, &ye) && ye.Unsupported() && !strings.HasPrefix(ye.Msg, "multiple documents") {
 			// serde_yaml reads these (anchors, aliases, tags, ...); jvmup
 			// does not, which is no reason Pants stops for. serde_yaml
@@ -418,7 +427,7 @@ func jsonValue(v any) fileValue {
 	case nil:
 		return fileValue{kind: 'n'}
 	case bool:
-		return fileValue{kind: 'o', falsy: !v}
+		return fileValue{kind: 'o', falsy: !v, boolean: true}
 	case float64:
 		return fileValue{kind: 'o', falsy: v == 0}
 	case string:
@@ -459,7 +468,7 @@ func yamlValue(n *yamlite.Node, typed bool) fileValue {
 	case yamlNull(n.Value):
 		return fileValue{kind: 'n'}
 	case yamlTyped(n.Value):
-		return fileValue{kind: 'o', falsy: falseOrZero(n.Value)}
+		return fileValue{kind: 'o', falsy: falseOrZero(n.Value), boolean: yamlBool(n.Value)}
 	}
 	return fileValue{kind: 's', str: n.Value}
 }
@@ -521,12 +530,21 @@ var (
 // (serde_yaml parse_f64 drops values that are not finite).
 var yamlNumber = regexp.MustCompile(`^-?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$`)
 
+// yamlBool reports whether a plain YAML scalar reads as a boolean in
+// serde_yaml 0.9 (parse_bool).
+func yamlBool(v string) bool {
+	switch v {
+	case "true", "True", "TRUE", "false", "False", "FALSE":
+		return true
+	}
+	return false
+}
+
 // yamlTyped reports whether a plain YAML scalar reads as a boolean, an
 // integer or a float in serde_yaml 0.9 (visit_untagged_scalar: parse_bool,
 // visit_int, parse_f64), not as a string.
 func yamlTyped(v string) bool {
-	switch v {
-	case "true", "True", "TRUE", "false", "False", "FALSE":
+	if yamlBool(v) {
 		return true
 	}
 	if yamlInt(v) {
@@ -666,7 +684,7 @@ func tomlTree(m map[string]tomlValue) fileValue {
 			}
 			put(&root, v.path, out)
 		case v.raw:
-			put(&root, v.path, fileValue{kind: 'o', str: v.str, falsy: falseOrZero(v.str)})
+			put(&root, v.path, fileValue{kind: 'o', str: v.str, falsy: falseOrZero(v.str), boolean: v.str == "true" || v.str == "false"})
 		default:
 			put(&root, v.path, fileValue{kind: 's', str: v.str})
 		}
@@ -710,9 +728,12 @@ func (r *fromfileRequest) value(root string) (fileValue, bool, error) {
 	return fileValue{kind: 's', str: content}, true, nil
 }
 
-// expandScalar is the value of a string option: found is false for a
-// missing optional file.
-func expandScalar(root, v string) (string, bool, error) {
+// expandScalar is the value of a string option, or with boolean of a bool
+// option, which an @file's JSON, YAML or TOML boolean also gives ("true" or
+// "false"; checked with Pants 2.33.2): found is false for a missing
+// optional file. Another value that is not a string, such as a number,
+// stops Pants.
+func expandScalar(root, v string, boolean bool) (string, bool, error) {
 	r, v := parseFromfile(v)
 	if r == nil {
 		return v, true, nil
@@ -721,7 +742,13 @@ func expandScalar(root, v string) (string, bool, error) {
 	if err != nil || !found {
 		return "", found, err
 	}
+	if boolean && fv.boolean {
+		return strconv.FormatBool(!fv.falsy), true, nil
+	}
 	if fv.kind != 's' {
+		if boolean {
+			return "", false, fmt.Errorf(stopPrefix+"@%s holds neither a boolean nor a string", r.path)
+		}
 		return "", false, fmt.Errorf(stopPrefix+"@%s does not hold a string", r.path)
 	}
 	return fv.str, true, nil
@@ -956,7 +983,7 @@ func (p *dictParser) item() (string, fileValue, bool) {
 func (p *dictParser) val() (fileValue, bool) {
 	save := p.i
 	if b, ok := p.boolean(); ok {
-		return fileValue{kind: 'o', falsy: !b}, true
+		return fileValue{kind: 'o', falsy: !b, boolean: true}, true
 	}
 	if f, ok := p.number(true); ok {
 		v, _ := strconv.ParseFloat(f, 64) // past the range: ±Inf, as in Rust

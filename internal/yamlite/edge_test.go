@@ -32,7 +32,7 @@ func TestParseEdgeCases(t *testing.T) {
 		{"explicit indent indicator", "a: |2\n    x\n  y\n", "{a@1=\"  x\\ny\\n\"@1}"},
 		{"folded more indented", "a: >\n  x\n    y\n  z\n", "{a@1=\"x\\n  y\\nz\\n\"@1}"},
 		{"empty block scalar", "a: |\nb: 1\n", "{a@1=\"\"@1 b@2=1@2}"},
-		{"keep chomping drops extra blank lines", "a: |+\n  x\n\n\nb: 1\n", "{a@1=\"x\\n\"@1 b@5=1@5}"},
+		{"keep chomping keeps the blank lines at the end", "a: |+\n  x\n\n\nb: 1\n", "{a@1=\"x\\n\\n\\n\"@1 b@5=1@5}"},
 		{"crlf block scalar", "a: |\r\n  x\r\n  y\r\n", "{a@1=\"x\\ny\\n\"@1}"},
 		{"long line", "a: " + strings.Repeat("x", 100000) + "\n", "{a@1=" + strings.Repeat("x", 100000) + "@1}"},
 		// A quoted empty key, and a block scalar that starts with ':', are
@@ -63,8 +63,8 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"less indented after block", "  a: 1\nb: 2\n", "line 2: unexpected indentation"},
 		{"tab in list", "-\n\t- a\n", "line 2: tab"},
 		{"tab in mapping", "a: 1\n\tb: 2\n", "line 2: tab"},
-		{"complex key", "? a\n: b\n", "line 1: complex keys"},
-		{"complex key in map", "a: 1\n? b\n", "line 2: complex keys"},
+		{"complex key", "? - a\n: b\n", "line 1: complex keys"},
+		{"complex key in map", "a: 1\n? [b]\n", "line 2: complex keys"},
 		{"deeper item", "- a\n - b\n- c\n  d: 1\n", "line 4: unexpected map key after a scalar"},
 		{"error in item block", "- a: 1\n  a: 2\n", "line 2: duplicate key"},
 		{"error in nested item", "-\n  a: &x 1\n", "line 2: anchors"},
@@ -185,15 +185,22 @@ func TestNestingLimit(t *testing.T) {
 // and took 15 s or more before.
 func TestLinearTime(t *testing.T) {
 	const n = 200_000
-	var keys strings.Builder
+	var keys, explicitKeys strings.Builder
 	for i := range n {
 		fmt.Fprintf(&keys, "k%d: v, ", i)
+		fmt.Fprintf(&explicitKeys, "? k%d\n: v\n", i)
 	}
 	for _, tc := range []struct{ name, in string }{
 		{"flow list over lines", "a: [\n" + strings.Repeat("  x12345,\n", n) + "  ]\n"},
 		{"quoted scalar in a flow list over lines", "a: [\"x\n" + strings.Repeat("  y12345\n", n) + "  \"]\n"},
 		{"plain scalar over lines", "a: x\n" + strings.Repeat("  y12345\n", n)},
 		{"flow map with many keys", "a: {" + keys.String() + "}\n"},
+		// #152
+		{"flow map with a key on each line", "a: {\n" + strings.ReplaceAll(keys.String(), ", ", ",\n") + "}\n"},
+		{"flow list with a comment on each line", "a: [\n" + strings.Repeat("  x12345, # c\n", n) + "  ]\n"},
+		{"quoted scalar over lines", "a: \"x\n" + strings.Repeat("  y12345\n", n) + "  \"\n"},
+		{"block scalar over lines", "a: |+\n" + strings.Repeat("  y12345\n\n", n)},
+		{"explicit keys", explicitKeys.String()},
 	} {
 		for _, o := range []Options{{}, {LibYAML: true}} {
 			t.Run(fmt.Sprintf("%s/%+v", tc.name, o), func(t *testing.T) {

@@ -82,7 +82,7 @@ func TestExpandValues(t *testing.T) {
 		"nulls.txt":   "null",
 	})
 	scalar := func(v string) string {
-		s, found, err := expandScalar(root, v)
+		s, found, err := expandScalar(root, v, false)
 		switch {
 		case err != nil:
 			return "error: " + err.Error()
@@ -915,8 +915,21 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		{"a map in the list", "c.yaml", "repos: [https://repo.example/m2, \"a\":x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml does not hold a list of strings"},
 		{"a colon inside a scalar", "c.yaml", "repos: [https://repo.example/m2, a:x]\n", "@c.yaml:repos", ok + ",a:x"},
 		{"a map in a list without a trail", "c.yaml", "[a: x]\n", "@c.yaml", "error: Pants stops: @c.yaml does not hold a list of strings"},
+		// serde_yaml reads a key that is a list or a map, and Pants then
+		// stops (#152); an explicit key that is a scalar it reads.
+		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit list key in a flow map", "c.yaml", repos + "extra: {?[a]: x}\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit block list key", "c.yaml", repos + "? [a]\n: x\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"a map key in a list without a trail", "c.yaml", "- https://repo.example/m2\n- {?[a]: x}\n", "@c.yaml", "error: Pants stops: @c.yaml has a map key that is not a string at line 2, which Pants does not read"},
+		{"an explicit block key", "c.yaml", repos + "? a\n: x\n", "@c.yaml:repos", ok},
+		// libyaml takes a '#' right after a token as a comment, and a
+		// comment ends a plain scalar (checked with Pants 2.33.2, #152).
+		{"a comment after a comma", "c.yaml", "[https://repo.example/m2,#c\n https://b.example/m2]\n", "@c.yaml", ok + ",https://b.example/m2"},
+		{"a comment after a quoted scalar", "c.yaml", "- \"https://repo.example/m2\"#c\n", "@c.yaml", ok},
+		{"a comment that ends a flow scalar", "c.yaml", "[https://repo.example/m2 # c\nhttps://b.example/m2]\n", "@c.yaml", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a comment line in a plain scalar", "c.yaml", "x: a\n  # c\n  b\n" + repos, "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a '%' in a quoted scalar over lines", "c.yaml", "[\"https://repo.example/\\\n%20m2\"]\n", "@c.yaml", "=https://repo.example/%20m2"},
 		// Pants reads these; jvmup does not.
-		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
 		{"an anchor", "c.yaml", repos + "extra: [key: &v text]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: anchors are not supported)"},
 
 		{"a repeated nested key", "d.yaml", repos + "extra:\n  a: 1\n  a: 2\n", "@d.yaml:repos", ok},
