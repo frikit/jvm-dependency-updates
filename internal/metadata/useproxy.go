@@ -154,6 +154,12 @@ func followUseProxy(req *http.Request) bool {
 	if addr == "" {
 		return false
 	}
+	// The same request line: a path the JDK requests as written stays so
+	// (observed with JDK 21 and 25) (#176).
+	if l, _ := req.Context().Value(locationKey{}).(*locationCreds); req.Response.Request != nil && l.written(req.Response.Request.URL) {
+		u := *req.Response.Request.URL
+		req.URL = &u
+	}
 	req.Header.Del("Authorization")
 	setSent(req.Context(), false)
 	*req = *req.WithContext(context.WithValue(req.Context(), useProxyKey{}, addr))

@@ -197,7 +197,8 @@ func TestIvyRedirectLimits(t *testing.T) {
 
 // rawServer answers on a raw connection, which net/http's server would
 // refuse for a space in the request target: a target whose path starts
-// with a key of locs gets a 302 to that Location ({addr} its address), any other the
+// with a key of locs gets a 302 to that Location ({addr} its address; a 305
+// when it starts with "305 "), any other the
 // fixture, or "401" a Basic 401 when it sent no Authorization. It lists
 // each request line, with +auth when it sent Authorization.
 func rawServer(t *testing.T, locs map[string]string) (addr string, lines func() []string) {
@@ -250,7 +251,11 @@ func rawServer(t *testing.T, locs map[string]string) (addr string, lines func() 
 					}
 					if loc != "401" && strings.HasPrefix(target, prefix) {
 						loc = strings.ReplaceAll(loc, "{addr}", ln.Addr().String())
-						fmt.Fprintf(conn, "HTTP/1.1 302 Found\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", loc)
+						status := "302 Found"
+						if to, ok := strings.CutPrefix(loc, "305 "); ok {
+							status, loc = "305 Use Proxy", to
+						}
+						fmt.Fprintf(conn, "HTTP/1.1 %s\r\nLocation: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status, loc)
 						return
 					}
 				}

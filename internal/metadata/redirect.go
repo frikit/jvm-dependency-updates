@@ -60,13 +60,11 @@ func (r routing) roundTripAsWritten(req *http.Request) (resp *http.Response, ok 
 	return resp, true, err
 }
 
-// httpProxied reports whether req goes through an HTTP proxy, which gets
-// the absolute URL. A request that follows a 305 does not: the host the 305
-// named gets the path only (newUseProxyTransport).
+// httpProxied reports whether req goes through a configured HTTP proxy,
+// which gets the absolute URL. So does the host that a 305 from such a
+// proxy names: the JDK repeats its request line there (observed with JDK 21
+// and 25 against logging servers) (#176).
 func (c *Client) httpProxied(req *http.Request) bool {
-	if _, ok := req.Context().Value(useProxyKey{}).(string); ok {
-		return false
-	}
 	p, err := c.settings.proxy(req)
 	return err == nil && p != nil && (strings.EqualFold(p.Scheme, "http") || strings.EqualFold(p.Scheme, "https"))
 }
