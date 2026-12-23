@@ -773,7 +773,12 @@ func TestGlobalSettingsOfTheMavenThatRan(t *testing.T) {
 			s := newHeaderServer(t, func(h http.Header) bool { return tc.want == "" || h.Get("Authorization") != "" })
 			home, dir, other := t.TempDir(), t.TempDir(), t.TempDir()
 			writeFiles(t, home, map[string]string{".m2/wrapper/dists/apache-maven-3.9.11/abc/conf/settings.xml": server("wrapper")})
-			writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\n", "global.xml": server("gs"),
+			// Only the script the host runs counts (#169).
+			mvnw := "mvnw"
+			if runtime.GOOS == "windows" {
+				mvnw = "mvnw.cmd"
+			}
+			writeFiles(t, dir, map[string]string{mvnw: "#!/bin/sh\n", "global.xml": server("gs"),
 				".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.example/apache-maven-3.9.11-bin.zip\n"})
 			if tc.mavenConfig != "" {
 				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.mavenConfig})
