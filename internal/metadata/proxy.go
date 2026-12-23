@@ -303,13 +303,28 @@ func jvmArgs(s string) []string {
 // addJVMProperties adds the -Dname=value (and sbt's -J-Dname=value) options
 // of args to props; a later one overrides an earlier one, as in java.
 func addJVMProperties(props map[string]jvmProperty, args []string, source string) {
-	for _, a := range args {
+	for i, a := range args {
 		a = strings.TrimPrefix(a, "-J")
 		kv, ok := strings.CutPrefix(a, "-D")
 		if !ok {
 			continue
 		}
 		k, v, _ := strings.Cut(kv, "=")
+		// White space in a user or password written into a proxy's host
+		// (user:pass word@host) cuts the value: its start is not a host to
+		// show (proxyDef.unusable). An @ that starts a word is an argument
+		// file (@args) (#115).
+		if strings.HasSuffix(k, "roxyHost") {
+			for _, word := range args[i+1:] {
+				if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "@") {
+					break
+				}
+				if strings.Contains(word, "@") {
+					v += word
+					break
+				}
+			}
+		}
 		if k != "" {
 			props[k] = jvmProperty{v, source}
 			redact.Property(k, v)
@@ -372,10 +387,24 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
-		// http.proxyHost) (#97). ~/.antrc and ant.conf, which may set
-		// ANT_OPTS, are not read.
+		// http.proxyHost) (#97). ANT_OPTS as the files the script sources
+		// first leave it (readAntrc) (#115).
 		env("JDK_JAVA_OPTIONS")
-		env("ANT_OPTS")
+		antenv, _ := AntGetenv(getenv, runtime.GOOS)
+		if v := antenv("ANT_OPTS"); v != "" {
+			addJVMProperties(props, jvmArgs(v), "ANT_OPTS")
+		}
+	case "grape":
+		// Groovy Grape, in the JVM the groovy launcher (startGroovy in
+		// Groovy 6.0.1) starts with JAVA_OPTS on its command line, unquoted
+		// (split at white space), after the java launcher's
+		// JDK_JAVA_OPTIONS; the launcher sources ~/.groovy/startup first,
+		// which may set JAVA_OPTS (observed with Groovy 6.0.1:
+		// http.maxRedirects and http.proxyHost in JAVA_OPTS, JAVA_OPTS in
+		// ~/.groovy/startup winning) (#115).
+		env("JDK_JAVA_OPTIONS")
+		groovy, _ := GroovyGetenv(getenv, runtime.GOOS)
+		addJVMProperties(props, strings.Fields(groovy("JAVA_OPTS")), "JAVA_OPTS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
 		// after the java launcher's JDK_JAVA_OPTIONS.
@@ -515,9 +544,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // mavenJVMProperties are the JVM properties Maven's JVM starts with:
 // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
 // and later puts before its command line; not when env says Maven runs
-// on Java 8, javaReadsJDKOptions), .mvn/jvm.config, then
-// MAVEN_OPTS, a later one winning (the mvn script puts jvm.config before
-// MAVEN_OPTS; the order observed with Maven 3.10.3 on JDK 21, through
+// on Java 8, javaReadsJDKOptions), then .mvn/jvm.config and MAVEN_OPTS in
+// the order the launcher puts them (addMavenJVMOptions), a later one
+// winning (observed with Maven 3.10.3 on JDK 21, through
 // -Daether.transport.http.retryHandler.count in each). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
 // system properties before it resolves anything, so the JDK's proxy
@@ -531,10 +560,7 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	if javaReadsJDKOptions(env.java) {
 		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
 	}
-	if text, ok := jvmConfig(dir, env); ok {
-		addJVMProperties(props, jvmArgs(text), ".mvn/jvm.config")
-	}
-	addJVMProperties(props, jvmArgs(env.getenv("MAVEN_OPTS")), "MAVEN_OPTS")
+	env.addMavenJVMOptions(props, dir, true)
 	config := mavenConfigFile(dir, env)
 	args := env.envArgValues(dir)
 	_, from := env.envArgs(dir)
@@ -1124,7 +1150,7 @@ func gradleProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) (u
 		scope := gradleProxyPort(system(prefix+".proxyPort"), map[string]int64{"https": 443, "http": 80}[prefix])
 		if strings.EqualFold(h, host) && strconv.FormatInt(scope, 10) == port {
 			user = url.UserPassword(name, strings.TrimSpace(props[prefix+".proxyPassword"].value))
-		} else if prefix == scheme {
+		} else if prefix == scheme && namesProxyHost(h) {
 			noAuth = fmt.Sprintf("Gradle sends -D%s.proxyUser (%s) only to %s:%d, as it reads -D%s.proxyPort as a decimal number", prefix, props[prefix+".proxyUser"].source, h, scope, prefix)
 		}
 	}
@@ -1171,6 +1197,10 @@ func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string,
 	p := props[from]
 	if err == "" && strings.ContainsFunc(p.value, unicode.IsSpace) {
 		err = fmt.Sprintf("-D%s (%s) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it", from, p.source)
+	} else if !namesProxyHost(p.value) {
+		// Before a port's error: the port may be a part of the same cut
+		// value (hideRJEProxyHost).
+		err = noProxyHost("-D" + from + " (" + p.source + ")")
 	}
 	u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(p.value, "[]"), strconv.FormatInt(port, 10))}
 	if name, ok := props["user.name"]; ok && scheme != "http" {
@@ -1344,10 +1374,22 @@ type repoIDKey struct{}
 // an HTTP proxy without SOCKS (checked with sbt 1.13 and a plain JVM).
 //
 // repoID is the ID of the repository asked (a mirror's when one stands in),
-// whose resolver settings Maven reads.
+// whose resolver settings Maven reads; ivy is whether the tool reads it
+// through Ivy (model.ClientIvy), whose JVM may have proxies of its own
+// (ivyProxies).
 func (s *settings) route(u *url.URL, repoID string) (route, error) {
+	return s.routeVia(u, repoID, false)
+}
+
+// routeVia is route for a repository that the tool reads through Ivy over
+// the JDK (ivy) or not; routeFor adds how Ivy answers the proxy.
+func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
 	var r route
-	d := proxyFor(s.proxies, u, s.httpForHTTPS)
+	proxies := s.proxies
+	if ivy && s.ivyProxies != nil {
+		proxies = s.ivyProxies
+	}
+	d := proxyFor(proxies, u, s.httpForHTTPS)
 	switch {
 	case d != nil && s.mavenJVM != nil:
 		d = s.mavenJVM.settingsProxy(d, u, repoID)
@@ -1356,8 +1398,10 @@ func (s *settings) route(u *url.URL, repoID string) (route, error) {
 	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
-	if d != nil && d.err != "" {
-		return r, errors.New(d.err)
+	if d != nil {
+		if why := d.unusable(); why != "" {
+			return r, errors.New(why)
+		}
 	}
 	host := u.Hostname()
 	switch {
@@ -1370,13 +1414,13 @@ func (s *settings) route(u *url.URL, repoID string) (route, error) {
 		}
 		host = d.proxy.Hostname()
 	}
-	for i := range s.proxies {
-		sd := &s.proxies[i]
+	for i := range proxies {
+		sd := &proxies[i]
 		if sd.scheme != "socket" || !sd.jdk || sd.bypasses(host) {
 			continue
 		}
-		if sd.err != "" {
-			return r, errors.New(sd.err)
+		if why := sd.unusable(); why != "" {
+			return r, errors.New(why)
 		}
 		r.socks = sd
 		break
@@ -1389,13 +1433,13 @@ func (s *settings) route(u *url.URL, repoID string) (route, error) {
 // any. SOCKS proxies are left to dial.
 func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	if s.proxyEnv {
-		return http.ProxyFromEnvironment(req)
+		return environmentProxy(req)
 	}
 	r, ok := req.Context().Value(routeKey{}).(route)
 	if !ok {
 		var err error
 		id, _ := req.Context().Value(repoIDKey{}).(string)
-		if r, err = s.route(req.URL, id); err != nil {
+		if r, err = s.routeVia(req.URL, id, ivyRequest(req.Context())); err != nil {
 			return nil, err
 		}
 	}
@@ -1407,6 +1451,13 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 		return &p, nil
 	}
 	return nil, nil
+}
+
+// ivyRequest reports whether the request of ctx is for a repository read
+// through Ivy (model.ClientIvy).
+func ivyRequest(ctx context.Context) bool {
+	repo, _ := ctx.Value(repoCtxKey{}).(model.Repository)
+	return repo.Client == model.ClientIvy
 }
 
 // dial is the http.Transport DialContext function: through the SOCKS proxy
@@ -1459,7 +1510,7 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 // proxyHintFor is proxyHint for repository repo (routeFor).
 func (s *settings) proxyHintFor(u *url.URL, repo model.Repository) string {
 	if s.proxyEnv {
-		if p, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && p != nil {
+		if p, err := environmentProxy(&http.Request{URL: u}); err == nil && p != nil {
 			return " (through proxy " + p.Host + " from HTTPS_PROXY / HTTP_PROXY)"
 		}
 		return ""
@@ -1512,7 +1563,7 @@ func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held
 // request again: Ivy gives each request a context of its own (observed
 // with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
 func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
-	r, err := s.route(u, repo.ID)
+	r, err := s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
 	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
 		return r, err
 	}

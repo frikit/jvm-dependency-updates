@@ -22,6 +22,9 @@ type Options struct {
 	// export sets it, since it looks nothing up; it saves a second build
 	// tool start where one is needed.
 	SkipBuildConfig bool
+	// Warned is called with each warning of the model that the exporter
+	// already wrote to Log, so that it is not printed twice.
+	Warned func(warning string)
 }
 
 // AddCredentials appends credentials the build declares to p.Build, in

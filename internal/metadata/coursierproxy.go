@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/version"
@@ -377,7 +378,13 @@ func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, 
 	if err != nil || u.Hostname() == "" || u.Scheme == "" && u.Port() == "" {
 		return nil, "", errors.New("httpProxy.address is not a URL with a host, and a scheme or a port")
 	}
-	port := u.Port()
+	port, written := u.Port(), -1
+	if n, err := strconv.Atoi(port); err == nil {
+		written = n
+	}
+	if proxyURLCut(*p.Address, u.Hostname(), written) {
+		return nil, "", errors.New("httpProxy.address has a /, ? or # in its user or password, which ends its host early; write them as %2F, %3F and %23, or give httpProxy.user and httpProxy.password")
+	}
 	if port == "" {
 		port = "80"
 		if u.Scheme == "https" {

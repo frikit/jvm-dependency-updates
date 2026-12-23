@@ -1004,6 +1004,25 @@ func removeKept(kept []string, inUse func(string) bool, lock func() (func(), boo
 // Test binaries before #146 take it for an entries file like any other.
 const handedFile = entriesFile + ".handed"
 
+// lastClaim is the time in the last name claimedName gave.
+var lastClaim atomic.Int64
+
+// claimedName is a new name for the entries file at path once this process
+// claims it: its name before any claim, the process and the time, which is
+// later than in every name before. The clock alone does not do: on Windows
+// it may stand still between the two claims of a record handed over twice,
+// and the second file cannot take the name of the first, which is open
+// (#220).
+func claimedName(path string) string {
+	for {
+		last := lastClaim.Load()
+		now := max(time.Now().UnixNano(), last+1)
+		if lastClaim.CompareAndSwap(last, now) {
+			return filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", unclaimedName(filepath.Base(path)), os.Getpid(), now))
+		}
+	}
+}
+
 // unclaimedName is the name of an entries file before a cleanup claimed it
 // under a new one (on Windows, claimRecord).
 func unclaimedName(name string) string {

@@ -114,6 +114,59 @@ func TestMavenSettingsFiles(t *testing.T) {
 		{name: "4.0.0-rc-7: quotes kept", maven: true, version: "4.0.0-rc-7",
 			env:  map[string]string{"MAVEN_ARGS": `-s "a b/s.xml"`},
 			want: want{user: `build:"a`}},
+		// Maven 4's script expands file name patterns in MAVEN_ARGS, and
+		// 4.0.0-rc-4 and rc-5 run it through eval: quotes and $NAME as on a
+		// command line (observed with the scripts of rc-3, rc-5 and rc-7)
+		// (#115).
+		{name: "4.0.0-rc-7: a pattern", maven: true, version: "4.0.0-rc-7",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c*.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-3: a pattern", maven: true, version: "4.0.0-rc-3",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/c?.xml`},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-5: eval", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "a b/s.xml" -gs $G\x.xml`, "G": "g"},
+			want:  want{user: "build:a b/s.xml", global: "build:gx.xml"}},
+		{name: "4.0.0-rc-4: eval, a pattern and a variable that splits", maven: true, version: "4.0.0-rc-4",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml`, "OPTS": "-B -s"},
+			want:  want{user: "build:conf/ci.xml"}},
+		// Under the eval, only unquoted *, ? and [ make a pattern, also in a
+		// word with quotes, and an expansion in double quotes is not one
+		// (observed with the scripts of rc-4 and rc-5) (#132).
+		{name: "4.0.0-rc-5: eval, a pattern after a quoted part", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "$D"/c*.xml`, "D": "conf"},
+			want:  want{user: "build:conf/ci.xml"}},
+		{name: "4.0.0-rc-4: eval, a quoted folder with a bracket", maven: true, version: "4.0.0-rc-4",
+			files: map[string]string{"a[1]/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "a[1]"/*.xml`},
+			want:  want{user: "build:a[1]/ci.xml"}},
+		{name: "4.0.0-rc-5: eval, a quoted star", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/"c*".xml`},
+			want:  want{user: "build:conf/c*.xml"}},
+		{name: "4.0.0-rc-5: eval, a pattern in a quoted variable", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "$P"`, "P": "conf/c*.xml"},
+			want:  want{user: "build:conf/c*.xml"}},
+		{name: "4.0.0-rc-5: eval, a pattern in a variable", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/ci.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s $P`, "P": "conf/c*.xml"},
+			want:  want{user: "build:conf/ci.xml"}},
+		// sh negates a class with [!...] (observed with the scripts of
+		// 3.9.9, rc-4 and rc-5) (#132).
+		{name: "4.0.0-rc-5: eval, a negated class", maven: true, version: "4.0.0-rc-5",
+			files: map[string]string{"conf/a.xml": "<settings/>", "conf/b.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s "$D"/[!a]*.xml`, "D": "conf"},
+			want:  want{user: "build:conf/b.xml"}},
+		{name: "3.9.9: a negated class", maven: true, version: "3.9.9",
+			files: map[string]string{"conf/a.xml": "<settings/>", "conf/b.xml": "<settings/>"},
+			env:   map[string]string{"MAVEN_ARGS": `-s conf/[!a]*.xml`},
+			want:  want{user: "build:conf/b.xml"}},
 		{name: "comments and other options", maven: true,
 			files: map[string]string{".mvn/maven.config": "# -s nope.xml\n-Drevision=1.0\n-ntp\n"},
 			want:  want{user: "home:.m2/settings.xml"}},
@@ -460,5 +513,133 @@ func TestJARWrapperArgs(t *testing.T) {
 				t.Errorf("invocation args %q, want %q", inv.Args, tc.wantInv)
 			}
 		})
+	}
+}
+
+// With Maven 4.0.0-rc-4 and rc-5, MAVEN_ARGS without its -s and -gs goes
+// through the script's eval again: each argument is single-quoted, so eval
+// gives back the value jvmup read (observed with the rc-4 script running a
+// java that printed its arguments) (#115). Only the Unix script does that,
+// and jvmup leaves the options of a path that holds a backslash, as every
+// path has on Windows, in MAVEN_ARGS (#144).
+func TestEvalMavenArgsRest(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("mvn.cmd has no eval")
+	}
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{"conf/ci.xml": "<settings/>"})
+	env := mavenEnv{getenv: func(k string) string {
+		return map[string]string{"MAVEN_ARGS": `$OPTS conf/*.xml "x y" -Dq=it\'s $(cmd)`, "OPTS": "-B -s"}[k]
+	}, lookPath: func(string) (string, error) { return "", errors.New("not found") }, version: "4.0.0-rc-4", goos: "linux"}
+	got := mavenSettingsFiles(true, dir, t.TempDir(), env)
+	want := filepath.Join(dir, "conf", "ci.xml")
+	if got.user != want || !slices.Equal(got.args, []string{"-s", want}) {
+		t.Errorf("user %q args %q, want %q", got.user, got.args, want)
+	}
+	if w := `'-B' 'x y' '-Dq=it'\''s' $(cmd)`; got.rest != w {
+		t.Errorf("rest %s, want %s", got.rest, w)
+	}
+}
+
+// The eval splits only an unquoted expansion, keeps a $ that starts none,
+// makes a field of empty quotes and none of an empty unquoted expansion
+// (observed with the scripts of rc-4 and rc-5) (#132).
+func TestEvalArgsFields(t *testing.T) {
+	get := func(k string) string { return map[string]string{"A": "a a", "B": "b c", "E": ""}[k] }
+	for _, tc := range []struct {
+		in   string
+		want []string
+	}{
+		{`-D"$A"$B`, []string{"-Da ab", "c"}},
+		{`-Dx=$/y $E ''`, []string{"-Dx=$/y", ""}},
+		{`-Dx="$E" "a$"`, []string{"-Dx=", "a$"}},
+		{`x\ y "q\"r"`, []string{"x y", `q"r`}},
+	} {
+		args, bad, _ := evalArgs(tc.in, envVars(get), t.TempDir())
+		var got []string
+		for _, a := range args {
+			got = append(got, a.value)
+		}
+		if !slices.Equal(got, tc.want) || bad.text != "" {
+			t.Errorf("%s: %q (bad %+v), want %q", tc.in, got, bad, tc.want)
+		}
+	}
+}
+
+// The mvn script of rc-4 and rc-5 sources its rc files and runs eval in
+// the same shell, so MAVEN_ARGS sees what they set without exporting it,
+// and the script's own MAVEN_PROJECTBASEDIR and MAVEN_HOME; a ${...} that
+// is no shell expansion, as Maven's ${session.topDirectory}, stops the
+// script with "bad substitution" (observed with the scripts of rc-4 and
+// rc-5 running a java that printed its arguments) (#132).
+func TestEvalMavenArgsShell(t *testing.T) {
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	dir, home, maven := t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "", "conf/ci.xml": "<settings/>"})
+	writeFiles(t, maven, map[string]string{"bin/mvn": "#!/bin/sh\n"})
+	for _, tc := range []struct {
+		name, rc, args string
+		user           string
+		rest           []string
+		bad            string
+	}{
+		{name: "a variable the rc file does not export", rc: "CONF=conf\nMAVEN_ARGS='-s $CONF/ci.xml'\n", user: "conf/ci.xml"},
+		{name: "the script's variables", args: `-s conf/ci.xml -Db=$MAVEN_PROJECTBASEDIR -Dh=${MAVEN_HOME}`, user: "conf/ci.xml",
+			rest: []string{shellQuote("-Db=" + dir), shellQuote("-Dh=" + maven)}},
+		{name: "a bad substitution", args: `-Dx="${session.topDirectory}" -s conf/ci.xml`, user: "conf/ci.xml",
+			rest: []string{`-Dx="${session.topDirectory}"`}, bad: `${session.topDirectory}`},
+		{name: "an empty one", args: `-Dx=${} -s conf/ci.xml`, user: "conf/ci.xml", rest: []string{`-Dx=${}`}, bad: `${}`},
+		// The warning names the substitution alone: the argument may hold a
+		// password.
+		{name: "in a URL with a password", args: `-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory} -s conf/ci.xml`, user: "conf/ci.xml",
+			rest: []string{`-Drepo=https://u:s3cret-74@repo.example.com/${session.topDirectory}`}, bad: `${session.topDirectory}`},
+		{name: "quoted, escaped or a shell expansion", args: `-Da='${session.topDirectory}' -Db=\${a.b} -Dc=${X:-d} -s conf/ci.xml`, user: "conf/ci.xml",
+			rest: []string{shellQuote("-Da=${session.topDirectory}"), shellQuote("-Db=${a.b}"), shellQuote("-Dc=d")}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			writeFiles(t, home, map[string]string{".mavenrc": tc.rc})
+			base := func(k string) string { return map[string]string{"HOME": home, "MAVEN_ARGS": tc.args}[k] }
+			for _, version := range []string{"4.0.0-rc-4", "4.0.0-rc-5"} {
+				env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.
+					forBuild(dir, MavenLauncher{Home: maven})
+				env.version = version
+				f := mavenSettingsFiles(true, dir, home, env)
+				if f.user != filepath.Join(dir, filepath.FromSlash(tc.user)) {
+					t.Errorf("%s: user %q", version, f.user)
+				}
+				if want := strings.Join(tc.rest, " "); f.rest != want {
+					t.Errorf("%s: rest %s, want %s", version, f.rest, want)
+				}
+				warned := slices.ContainsFunc(f.warnings, func(w string) bool {
+					return strings.Contains(w, `"bad substitution" for `+tc.bad+" in MAVEN_ARGS") && strings.Contains(w, version)
+				})
+				if warned != (tc.bad != "") || strings.Contains(strings.Join(f.warnings, " "), "s3cret") {
+					t.Errorf("%s: warnings %q, want one for %s", version, f.warnings, tc.bad)
+				}
+			}
+		})
+	}
+}
+
+// Without a known installation, the script's MAVEN_HOME is that of the mvn
+// on PATH, its links followed (#132).
+func TestEvalMavenHomeOnPath(t *testing.T) {
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	dir, maven := t.TempDir(), t.TempDir()
+	// Links followed (macOS: /var -> /private/var).
+	if real, err := filepath.EvalSymlinks(maven); err == nil {
+		maven = real
+	}
+	writeFiles(t, maven, map[string]string{"bin/mvn": "#!/bin/sh\n", "conf/ci.xml": "<settings/>"})
+	base := func(k string) string { return map[string]string{"MAVEN_ARGS": `-s "$MAVEN_HOME"/conf/ci.xml`}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return filepath.Join(maven, "bin", "mvn"), nil }}.
+		forBuild(dir, MavenLauncher{})
+	env.version = "4.0.0-rc-5"
+	if f := mavenSettingsFiles(true, dir, t.TempDir(), env); f.user != filepath.Join(maven, "conf", "ci.xml") {
+		t.Errorf("user %q", f.user)
 	}
 }

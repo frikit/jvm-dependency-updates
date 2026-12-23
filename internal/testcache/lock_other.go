@@ -3,7 +3,6 @@
 package testcache
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -41,7 +40,7 @@ func claimRecord(path string) (*os.File, bool) {
 	if runtime.GOOS != "windows" {
 		return nil, false
 	}
-	claimed := filepath.Join(filepath.Dir(path), fmt.Sprintf("%s.claimed-%d-%d", unclaimedName(filepath.Base(path)), os.Getpid(), time.Now().UnixNano()))
+	claimed := claimedName(path)
 	if os.Rename(path, claimed) != nil {
 		return nil, false
 	}

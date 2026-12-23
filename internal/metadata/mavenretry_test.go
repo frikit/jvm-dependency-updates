@@ -484,6 +484,11 @@ func TestMavenRetryOptionsRefused(t *testing.T) {
 		return map[string]string{".mvn/maven.config": strings.Join(lines, "\n") + "\n"}
 	}
 	jvm := func(opts string) map[string]string { return map[string]string{".mvn/jvm.config": opts + "\n"} }
+	// JAVA_TOOL_OPTIONS of a case: the JVM groups its quotes, where the mvn
+	// script of Maven 3 splits .mvn/jvm.config at each space (#188).
+	toolOptions := map[string]string{
+		"Wagon: a class with a space": `"-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.net.UnknownHostException, java.io.IOException" -Dmaven.wagon.http.retryHandler.class=default`,
+	}
 	for _, tc := range []struct {
 		name, version string
 		files         map[string]string
@@ -504,7 +509,7 @@ func TestMavenRetryOptionsRefused(t *testing.T) {
 		{"the JDK transport reads none", "4.0.0-rc-5", cfg("-Daether.transport.http.retryHandler.interval=-5"), 1, ""},
 		{"Wagon: a handler it cannot load", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=org.apache.http.impl.client.StandardHttpRequestRetryHandler"), 0,
 			"not sent: Maven 3.8.8 (Wagon) cannot load its HTTP transport: -Dmaven.wagon.http.retryHandler.class names a class it cannot load"},
-		{"Wagon: a class with a space", "3.8.8", jvm(`"-Dmaven.wagon.http.retryHandler.nonRetryableClasses=java.net.UnknownHostException, java.io.IOException" -Dmaven.wagon.http.retryHandler.class=default`), 0,
+		{"Wagon: a class with a space", "3.8.8", nil, 0,
 			"retryHandler.nonRetryableClasses names a class it cannot load"},
 		{"Wagon: a class under the relocated package", "3.8.8", jvm("-Dmaven.wagon.http.retryHandler.class=default -Dmaven.wagon.http.retryHandler.nonRetryableClasses=org.apache.http.NoHttpResponseException"), 0, "cannot load"},
 		{"Wagon 3.9 cannot load: the native transport reads them", "3.9.11", map[string]string{
@@ -527,6 +532,7 @@ func TestMavenRetryOptionsRefused(t *testing.T) {
 			"retryInterval is not above 0"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("JAVA_TOOL_OPTIONS", toolOptions[tc.name])
 			fakeRetryClock(t)
 			srv, count := actionServer(t, nil)
 			dir := t.TempDir()

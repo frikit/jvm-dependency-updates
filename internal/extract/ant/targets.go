@@ -160,25 +160,126 @@ func (b *build) runOrder(root *target) []*target {
 	return out
 }
 
-// ivyTargets are the targets that use an Ivy task (one in Ivy's namespace,
-// or an inline resolve), in the order jvmup read them.
+// ivyTargets are the targets that may use an Ivy task (mayUseIvy), in the
+// order jvmup read them: those planFor stops at.
 func (b *build) ivyTargets() []*target {
 	var out []*target
-	var uses func(n *node) bool
-	uses = func(n *node) bool {
-		for _, c := range n.children {
-			if ivyNamespace(c) || c.attr("inline") == "true" || uses(c) {
-				return true
-			}
-		}
-		return false
-	}
 	for _, t := range b.targetList {
-		if uses(t.n) {
+		if firstIvyTask(t.n, b.mayUseIvy) != nil {
 			out = append(out, t)
 		}
 	}
 	return out
+}
+
+// taskName is the namespace URI and local name under which a definition
+// registers a task, and by which a build file's element uses it.
+type taskName struct{ space, name string }
+
+// ivyAntlibTasks are the tasks and types Ivy's antlib.xml defines (Ivy
+// 2.5.3).
+var ivyAntlibTasks = strings.Fields(`settings resources configure resolve retrieve deliver publish extract
+	cachepath cachefileset report repreport var check artifactproperty buildlist install convertpom makepom
+	artifactreport info addpath listmodules findrevision buildnumber cleancache buildobr convertmanifest
+	fixdeps dependencytree checkdepsupdate workspaceresolver`)
+
+// registers returns the tasks an Ivy definition (ivyDefinition) registers,
+// with the properties p: an antlib its every task, in its uri's namespace
+// (the default one without a uri); a classname the task of its name there.
+func registers(n *node, p *props) []taskName {
+	if ivy, _ := ivyDefinition(n); !ivy {
+		return nil
+	}
+	uri, _ := p.expand(n.attr("uri"))
+	if n.attr("classname") == "" {
+		out := make([]taskName, len(ivyAntlibTasks))
+		for i, name := range ivyAntlibTasks {
+			out[i] = taskName{uri, name}
+		}
+		return out
+	}
+	if name, _ := p.expand(n.attr("name")); name != "" {
+		return []taskName{{uri, name}}
+	}
+	return nil
+}
+
+// ivyTaskNames are the tasks the Ivy definitions in the files register,
+// with every property jvmup read; and whether a definition's name or uri
+// names a property, whose value may differ as the targets run.
+func (b *build) ivyTaskNames() (map[taskName]bool, bool) {
+	if b.ivyNames == nil {
+		b.ivyNames = map[taskName]bool{}
+		for _, d := range b.taskdefs {
+			for _, t := range registers(d.n, b.props) {
+				b.ivyNames[t] = true
+			}
+			if ivy, _ := ivyDefinition(d.n); ivy && strings.Contains(d.n.attr("name")+d.n.attr("uri"), "${") {
+				b.dynamicNames = true
+			}
+		}
+	}
+	return b.ivyNames, b.dynamicNames
+}
+
+// mayUseIvy reports whether n may use an Ivy task: one in Ivy's
+// namespace, an inline resolve, or a task an Ivy definition anywhere in the
+// files registers under another name or namespace (#115); with a name or
+// uri that names a property, any task (#132).
+func (b *build) mayUseIvy(n *node) bool {
+	names, dynamic := b.ivyTaskNames()
+	return ivyNamespace(n) || n.attr("inline") == "true" || names[taskName{n.space, n.name}] || dynamic
+}
+
+// definedNames are the tasks each Ivy definition of steps registers, with
+// the properties of its step.
+type definedNames struct {
+	steps []step
+	names []map[taskName]bool
+}
+
+func newDefinedNames(steps []step) definedNames {
+	d := definedNames{steps: steps, names: make([]map[taskName]bool, len(steps))}
+	for i, st := range steps {
+		d.names[i] = map[taskName]bool{}
+		for _, t := range registers(st.n, st.props) {
+			d.names[i][t] = true
+		}
+	}
+	return d
+}
+
+// ivyUse reports whether n uses an Ivy task as it runs: one in Ivy's
+// namespace, an inline resolve, or a task that a definition among d for
+// which ran holds, one that ran before n, registers under another name or
+// namespace (#115). A definition that has not run yet registers nothing:
+// before Ivy's antlib in the default namespace, <resources> is Ant's own
+// (observed with Ant 1.10.15 and Ivy 2.5.3) (#132).
+func (d definedNames) ivyUse(n *node, ran func(step) bool) bool {
+	if ivyNamespace(n) || n.attr("inline") == "true" {
+		return true
+	}
+	name := taskName{n.space, n.name}
+	for i, st := range d.steps {
+		if d.names[i][name] && ran(st) {
+			return true
+		}
+	}
+	return false
+}
+
+// topLevelIvyUse is the first Ivy task that runs outside targets, in the
+// order Ant runs them (build.seq), nil if none: top are the definitions
+// outside targets.
+func (b *build) topLevelIvyUse(top definedNames) *node {
+	var first *node
+	for n, i := range b.seq {
+		if (first == nil || i < b.seq[first]) && runsAs(n) == n && topLevel(n) &&
+			top.ivyUse(n, func(st step) bool { return b.seq[runsAs(st.n)] < i }) {
+			first = n
+		}
+	}
+	return first
 }
 
 // enclosingTarget is the target that holds n, nil outside targets.
@@ -232,9 +333,11 @@ type step struct {
 // that runs (its if and unless hold, with the properties set outside
 // targets and in the targets that ran before it) the definitions in the
 // order they are written, in the first that uses an Ivy task those before
-// that task. A later definition of a task replaces an earlier one, so Ivy's
-// definition is the last that runs among those that define Ivy's resolve
-// task, else among those that define an Ivy task. Observed with Ant 1.10.15
+// that task; an Ivy task outside targets ends the plan there, before any
+// target. A later definition of a task replaces an earlier one, so Ivy's
+// definition is the last that runs among those that register the first Ivy
+// task's name and namespace, else among those that define Ivy's resolve
+// task, else among those that define an Ivy task (planFor). Observed with Ant 1.10.15
 // and Ivy 2.5.3: a definition in a target that does not run makes nothing,
 // and an if that a property of such a target would hold does not hold.
 // When no Ivy definition runs that way, the first in the files counts, run
@@ -287,30 +390,59 @@ func (b *build) plan() (plan, bool) {
 	return plan{steps: []step{{d, b.props}}}, true
 }
 
-// planFor is the plan of the targets order; the first of ivyTargets in it
-// ends it.
+// planFor is the plan of the targets order; the first Ivy task ends it:
+// one outside targets, as Ant runs those before any target, else the first
+// in the first of ivyTargets in order. Ivy's definition is the last before
+// it that registers that task's name in its namespace (#115); with none,
+// the last that defines Ivy's resolve task, else the last Ivy definition.
 func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
 	pl := plan{order: order, ivy: -1}
 	var ran []*node
-	add := func(d located, in *node) {
-		pl.steps = append(pl.steps, step{d, b.props.ran(ran, in, d.n.offset)})
-	}
+	// A definition outside targets sees the properties set before it there
+	// (#132), and one that runs after an Ivy task there comes too late for
+	// it (observed with Ant 1.10.15 and Ivy 2.5.3, also with the definition
+	// in a file imported after the task) (#115).
+	var top []step
 	for _, d := range b.taskdefs {
-		if topLevel(runsAs(d.n)) {
-			add(d, nil)
+		if r := runsAs(d.n); topLevel(r) {
+			top = append(top, step{d, b.props.before(b.seq[r])})
 		}
 	}
+	use := b.topLevelIvyUse(newDefinedNames(top))
+	for _, st := range top {
+		if use == nil || b.seq[runsAs(st.n)] < b.seq[use] {
+			pl.steps = append(pl.steps, st)
+		}
+	}
+	pl.reached = use != nil
+	always := func(step) bool { return true }
 	for _, t := range order {
+		if use != nil {
+			break
+		}
 		if !holds(t.n, b.props.ran(ran, nil, 0)) {
 			continue
 		}
+		var own []step
+		for _, d := range b.taskdefs {
+			if b.enclosingTarget(d.n) == t {
+				own = append(own, step{d, b.props.ran(ran, t.n, d.n.offset)})
+			}
+		}
 		stop := int64(-1)
 		if slices.Contains(ivyTargets, t) {
-			stop = firstIvyTask(t.n)
+			// The definitions that ran before: those of the steps so far,
+			// and of the target's own those before the task.
+			earlier, mine := newDefinedNames(pl.steps), newDefinedNames(own)
+			if use = firstIvyTask(t.n, func(c *node) bool {
+				return earlier.ivyUse(c, always) || mine.ivyUse(c, func(st step) bool { return st.n.offset < c.offset })
+			}); use != nil {
+				stop = use.offset
+			}
 		}
-		for _, d := range b.taskdefs {
-			if b.enclosingTarget(d.n) == t && (stop < 0 || d.n.offset < stop) {
-				add(d, t.n)
+		for _, st := range own {
+			if stop < 0 || st.n.offset < stop {
+				pl.steps = append(pl.steps, st)
 			}
 		}
 		ran = append(ran, t.n)
@@ -319,16 +451,22 @@ func (b *build) planFor(order, ivyTargets []*target) (plan, bool) {
 			break
 		}
 	}
-	resolve := -1
+	resolve, named := -1, -1
 	for i, st := range pl.steps {
 		if ivy, r := ivyDefinition(st.n); ivy {
 			pl.ivy = i
 			if r {
 				resolve = i
 			}
+			if use != nil && slices.Contains(registers(st.n, st.props), taskName{use.space, use.name}) {
+				named = i
+			}
 		}
 	}
-	if resolve >= 0 {
+	switch {
+	case named >= 0:
+		pl.ivy = named
+	case resolve >= 0:
 		pl.ivy = resolve
 	}
 	return pl, pl.ivy >= 0
@@ -348,17 +486,18 @@ func runsAs(n *node) *node {
 	return n
 }
 
-// firstIvyTask is where the first Ivy task in n starts.
-func firstIvyTask(n *node) int64 {
+// firstIvyTask is the first element in n, in the order they are written,
+// that uses an Ivy task (uses), nil if none.
+func firstIvyTask(n *node, uses func(*node) bool) *node {
 	for _, c := range n.children {
-		if ivyNamespace(c) || c.attr("inline") == "true" {
-			return c.offset
+		if uses(c) {
+			return c
 		}
-		if at := firstIvyTask(c); at >= 0 {
-			return at
+		if u := firstIvyTask(c, uses); u != nil {
+			return u
 		}
 	}
-	return -1
+	return nil
 }
 
 // maker is the step that makes the class loader kept under key, which

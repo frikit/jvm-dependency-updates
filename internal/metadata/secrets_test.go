@@ -191,3 +191,26 @@ func TestRegisterSecretsOfBaseFolder(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Under the eval of Maven 4.0.0-rc-4 and rc-5, a -D option of MAVEN_ARGS
+// takes the value of a variable the rc files set without exporting it:
+// that value is masked too (#132).
+func TestRegisterEvalSecrets(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	home, project := t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".mavenrc": "P=evalPw75\nMAVEN_ARGS='-Drepo.password=$P -D other.token=$P'\n"})
+	t.Setenv("HOME", home)
+	t.Setenv("MAVEN_SKIP_RC", "")
+	t.Setenv("MAVEN_ARGS", "")
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+	if got := redact.Text("x evalPw75 y"); got != "x *** y" {
+		t.Errorf("%q", got)
+	}
+}

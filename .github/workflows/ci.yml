@@ -51,11 +51,14 @@ jobs:
           git diff --exit-code -- llms-full.txt || { echo "Run scripts/gen-llms-full.sh and commit llms-full.txt"; exit 1; }
 
   integration:
-    name: Integration tests (sbt, Mill, Maven, Gradle) on ${{ matrix.os }}
+    # One runner per build tool: with all of them on one, their JVMs starved
+    # each other on Windows, until daemons did not start in time (#215).
+    name: Integration tests (${{ matrix.part }}) on ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
+        part: [sbt, Mill, "Gradle, Maven and others", command line]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -105,8 +108,21 @@ jobs:
             command -v sbt
           fi
           go version
-      - run: go test -timeout 45m ./internal/extract/... ./cmd/jvmup/...
+      - name: Integration tests
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          case "$PART" in
+            sbt) pkgs=./internal/extract/sbt/... ;;
+            Mill) pkgs=./internal/extract/mill/... ;;
+            # Every other package, so that a new one is never left out.
+            Gradle*) pkgs=$(go list ./internal/extract/... | grep -Ev '/internal/extract/(sbt|mill)(/|$)') ;;
+            "command line") pkgs=./cmd/jvmup/... ;;
+            *) echo "no packages for $PART"; exit 1 ;;
+          esac
+          go test -timeout 45m $pkgs
       - name: Smoke run on every fixture
+        if: matrix.part == 'command line'
         run: |
           go build -o bin/ ./cmd/jvmup
           for d in testdata/*/; do

@@ -361,8 +361,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   repository, with its own parents, properties, profiles and nested
   imports, as Maven imports it: a POM's own dependency management wins,
   then the first BOM that manages the dependency. The local repository is
-  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS` or
-  `MAVEN_OPTS`), else `<localRepository>` in `settings.xml`, else
+  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS`,
+  `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`), else `<localRepository>` in `settings.xml`, else
   `~/.m2/repository`.
 * **Properties.** `${...}` is expanded as Maven expands it, from 0.10.2:
   `project.*` and `basedir`; the user properties, which win over the POM's
@@ -370,7 +370,7 @@ jvmup reads the POM files itself. It never downloads anything for this.
   over `maven.config`), so CI-friendly `${revision}`, `${sha1}` and
   `${changelist}` work, then the properties of active `settings.xml`
   profiles; the POMs' properties and their parents'; the system properties
-  (`-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, `user.home`,
+  (`-D` from `.mvn/jvm.config`, `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS`, `user.home`,
   `java.version`, `maven.version`); and `env.*`. A POM from the local
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.
@@ -839,6 +839,37 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Properties**: a `<property>`'s value, and the values of a
+  `<property file>` with the file's path, are expanded as Ant expands them,
+  when Ant sets the property, and kept: outside targets with the
+  properties set before it outside targets, in a target with those set
+  when the target runs, so a reference to a property set later stays as
+  written (`${name}`, unresolved). The path of a `<property file>` in a
+  target is expanded, and the file read, when the target runs, also with
+  a property that a target written later but run first sets. The file of
+  a `<property file>`, of Ivy's `<settings>` or `<configure>` and of a
+  `<dependencies file>` is found against the project's `basedir` (a
+  `-Dbasedir` in `ANT_ARGS` winning over `<project basedir>`), also in a
+  file imported from another folder. The Ivy settings file is that of the
+  first `<settings>` or `<configure>` that runs, else of the first
+  written; when it names a property that is not set or does not exist,
+  Ivy fails, and jvmup warns and looks up no repository for `ivy.xml`. An inline dependency (Ivy's or
+  Maven Resolver's) sees the properties set when its task runs: in a
+  target, those of the targets that ran before it in the default run
+  (in the run of its own target when the default run does not run it)
+  and those set before it in its target; outside targets, those set
+  before it there. When Ant runs an Ivy task by default,
+  `ivysettings.xml` sees the properties set when the first Ivy task that
+  loads the settings runs (a `<settings>` only declares them, the first
+  task that uses them loads them; `<configure>` loads them at once), and
+  `ivy.xml` those set when the first task that reads it runs (`resolve`,
+  `info`, and the tasks that resolve it when no resolve ran before them;
+  not a resolve of nested dependencies or of another file),
+  not those of a later target or of a target that does not run; what the
+  settings set stays Ivy's. Ivy expands such a value again in
+  `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
+  `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
+  properties too, the first winning over every other.
 
 ## scala-cli
 
@@ -869,8 +900,8 @@ Each script is one module:
   file mean Groovy's packaged settings), else `grapeConfig.xml` in
   `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
   are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
-  which the `groovy` launcher passes on; `-D` on the command line is not
-  seen. A settings file replaces the packaged settings. Grape asks only
+  which the `groovy` launcher passes on, `JAVA_OPTS` as the Unix launcher's
+  `~/.groovy/startup` leaves it; `-D` on the command line is not seen. A settings file replaces the packaged settings. Grape asks only
   the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
   jvmup reads the `ibiblio` resolvers of that chain, in order, following
   `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
@@ -905,7 +936,8 @@ Each script is one module:
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
   `grape.config=classpath:…` cannot be read and replaces Maven Central
-  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  too, and so may a line of `~/.groovy/startup` that jvmup cannot follow
+  (a warning names it), so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
   modules say that Grape may read other repositories, and what is found
   nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
   servers ([mirrors](repositories-and-credentials.md#mirrors)).

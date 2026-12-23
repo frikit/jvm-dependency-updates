@@ -1455,6 +1455,43 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 	return nil
 }
 
+// hideRJEProxyHost puts the variable's whole value in place of a proxy host
+// that rjeProxyProperties made of it, when that host, or its port, is a
+// part of the user or password: requests then fail with a message that
+// shows neither (proxyDef.unusable). A password with a / may give the port
+// its first digits, and before 2.9 the host is the user (#115).
+func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
+	const suffix = ", through rules_jvm_external"
+	for _, scheme := range []string{"http", "https"} {
+		host, port := props[scheme+".proxyHost"], props[scheme+".proxyPort"]
+		name, ok := strings.CutSuffix(host.source, suffix)
+		if !ok {
+			continue
+		}
+		raw, _ := lookupEnv(name)
+		n := -1
+		if port.source == host.source {
+			digits := port.value
+			if i := strings.IndexAny(digits, "/?#"); i >= 0 {
+				digits = digits[:i]
+			}
+			if p, err := strconv.Atoi(digits); err == nil {
+				n = p
+			}
+		}
+		if n == -1 {
+			// A port that is no number is not used: only the host counts.
+			after, _, _ := strings.Cut(raw[strings.LastIndexByte(raw, '@')+1:], ":")
+			if !strings.Contains(raw, "@") || after == host.value {
+				continue
+			}
+		}
+		if proxyURLCut(raw, host.value, n) {
+			props[scheme+".proxyHost"] = jvmProperty{raw, host.source}
+		}
+	}
+}
+
 // bazelProxies sets the proxies of a Bazel build's lookups, as its
 // resolver finds them:
 //
@@ -1517,6 +1554,7 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 	if err := rjeProxyProperties(props, b.lookupEnv, b.rje); err != nil {
 		return err
 	}
+	hideRJEProxyHost(props, b.lookupEnv)
 	if javaHome := b.coursierJavaHome(); javaHome != "" {
 		addNetProperties(props, javaHome)
 	}

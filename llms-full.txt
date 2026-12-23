@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.53.0
+VERSION=0.54.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.53.1-0.20261223120000-abcdef123456`.
+`0.54.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1019,8 +1019,8 @@ jvmup reads the POM files itself. It never downloads anything for this.
   repository, with its own parents, properties, profiles and nested
   imports, as Maven imports it: a POM's own dependency management wins,
   then the first BOM that manages the dependency. The local repository is
-  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS` or
-  `MAVEN_OPTS`), else `<localRepository>` in `settings.xml`, else
+  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS`,
+  `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`), else `<localRepository>` in `settings.xml`, else
   `~/.m2/repository`.
 * **Properties.** `${...}` is expanded as Maven expands it, from 0.10.2:
   `project.*` and `basedir`; the user properties, which win over the POM's
@@ -1028,7 +1028,7 @@ jvmup reads the POM files itself. It never downloads anything for this.
   over `maven.config`), so CI-friendly `${revision}`, `${sha1}` and
   `${changelist}` work, then the properties of active `settings.xml`
   profiles; the POMs' properties and their parents'; the system properties
-  (`-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, `user.home`,
+  (`-D` from `.mvn/jvm.config`, `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS`, `user.home`,
   `java.version`, `maven.version`); and `env.*`. A POM from the local
   repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
   `revision`, `sha1` and `changelist` from outside its own properties.
@@ -1497,6 +1497,37 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Properties**: a `<property>`'s value, and the values of a
+  `<property file>` with the file's path, are expanded as Ant expands them,
+  when Ant sets the property, and kept: outside targets with the
+  properties set before it outside targets, in a target with those set
+  when the target runs, so a reference to a property set later stays as
+  written (`${name}`, unresolved). The path of a `<property file>` in a
+  target is expanded, and the file read, when the target runs, also with
+  a property that a target written later but run first sets. The file of
+  a `<property file>`, of Ivy's `<settings>` or `<configure>` and of a
+  `<dependencies file>` is found against the project's `basedir` (a
+  `-Dbasedir` in `ANT_ARGS` winning over `<project basedir>`), also in a
+  file imported from another folder. The Ivy settings file is that of the
+  first `<settings>` or `<configure>` that runs, else of the first
+  written; when it names a property that is not set or does not exist,
+  Ivy fails, and jvmup warns and looks up no repository for `ivy.xml`. An inline dependency (Ivy's or
+  Maven Resolver's) sees the properties set when its task runs: in a
+  target, those of the targets that ran before it in the default run
+  (in the run of its own target when the default run does not run it)
+  and those set before it in its target; outside targets, those set
+  before it there. When Ant runs an Ivy task by default,
+  `ivysettings.xml` sees the properties set when the first Ivy task that
+  loads the settings runs (a `<settings>` only declares them, the first
+  task that uses them loads them; `<configure>` loads them at once), and
+  `ivy.xml` those set when the first task that reads it runs (`resolve`,
+  `info`, and the tasks that resolve it when no resolve ran before them;
+  not a resolve of nested dependencies or of another file),
+  not those of a later target or of a target that does not run; what the
+  settings set stays Ivy's. Ivy expands such a value again in
+  `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
+  `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
+  properties too, the first winning over every other.
 
 ## scala-cli
 
@@ -1527,8 +1558,8 @@ Each script is one module:
   file mean Groovy's packaged settings), else `grapeConfig.xml` in
   `grape.root`, in `groovy.root`, or in `~/.groovy`. The system properties
   are read from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `JAVA_OPTS`,
-  which the `groovy` launcher passes on; `-D` on the command line is not
-  seen. A settings file replaces the packaged settings. Grape asks only
+  which the `groovy` launcher passes on, `JAVA_OPTS` as the Unix launcher's
+  `~/.groovy/startup` leaves it; `-D` on the command line is not seen. A settings file replaces the packaged settings. Grape asks only
   the resolver named `downloadGrapes`, whatever `defaultResolver` says, so
   jvmup reads the `ibiblio` resolvers of that chain, in order, following
   `<resolver ref>`, `chain` and the first resolver of a `dual` (its module
@@ -1563,7 +1594,8 @@ Each script is one module:
   [Ant's Ivy](repositories-and-credentials.md#credentials-in-build-files), with `${user.home}` and `${user.home.url}` set. With
   the packaged settings, Grape looks in Maven Central. A
   `grape.config=classpath:…` cannot be read and replaces Maven Central
-  too, so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
+  too, and so may a line of `~/.groovy/startup` that jvmup cannot follow
+  (a warning names it), so jvmup asks only the scripts' `@GrabResolver`s, the scripts'
   modules say that Grape may read other repositories, and what is found
   nowhere else is unchecked. Grape reads neither `settings.xml` mirrors nor its
   servers ([mirrors](repositories-and-credentials.md#mirrors)).
@@ -2212,17 +2244,25 @@ files, as Maven reads them:
   named with `-s` replaces `~/.m2/settings.xml` and must exist. A relative
   path is resolved from the build root. When the Maven that runs is 3.9.2
   or later (or not known), `${...}` in the path is expanded as Maven
-  expands it: `${session.topDirectory}` is the folder jvmup runs in,
-  `${session.rootDirectory}` the nearest folder at or above it with a
+  expands it: `${session.topDirectory}` is the folder jvmup runs in, or
+  the folder that the first `-f` or `--file` in `MAVEN_ARGS` names, as a
+  word of its own (`-fsub`, `--file=sub` and those of `.mvn/maven.config`
+  do not move it), or the folder of the POM it names;
+  `${session.rootDirectory}` the nearest folder at or above that one with a
   `.mvn` folder (with none, Maven stops and jvmup leaves it as written);
   then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (or
   `MAVEN_CONFIG`), `MAVEN_ARGS` winning; then the `-D` options of
-  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config` and `MAVEN_OPTS`,
+  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS` and
+  `MAVEN_DEBUG_OPTS`,
   `${maven.multiModuleProjectDirectory}` (the base folder below),
   `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
   variable (upper-case names only on Windows). A name none of them has stays
-  as written, and so does one whose value names itself; jvmup stops a
-  value from growing past 64 KiB. An older Maven takes the path as written, a folder named
+  as written, and so does one whose value leads back to itself: Maven
+  stops on such a cycle among the `-D` options of `.mvn/maven.config` and
+  `MAVEN_ARGS`, even one nothing uses, and on one a path names among its
+  JVM's properties, and jvmup warns (checked with Maven 3.9.9, 3.10.3 and
+  4.0.0-rc-7); jvmup stops a value from growing past 64 KiB. A relative
+  path stays relative to the folder jvmup runs in, also after `-f`. An older Maven takes the path as written, a folder named
   `${user.home}` in the build root, and so does jvmup (checked with Maven
   3.8.8, 3.9.0, 3.9.9 and 3.10.3). `.mvn/maven.config` and
   `.mvn/jvm.config` come from Maven's base folder: `MAVEN_BASEDIR`, else
@@ -2248,11 +2288,16 @@ files, as Maven reads them:
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
 instead), `/etc/mavenrc` and `~/.mavenrc`; `mvn.cmd` calls
-`%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`; `MAVEN_SKIP_RC`
-turns them off (checked with the scripts of Maven 3.8.8, 3.9.11 and
-3.10.3). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
-a [JAR-based wrapper](#4-maven-settingsxml-servers)) and `JAVA_HOME` they
-set wherever it reads those variables for a Maven build (proxies, resolver
+`%USERPROFILE%\mavenrc_pre.bat` and then `mavenrc_pre.cmd`, and that of
+Maven 4 (4.0.0-rc-5 and rc-7) calls `%PROGRAMDATA%\mavenrc.cmd` before them
+and `%USERPROFILE%\mavenrc.cmd` after them; `MAVEN_SKIP_RC`
+turns them off (checked with the scripts of Maven 3.8.8, 3.9.9, 3.9.11,
+3.10.3, 4.0.0-rc-5 and rc-7). On Windows jvmup reads the batch files that
+the `mvn.cmd` next to that Maven's `bin/mvn` calls, as its lines name them
+(Maven 3's two when it names none or cannot be read). jvmup reads the `MAVEN_OPTS`, `MAVEN_ARGS` (`MAVEN_CONFIG` for
+a [JAR-based wrapper](#4-maven-settingsxml-servers)), `MAVEN_DEBUG_OPTS`
+and `JAVA_HOME` they set wherever it reads those variables for a Maven
+build (proxies, resolver
 options, `settings.security`, `-s` in `MAVEN_ARGS`, the JDK whose
 `net.properties` applies). It does not run them. It reads the system
 files the `mvn` script sources, read from that script (following
@@ -2274,25 +2319,58 @@ so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
 nothing but assign variables (`NAME=value`, `export NAME=value`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block; in the batch files, `set NAME=value` and
-`set "NAME=value"` with `%NAME%`, outside any `if`, `for` or parenthesised
-block. Everything else is skipped: conditions and loops, on one line or
+outside any block. In the batch files jvmup reads only what it is
+certain of: blank lines, `rem`, `::`, `@echo off`, a plain
+`set NAME=value` or `set "NAME=value"` whose value expands `%NAME%` only
+(no `%NAME:~0,4%`, `%1`, `!NAME!` or `^`), outside any parenthesised
+block, on a line of its own that no `^` continues, and `setlocal` or
+`endlocal` alone on its line; any other line (`if`, `for`, `call`,
+`goto`, `exit`, `set /p`, `set/a`, `endlocal & set ...`, `set A=1 & set B=2`)
+makes jvmup unsure of the whole file. Everything else is skipped: conditions and loops, on one line or
 several, with the assignments inside them, subshells and `{ }` groups,
-functions, command substitution, `source` and other commands, the lines
+functions, command substitution, other commands, the lines
 of here-documents (`<<WORD`, `<<-WORD`), and
-everything after `return`, `exit` or `exec` (`goto` or `exit` in a batch
-file). In a batch file, what `set` changes after `setlocal` (until
+everything after `return`, `exit` or `exec` (a line with `goto` or `exit`
+in a batch file). `exec` with only redirections (`exec 2>/dev/null`,
+`exec 2>&1`, `exec 2>> "$HOME/mvn rc.log"`) changes the shell's files and
+goes on, so jvmup reads on; `exit`, and `exec` of a command, end the `mvn`
+script, also in a file another sources or in a system file, so Maven never
+starts and jvmup reads nothing after it for options, the files after it
+included (it still masks the values they give); `return` ends only its
+own file (observed with the scripts of Maven 3.9.9 and 4.0.0-rc-7 under
+`sh` and `dash`). jvmup takes a line for such an end only when it is
+certain the line runs on its own: alone on its line, outside any block,
+and not after a line that goes on (a `\` at its end, `&&`, `||` or `|`
+at its end, or an open quote, `$(` or backquote); else, and for `exec`
+with anything it cannot read (`exec "$JAVA"`), it reads on and says the
+file may end there (the scripts of 3.9.9 and rc-7 under `sh` and `dash`
+ran the lines after `[ -n "$X" ] && \` and `exit 0`, `false &&` and
+`exit`, and an `exit` inside a quoted string or `$(...)` that spans
+lines). In a batch file, what `set` changes after `setlocal` (until
 `endlocal`) is used only within that file, as cmd drops it when the file
 ends; nested `setlocal` scopes end one at a time. Function bodies are
 skipped, not run: a `return` or `exit` in one does not end the file. A
-skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS` or `JAVA_HOME` gets a
-warning, since Maven may then run with options jvmup did not see.
+skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS` or
+`JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
+not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
+`~/.groovy/startup`), a line that only sources a file with `.` by a path
+jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test
+that it exists or can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which
+does nothing when the test fails) is read as that file's lines, in its
+place, up to 16 files of at most 1 MiB each; a `return` there ends only
+that file, as in the shell. A path without a `/`, which the shell looks up
+in `PATH`, a relative one, one made from a variable jvmup does not know, a
+file it cannot read, one that is not a regular file (a named pipe passes
+`[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
+`dash` does not have (it says `source: not found` and goes on, where
+macOS's `sh` reads the file), count as below (checked with the scripts of
+Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it defines,
-uses `eval`, `source` or `.`, `set`, `read`, `declare` and the like,
+uses `eval`, a `source` or `.` it does not read, `set`, `read`, `declare` and the like,
 assigns inside a condition, loop or subshell, or has a `return`, `exit`
-or `exec` that may not run; in a batch file `call`, `goto`, `set /a` or
-`set /p`, or a `set` inside an `if` or `for`), it takes the safe side for
+or `exec` that may not run; in a batch file any line it is not certain
+of, as above), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -2334,15 +2412,17 @@ Windows `mavenrc_pre.bat` and `mavenrc_pre.cmd`, which `mvnw.cmd` calls
 too) where it would read `MAVEN_ARGS`: `-s`, `-gs`, `-D` options and
 `-P`. It passes nothing again on the command line, since the wrapper
 passes `MAVEN_CONFIG` itself, and ignores `MAVEN_ARGS`. Values of
-password-like `-D` options in `MAVEN_CONFIG`, `MAVEN_ARGS` and
-`MAVEN_OPTS` are masked in the output, also those the rc files set. jvmup
+password-like `-D` options in `MAVEN_CONFIG`, `MAVEN_ARGS`, `MAVEN_OPTS`
+and `MAVEN_DEBUG_OPTS` are masked in the output, also those the rc files
+set. jvmup
 never names a file you did not name: without `-s`, Maven reads
 `~/.m2/settings.xml` on its own. A path with spaces can be quoted in
 `MAVEN_ARGS`: on Windows with double quotes (`-s "C:\My Settings\settings.xml"`),
 and with the Unix `mvn` script of Maven 3.10.1 and later 3.x with double or
 single quotes (`-s "/My Settings/settings.xml"`), which group and are
 removed, nothing else being special; jvmup splits it the same way. The Unix
-script of earlier versions and of Maven 4.0.0-rc-7, and a JAR-based
+script of earlier versions and of Maven 4 (4.0.0-rc-7 and earlier, but
+4.0.0-rc-4 and rc-5), and a JAR-based
 wrapper's `mvnw` for `MAVEN_CONFIG`, split at every space and keep the
 quotes, so there a path cannot contain one (checked with the scripts of
 Maven 3.9.16, 3.10.0, 3.10.1, 3.10.3 and 4.0.0-rc-7). Maven 3 then joins
@@ -2350,13 +2430,205 @@ the arguments as it joins those of `.mvn/maven.config` (below): `-s
 "/a/settings.xml"` names `/a/settings.xml`, but `-s "/My
 Settings/settings.xml"` names `/My Settings/settings.xml"` followed by the
 rest of the command line, which no file is, and Maven stops. Those
-unquoted scripts (Maven 3 before 3.10.1, and the wrapper's `mvnw`) also
-let the shell expand `*`, `?` and `[...]` in the variable against the
+unquoted scripts (Maven 3 before 3.10.1, Maven 4, and the wrapper's
+`mvnw`) also let the shell expand `*`, `?` and `[...]` in the variable
+against the
 folder Maven runs in: `-s conf/*.xml` names the first file it matches,
 the others following as arguments of their own, leaves out names that
 start with a dot unless the pattern does, and stays as written when it
 matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
+The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
+`eval`: the shell reads it as a command line, quotes and backslashes
+removed, a leading `~` or `~/` replaced by `HOME`, `$NAME` and `${NAME}`
+replaced, also with the operators every `sh` reads (`${NAME:-word}`,
+`${NAME-word}`, `:=` and `=`, which also set it for later words, `:+` and
+`+`, `${#NAME}`, and `#`, `##`, `%` and `%%`, which remove a matching
+prefix or suffix; the word is expanded only when it is used), `$?` (0)
+and `$!` (empty), an unquoted expansion split at
+white space, and file name patterns expanded, where only an unquoted `*`,
+`?` or `[` makes one (`"$HOME"/conf/*.xml` is a pattern,
+`conf/"*".xml` and `"$P"` are not), and `[!...]` matches what the class
+does not hold, as in every unquoted `MAVEN_ARGS` above. The variables are those of the
+script's own shell: the environment, every variable the rc files set,
+also one they do not export (`CONF=/etc/maven` followed by
+`MAVEN_ARGS='-s $CONF/settings.xml'`), and the variables the script
+sets after reading them: `MAVEN_PROJECTBASEDIR`, `MAVEN_HOME` (the
+installation that runs, or that of the `mvn` on `PATH`, its links
+followed), `CLASSWORLDS_CONF`, `LAUNCHER_JAR`, `JAVACMD` (from
+`JAVA_HOME`, else the `java` on `PATH`), `LAUNCHER_CLASS`,
+`MAVEN_MAIN_CLASS`, `cygwin`, `mingw`, and `MAVEN_OPTS` with the text
+the script adds from `.mvn/jvm.config` (below). A password-like `-D`
+value that the `eval` gives `MAVEN_ARGS`, `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`
+is masked in the output, when jvmup can evaluate it (below). jvmup does the same, keeping a
+word it cannot evaluate as written, whole, up to where the shell ends it:
+one with command substitution, a positional or special parameter (`$1`,
+`${1}`, `$@`, `$*`, `$#`: the arguments jvmup runs Maven with, which differ
+between its runs, `-v` for the version check and `-q` for the others, and
+hold the `-s` read from `MAVEN_ARGS` itself; `$0`, the script's path; `$$`,
+its process; `$-`, the shell's flags, `hB` under macOS's `sh` and empty
+under `dash`), `MAVEN_OPTS` with a
+`.mvn/jvm.config` jvmup does not follow (below), or a form only some
+shells read (`${NAME:1:2}`). A
+`${...}` that is no shell expansion, such as Maven's
+`${session.topDirectory}` unquoted or in double quotes, makes the shell
+stop with "bad substitution" before Maven starts, and so does
+`${NAME:?word}` (or `${NAME?word}`) when `NAME` is not set (or empty);
+jvmup warns, naming the `${...}` alone, and reads the argument as written.
+The warning leaves out the `word`, and the whole `${...}` where it may be a
+part of a password: after a name that holds one (`-Drepo.password=…`),
+before an `@`, or when it holds more than a name (write a Maven `${...}`
+in single quotes, or as `\${...}`) (observed with
+the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a `java` that
+printed its arguments, the operators under macOS's `sh` and `dash`).
+That script also puts its own arguments through the `eval`, in double
+quotes, so when the settings path holds `$`, `` ` ``, `"` or `\`, jvmup
+leaves `MAVEN_ARGS` as written, its `-s` and `-gs` options included, rather
+than passing them as arguments of their own. It also does so when a word it keeps as written
+follows a `:=` or `=` assignment: the `eval` would otherwise read the
+arguments it gives back without the assignment, which such a word, a
+`$(...)` too, may read (`-s ${S:=conf/ci.xml} -Dz=$(echo $S)` gives
+`-Dz=conf/ci.xml` only as written).
+
+The `eval` reads `MAVEN_OPTS`, the text the script adds to it from
+`.mvn/jvm.config`, and `MAVEN_DEBUG_OPTS` the same way, in that order and
+before `MAVEN_ARGS`, as they come first on the command line the script
+builds: what they assign holds for `MAVEN_ARGS`
+(`MAVEN_OPTS='-Dx=${U:=a}' MAVEN_ARGS='-s $U.xml'` names `a.xml`; an
+assignment in `MAVEN_ARGS` does not reach `MAVEN_OPTS`), and a `${...}` in
+any of them stops the script as above, the warning naming the variable or
+the file. The scripts of 4.0.0-rc-6 and rc-7 run `MAVEN_OPTS`,
+`.mvn/jvm.config` and `MAVEN_DEBUG_OPTS` through the same `eval`, but not
+`MAVEN_ARGS`, which they split at white space as other scripts do
+(`MAVEN_OPTS='-Dx.password=$(printf v)'` gives `-Dx.password=v` from rc-4
+to rc-7, and rc-3 passes the text as written). jvmup reads the JVM options
+of `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS` as the `eval` gives them, quotes
+removed and variables replaced (`-Dhttps.proxyHost=$PROXY` takes the value
+of `PROXY`).
+
+It reads `.mvn/jvm.config` as these scripts give it to the `eval` too.
+Each cuts every line at its first `#` (`-Dk=abc#def` gives `-Dk=abc`, a
+line that starts with `#` gives nothing) and replaces
+`${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR`, also in single
+quotes. rc-4 splits the lines with `xargs`, which takes quotes and
+backslashes off itself, and puts a word that holds a space in double
+quotes, so `-Dk='a $HOME'` gives your home folder there; rc-5 gives the
+`eval` each line as it is (there `-Dk='a $HOME'` stays as written); rc-6
+and rc-7 split each line at spaces outside quotes with
+`bin/JvmConfigParser.java`, which drops the quotes, and put each word in
+double quotes (`'"-Dl=a b"'` gives `-Dl=a` and `b` there, `-Dl=a b` under
+rc-4 and `"-Dl=a b"` under rc-5). Each script also passes the text through
+`echo`, which reads backslash escapes differently in each shell: jvmup does
+not follow a file whose text would reach `echo` with a backslash escape it
+reads (`\b`, `\t`, `\\` and the like, or a backslash at the end; another,
+such as `\$`, reaches the `eval`) or as a word such as `-n`, nor one
+where rc-4's `xargs` stops on an unterminated quote. Of such a file it reads each word as written: one of letters,
+digits and `-_.,:/@%+=^` only as its value, any other not known, so that a
+variable it assigns is not known after it either. A `${...}` in the file
+stops the script before Maven starts on every script, written as it is;
+what avoids it differs: `-Dx="'${a.b}'"` under rc-4, `-Dx='${a.b}'` or
+`-Dx=\${a.b}` under rc-5, `-Dx=\${a.b}` under rc-6 and rc-7, and the
+warning says which. These are also the options jvmup takes for proxies and
+`settings.security` (observed with the scripts of rc-4 to rc-7 under
+macOS's `sh` and `dash` running a `java` that printed its arguments, for
+each of these cases).
+
+A variable that an rc file may set in a way jvmup does not read (`P=$(...)`,
+an assignment in a condition, `read P`, ``export P=`...` ``) is not known
+either. After a line that may set any variable (`eval`, a function call,
+a sourced file jvmup does not read), jvmup reads the variables as the lines
+it reads leave them; a settings path in `MAVEN_ARGS` made from such a
+variable then stays in `MAVEN_ARGS` for the script to read, rather than
+jvmup's reading of it, and jvmup warns that the file it reads may not be
+Maven's. So does a settings path in a `MAVEN_ARGS` that such a line may
+have set or changed, also one the rc file expands itself
+(`MAVEN_ARGS="-s $C/settings.xml"` after `eval`), for Maven 3.9 and later,
+which read `MAVEN_ARGS` as the shell leaves it; Maven before 3.9 ignores
+`MAVEN_ARGS` and gets jvmup's `-s`. For a JAR-based wrapper's
+`MAVEN_CONFIG` jvmup only warns (observed with the scripts of Maven 3.8.8,
+3.10.3, rc-4, rc-5 and rc-7 under macOS's `sh` and `dash` running a `java`
+that printed its arguments).
+
+**A value only the shell knows is not masked.** A password-like `-D` option
+(in `MAVEN_ARGS`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `.mvn/jvm.config`)
+whose value the `eval` makes with what jvmup does not evaluate, such as a
+command substitution (`-Drepo.password=$(security find-generic-password -w
+-s repo)`), a positional parameter, a variable that such a word assigns, or
+one that an rc file sets in a way jvmup does not read (also
+`MAVEN_ARGS="-Drepo.password=$P"`, which the rc file expands itself),
+reaches Maven with a value jvmup does not know. jvmup masks the text as
+written, not that value, so Maven's output, or a build that prints the
+property, may show it. jvmup warns for each such option, naming the option
+and the variable, never the word; an option whose name jvmup cannot
+evaluate gets the warning too, and so does a word that may expand to
+options of its own: an unquoted command substitution or variable, which
+the shell splits at white space (`-Dname=$(cat opts)`), `"$@"`, or a
+quoted one with nothing before it (`"$(cat args)"`). To have the value
+masked, put it in a variable jvmup reads (exported before jvmup runs, or
+set by a plain assignment in the rc files) and name that variable in the
+option (`-Drepo.password=$REPO_PASSWORD`). Of a variable that a line which
+may set any variable (`eval`, a function call, a sourced file jvmup does
+not read) may have changed, jvmup masks the value it reads, and the
+warning names that line, as only the shell knows whether it changes it.
+Of a `.mvn/jvm.config` jvmup does not follow, it masks the value of such an
+option, cut at `#`, when it holds only letters, digits and `-_.,:/@%+=^`,
+and warns for any other: set that option in `MAVEN_OPTS` instead. A script
+that stops before Maven starts prints nothing of it, so then there is no
+such warning, unless the text it stops on is in a variable that a line of
+the rc files jvmup does not read may set (an `if` block, `eval`): the script
+then may not stop (with `CI` set, rc-5 ran `MAVEN_OPTS='-Dx=${a.b}'` replaced
+in such a block), the warnings stay, and the one about the stop says it
+may happen.
+
+The rc files have the same gap for every Maven, as they are sourced by the
+shell that starts it: a line jvmup does not read that may set
+`MAVEN_OPTS`, `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
+JAR-based wrapper) from a command substitution (`MAVEN_OPTS="-Dx.password=$(pass x)"`),
+`read`, a variable jvmup does not know, `eval` or a sourced file it does
+not read, or that sets a password-like `-D` option to a value that is not
+plain text inside a condition, gets a warning naming the file and line
+(the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave
+`java` the value of `$(...)` in such a line). jvmup reads the value such a
+line gives the variable as one shell word, with the variables it reads
+expanded (`$P` also inside `'...'` in double quotes, which the shell
+expands) to the values they have where that line runs, not those a later
+line gives them (`PW=a`, `if ...; then MAVEN_OPTS="-Drepo.password=$PW"; fi`,
+`PW=b` gives `a`, as the scripts of 3.9.9, rc-5 and rc-7 under `sh` and
+`dash` did); in a loop or a function body, which may run after a later
+line, a variable the rc files set or may set is not known there, and
+finds its password-like options in every form: `-Dname=value`,
+`-D name=value`, `--define name=value` and `--define=name=value`, also
+from a variable that holds one (`CRED=-Drepo.password=...` and then
+`MAVEN_OPTS="$MAVEN_OPTS $CRED"`). It masks each value it can read, the
+whole word (`a;b` in quotes too), with the variables' values where the
+line runs, at the end of the files, and every value a line it reads gave
+them before or after (a function that sets `MAVEN_OPTS` from `$PW` and is
+called after a later `PW=...`): masking more than Maven gets does no harm.
+It warns when it cannot read it (a
+variable such a line may set) or when the `eval` of rc-4 to rc-7 would read
+it again and it is not plain text (there `-Drepo.password="a;b"` gives `a`,
+and runs `b`).
+
+The Windows batch rc files get warnings too, and when in doubt jvmup
+warns: a file with any line jvmup is not certain of (see above: an `if`,
+`for`, `call`, `goto`, `exit`, `set /p`, `set /a`, `endlocal & set`, a
+`%NAME:~0,4%` or `%NAME:a=b%`, a `^` continuation, a line with more than
+one command) gets one warning, naming that line, for each of
+`MAVEN_OPTS`, `MAVEN_ARGS` and `MAVEN_DEBUG_OPTS` (`MAVEN_CONFIG` for a
+JAR-based wrapper's `mvnw.cmd`) that no later line sets with a plain
+`set`. jvmup then masks every password-like `-D` value written anywhere
+in the file: as written, without its quotes and `^`, and with `%NAME%`
+replaced by each value the file or the environment gives the variable. A
+file of only the lines it is certain of gets no warning, and its values
+are masked as they end up. These rules come from
+the batch language and the text of `mvn.cmd` of Maven 3.9.9, 4.0.0-rc-5
+and rc-7 (which put `%MAVEN_OPTS%` on `java`'s command line); they were not
+run on Windows.
+
+With `-v`, these warnings are printed on stderr before Maven's output,
+when the Maven version is known before Maven runs (the wrapper's, or what
+`mvn -v` said); the report and the model carry them too, and `jvmup
+export` and the JSON report do not print them on stderr a second time.
 
 #### How `.mvn/maven.config` is read
 
@@ -2384,6 +2656,14 @@ reads the same under both rules.
   `${MAVEN_PROJECTBASEDIR}` and `$MAVEN_PROJECTBASEDIR` from 3.10.0); jvmup
   reads it the same way (checked with maven-wrapper 3.3.2 and Maven 3.2.5
   and 3.9.9, and Maven 3.3.9, 3.9.9, 3.10.0 and 3.10.3's `mvn`).
+* **Maven 3's Unix `mvn` and the JAR-based wrapper's `mvnw`** join the
+  lines of `.mvn/jvm.config` with `tr` and let the shell split them at
+  white space, quotes kept: the line `-Dx="a"` gives `x` the value `"a"`,
+  and `-Dx="a b"` gives `-Dx="a` and `b"`, on which `java` stops. jvmup
+  reads the file the same way there; on Windows `mvn.cmd` puts the lines on
+  `java`'s command line, which takes the quotes off (observed with
+  Maven 3.9.9's `mvn` under `sh` and `dash`, read from the scripts of
+  3.8.8, 3.10.3 and maven-wrapper 3.3.2).
 
 Either way, Maven then joins an argument that starts with `"` with the ones
 after it (before 3.9 the closing `"` is kept) and keeps `'` as written, and
@@ -2400,8 +2680,13 @@ the settings files and from Maven's effective settings, which show it
 still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
-  `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config` or `MAVEN_ARGS` (a
-  later one wins; a leading `~` is your home directory);
+  `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `.mvn/maven.config`
+  or `MAVEN_ARGS` (a
+  later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
+  `MAVEN_OPTS`; a leading `~` is your home directory). From Maven 3.9.2,
+  `${...}` in the value of `.mvn/maven.config` and `MAVEN_ARGS` is expanded
+  as in a `-s` path; in `.mvn/jvm.config` and `MAVEN_OPTS` it stays as
+  written (checked with Maven 3.9.1, 3.9.9 and 3.10.3);
 * otherwise `~/.m2/settings-security.xml`.
 
 A `<relocation>` in that file is followed, as in Maven: a relative path is
@@ -2949,7 +3234,12 @@ own, and jvmup sends it the same way: see
   redirect, the host is the one that answered with the 401, and the
   credentials go there, also when the repository that redirected has no
   entry (over the JDK; HttpClient authenticates only to a host that has
-  one). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
+  one). Over the JDK the answer goes with that request only: after a
+  redirect, also to the same host and folder, no credentials go until the
+  new location answers with a 401 of its own, which is answered again and
+  costs one more step of the redirect budget below; HttpClient keeps
+  sending them to the host it authenticated (observed with Ant 1.10.15,
+  Ivy 2.5.3 and HttpClient 4.5.14). Over the JDK, Ivy follows only a 300 to 307 redirect, and only to
   the same scheme (`HttpURLConnection.followRedirect`), so jvmup stops at
   a 308 or another scheme too; so does sbt's Ivy (`useCoursier := false`,
   observed with sbt 1.11.7: a 302 was followed, a 308 was not). A
@@ -2958,7 +3248,8 @@ own, and jvmup sends it the same way: see
   for a relative `Location`); over HttpClient it is not. Over the JDK, the
   20th redirect of a chain fails, or the `http.maxRedirects`th when the
   tool's JVM sets that property where jvmup sees it (`JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning; sbt's JVM
+  `JDK_JAVA_OPTIONS` and `ANT_OPTS` for Ant, `ANT_OPTS` winning;
+  `JDK_JAVA_OPTIONS` and `JAVA_OPTS` for Groovy Grape; sbt's JVM
   as the export reads it); jvmup stops there too. Over HttpClient, Ivy
   follows 50 (see [redirects](#redirects)). For the clients of other tools
   without a limit named there, jvmup stops at the 10th. Each 401 the JDK
@@ -3052,7 +3343,9 @@ own, and jvmup sends it the same way: see
   Ant's launcher (`Launcher.getJarArray` in Ant 1.10.15), the first Ivy
   winning: `CLASSPATH` (unless `ANT_ARGS` has `-noclasspath`), each `-lib`
   in `ANT_ARGS`, `~/.ant/lib` (unless `-nouserlib`), then `$ANT_HOME/lib`
-  (`ANT_HOME`, else the folder of the `ant` on `PATH`); a folder in `-lib`
+  (`ANT_HOME`, else the folder of the `ant` on `PATH`), `ANT_ARGS`,
+  `ANT_HOME` and `CLASSPATH` as Ant's rc files leave them (see `ANT_OPTS`
+  under proxies below); a folder in `-lib`
   stands for the jars in it, a folder in `CLASSPATH` only for itself, as
   Ant's launcher reads them. When Ivy is in none of them, the
   `classpath`, `classpathref` or nested `<classpath>` of the
@@ -3067,7 +3360,16 @@ own, and jvmup sends it the same way: see
   the properties set outside targets and in the targets that ran before
   it, in the order they ran, the first that sets one winning (an imported target that the main file overrides is not run; an
   included file's targets carry its prefix, nested includes both,
-  `outer.inner.name`). Of the definitions that run, the last one counts,
+  `outer.inner.name`). An Ivy task outside targets runs as Ant reads the
+  files, before any target, at its place among the other tasks outside
+  targets (an imported file's run at its `<import>`): a definition after
+  it comes too late. A definition outside targets sees only the
+  properties set before it outside targets, for its attributes and for
+  `ant.reuse.loader`. A task name is Ivy's only once a definition that
+  registers it has run: a `<resources>` before Ivy's antlib in the default
+  namespace is Ant's own. Of the definitions that run before the first Ivy
+  task, the last that registers that task (by its name and namespace: an
+  antlib's tasks in its `uri`, a `classname`'s under its `name`) counts,
   since it replaces the tasks an earlier one defined; one in a target that
   does not run counts for nothing. Each definition has a class loader of
   its own unless they share a `loaderref`; a shared loader is made by the
@@ -3076,7 +3378,10 @@ own, and jvmup sends it the same way: see
   path for every later one, so jvmup reads that first definition's, with
   the properties set when it runs; a `<javaresource loaderref>` never
   makes one, since Ant fails when the loader does not exist yet; with the
-  property `ant.reuse.loader` set a `classpathref` shares the loader
+  property `ant.reuse.loader` set, to any value, in the build, with `-D`
+  in `ANT_ARGS` or in the JVM's options (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`,
+  `JDK_JAVA_OPTIONS`; Ant makes system properties properties of the
+  build, and `-D` in `ANT_ARGS` wins over every other) a `classpathref` shares the loader
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
   `classpathref`, and XSLT's `<factory><attribute
@@ -3084,7 +3389,14 @@ own, and jvmup sends it the same way: see
   targets (in a `<condition>`, say), but not in a `<macrodef>`. A definition with
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
-  first (`ant other …`), it makes the loader. When the
+  first (`ant other …`), it makes the loader. jvmup runs that target as
+  Ant would, its `depends` first, then the default ones, with the loader
+  keys and `ant.reuse.loader` that the properties set in that run give
+  (also a `loaderref="${name}"` its `depends` set), also for a target
+  whose `depends` run the definition that makes the loader, and warns only
+  when the client changes: not when the loader is made outside targets or
+  by the target's `depends` with the same client, nor when the target's
+  `if` or `unless` does not hold. When the
   definition that makes the loader has no Ivy on its class path and Ant's
   own class path has none either, nor a jar's manifest `Class-Path`, Ant
   cannot define the Ivy tasks ("failed to create task or type") and jvmup
@@ -3346,8 +3658,9 @@ jvmup does too:
   3.10.0, 3.10.1, 3.10.2 and 3.10.3).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
-properties, from `MAVEN_OPTS`, `.mvn/jvm.config`, `JDK_JAVA_OPTIONS` and
-`JAVA_TOOL_OPTIONS`, an earlier one in this list winning, and, below all of these, from the properties of the
+properties, from `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`, `.mvn/jvm.config`,
+`JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
+winning, and, below all of these, from the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
 `-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
 default that `-P` does not turn off (the settings files, or Maven's
@@ -3799,7 +4112,9 @@ they are). It reads them before the build tool runs:
   `GRADLE_OPTS`, `SBT_OPTS` and the like), `MAVEN_ARGS`,
   `org.gradle.jvmargs`, and the project's `.mvn/jvm.config`,
   `.mvn/maven.config`, `.jvmopts`, `.sbtopts`, `.mill-jvm-opts` and
-  `.mill-opts`;
+  `.mill-opts` (under the `eval` of Maven 4.0.0-rc-4 to rc-7, the values it
+  gives them; one it makes with a command substitution jvmup cannot know,
+  and warns about: see [MAVEN_ARGS](#4-maven-settingsxml-servers));
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
@@ -4076,8 +4391,12 @@ with that option.
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
 Bazel builds: rules_jvm_external reads these variables its own way, or
-not at all, and jvmup does the same (see [Bazel](#bazel)). Otherwise
-jvmup uses the proxy the build tool would use:
+not at all, and jvmup does the same (see [Bazel](#bazel)). A proxy whose
+host is not a host name, such as
+`-Dhttp.proxyHost=user:password@proxy.example.com`, or whose URL has a `/`,
+`?` or `#` in its user or password, is not used: the lookups that need it
+fail with a message that names the setting and leaves out its value,
+whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -4150,10 +4469,18 @@ jvmup uses the proxy the build tool would use:
   The proxy properties and the transport settings are read from
   `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (which the `java` launcher of
   JDK 9 and later puts before its command line; see
-  [Java 8](#maven-on-java-8)), `.mvn/jvm.config`,
-  `MAVEN_OPTS`, `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
+  [Java 8](#maven-on-java-8)), `.mvn/jvm.config`, `MAVEN_OPTS`,
+  `MAVEN_DEBUG_OPTS` (which every launcher puts after them on `java`'s
+  command line: the scripts of Maven 3.8.8, 3.9.9, 3.10.3, 4.0.0-alpha-13
+  and rc-3 to rc-7, and maven-wrapper 3.3.2's `mvnw`), `.mvn/maven.config`
+  and `MAVEN_ARGS`, a later one winning: Maven sets the `-D` options of the
   last two as system properties before it resolves anything (checked with
-  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies). The
+  Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7 through logging proxies).
+  The `mvn` and `mvn.cmd` scripts of Maven 4 put `.mvn/jvm.config` after
+  `MAVEN_OPTS` on `java`'s command line, so there the file wins (the
+  scripts of 4.0.0-alpha-13, beta-5, rc-3, rc-4, rc-5 and rc-7; Maven 3's
+  put it first, and jvmup keeps that order for a JAR-based wrapper, which
+  reads the file itself). The
   transport settings also come from the properties of the requested
   `settings.xml` profiles, below all of these (see [Maven's resolver
   options](#non-ascii-characters-on-the-wire)); the proxy properties do not,
@@ -4195,8 +4522,22 @@ jvmup uses the proxy the build tool would use:
   `JAVA_TOOL_OPTIONS` (not for scala-cli, Pants and bleep), and in:
   * Ant: `JDK_JAVA_OPTIONS`, then `ANT_OPTS`, which Ant's launcher puts on
     the command line of its JVM, so it wins (observed with Ant 1.10.15 and
-    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` set in
-    `~/.antrc` or `ant.conf` is not seen;
+    Ivy 2.5.3 on JDK 21 through a logging proxy); `ANT_OPTS` as the files
+    Ant's launcher runs first leave it: `/etc/ant.conf` (only without
+    `ANT_HOME`, or with `/usr/share/ant`), `~/.ant/ant.conf` and
+    `~/.antrc` on Unix, `antrc_pre.bat` in `%HOME%`,
+    `%HOMEDRIVE%%HOMEPATH%` and `%USERPROFILE%` on Windows (the scripts of
+    Ant 1.10.15), read as Maven's rc files are, plain assignments only,
+    with a warning for a line jvmup cannot follow; `ant --noconfig` is not
+    seen;
+  * Groovy Grape (the repositories of a scripts build read through Ivy):
+    `JDK_JAVA_OPTIONS`, then `JAVA_OPTS`, which the `groovy` launcher
+    puts on its JVM's command line, split at white space, as
+    `~/.groovy/startup` (which the Unix launcher sources first) leaves it
+    (observed with Groovy 6.0.1: `http.proxyHost` and `http.maxRedirects`
+    in `JAVA_OPTS`, and `JAVA_OPTS` set in `~/.groovy/startup` winning).
+    The scripts build's other repositories (JBang and the like) do not
+    take them;
   * sbt: the global `sbtopts` (the first that exists of `$SBT_ETC_FILE`,
     `~/.config/sbt/sbtopts` and `/etc/sbt/sbtopts` or Homebrew's
     `etc/sbtopts`, else `conf/sbtopts` in the sbt installation;
@@ -5546,6 +5887,15 @@ remove the space.
 cannot read. Mill, scala-cli, Pants and Bazel stop on it before they
 resolve anything; fix the file.
 
+`the proxy's host from ... is not a host name` means the setting named there
+holds something else, often a user and password
+(`-Dhttp.proxyHost=user:password@proxy.example.com`) or a whole URL. jvmup
+sends nothing through such a proxy and does not show the value. Set the host
+alone, and the credentials where the build tool reads them
+(`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`). In `HTTPS_PROXY` and
+`HTTP_PROXY`, write `/`, `?` and `#` in a user or password as `%2F`, `%3F`
+and `%23`.
+
 `... is out of range, so the JVM fails every request through that proxy`
 means a proxy port property is below 0 or above 65535; the build tool
 fails the same way. A port that is not a number is replaced by the
@@ -5977,7 +6327,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.53.0
+          VERSION: 0.54.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -6042,8 +6392,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.53.0/jvmup_0.53.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.53.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.53.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.54.0/jvmup_0.54.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.54.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.54.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -6396,7 +6746,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir, one folder per build (named by the SHA-256 of the build's canonical path): a `ProjectRef` to another build loads that build's meta-build too, each with the injected plugin, so each build keeps its own JSON in a `jvmupMeta` build setting and the command reads the root build's. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. Each project's own `credentials`, in order, go the same way to `project-credentials.json`, for the scalafmt lookups of sbt-scalafmt before 2.6. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). All three are asked for with `jvmup export` too, which keeps none of them, so that they are masked in sbt's output: it is held in jvmup's temp dir until they are read. A run that ends with `credentials.json` still empty (the build failed to load, or sbt was stopped) reported nothing: jvmup then masks what the build definition reads by name; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). The model JSON also carries the meta-build's `play.core.PlayVersion` constants and the modules of `play.sbt.PlayImport`'s components, which the plugin reads by reflection, and the twirl-api version that sbt-twirl on the meta-build sets by default; each project's base folder, its Play and Twirl AutoPlugins and sbt-twirl's `twirlVersion`; and each other build's folder and meta-build JSON. jvmup reads each build's sources for the version of each dependency and marks those that follow Play's or Twirl's plugin as managed by it ([Play](supported-builds.md#versions-from-plays-sbt-plugin)). |
 | Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (in one `{a,b}` selector, where a cross segment that holds a comma, as Mill 1.0.x names a cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every value of that cross module, since Mill splits the path at that comma; on Windows, for a Mill whose version is not known, in one run per task name, see below). Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so when the Mill that runs is 1.0.x, or may be (its version is not known), the `//|` header of `build.mill` is read instead, with `$MILL_VERSION` that Mill's version (when it is not known, a pin of 1.0.x; with a later pin, or none, a header that uses `$MILL_VERSION` is not read). Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded); `jvmup export` asks for them too and keeps none, so that they are masked in Mill's output, which is held in jvmup's temp dir, one file a run, until the plugin has reported them. A Mill run that fails or is stopped before the plugin reports reported nothing: jvmup then masks what the build files read by name, with the system properties of `mill-jvm-opts` and `mill-opts` after the launcher's `${VAR}` interpolation; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs, by the version of the Mill that runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION`, else the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `./mill --version`; with a `mill` on `PATH` or `--command`, what its `--version` reports, as Homebrew's launcher ignores the pin, else the pin (which then does not choose the flag below: that command may run another Mill, as with `MILL_VERSION=0.12.17` and the build's `mill-opts` `--no-daemon`, where Mill 0.12 fails the probe and the pin's `--no-daemon` would start its server). The project's `ToolVersion`, which the lookups' credentials and retries follow, is that version too; the `mill-dist` row keeps the pinned version. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. Every Mill command runs without a daemon: `--no-daemon` comes first (the launchers keep only a first flag in front, and Mill 1.0 reads it only there), or `-i`, `--interactive` or `--no-server` when the build's `mill-opts` (`.mill-opts`, `.config/mill-opts`, the build header) already has it, since Mill stops when given two different ones (on Windows the flag follows `--ticker false` instead: when a flag comes first, `mill.bat` reads the other arguments again with `for /f`, where cmd.exe turns the commas of a `{a,b}` selector into spaces; Mill 1.0.5 and later read it there, and Mill 1.0.0 to 1.0.4, which do not, run with their daemon), and the version probe is `mill -i --version`, since `-i` means the same in Mill 0.11 to 1.x while Mill 0.x does not know `--no-daemon` (it would start its server to run it as a task); a Mill whose version is not known (the probe failed and nothing pins it, or the probe of a `mill` on `PATH` or `--command` failed) gets `-i` for every command for the same reason, or the build's own `--interactive` or `--no-server`, which Mill 0.x reads too, but never the build's `--no-daemon`: Mill 0.12 puts its `mill-opts` in front of the command line and starts its server unless the first flag on the command line is `-i`, `--interactive` or `--no-server`. Mill 1.x refuses `-i` next to a `--no-daemon` of `mill-opts` ("Only one of -i/--interactive, --no-daemon or ...") before it runs anything, and the command then runs again with `--no-daemon`, as do the export's later commands, without a refused launch each. On Windows the flag stays first for such a Mill, and the `showNamed` runs hold no comma: one per task name, `__.mvnDeps` and so on, or the task's path when it is the only one of its name (space-separated selectors do not do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0 shows only the first). So jvmup leaves no Mill process behind (a plain `--version` starts one too), and a daemon the user runs in the project is neither used nor stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every process of the Mill command, the JVM the launcher starts included, which would otherwise run on and hold the lock on `out` until its task ended: Mill runs in a process group of its own (on Windows, in a Job Object of its own: the launcher starts suspended and runs once it is in the job, so that every process it starts is in the job too, and ending the job ends them; when the job cannot be made or the launcher put in it, `taskkill /T` ends its process tree), and the export fails rather than going on to a fallback. That holds too for a cancel during the version probe, and for one that comes after the launcher has exited while a process it started still holds its output (on Windows only with the Job Object: `taskkill /T` no longer finds the tree of a launcher that has exited). Closing the job ends nothing, so a daemon that Mill 1.0.0 to 1.0.4 start on Windows stays, as on Unix. |
-| Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows, unless the Maven that runs is older than 3.3.1, which ignores the file (a warning says so). `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before, the global one from the Maven home `mvn -v` named (`Project.Build.MavenHome`, also set when the model comes from the POM reader), so that `--command` decides it. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
+| Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows, unless the Maven that runs is older than 3.3.1, which ignores the file (a warning says so). `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before, the global one from the Maven home `mvn -v` named (`Project.Build.MavenHome`, also set when the model comes from the POM reader), so that `--command` decides it. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config`, `MAVEN_OPTS` and `MAVEN_DEBUG_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. Each build also writes the username and password configured for each of its Maven repositories (project, settings, plugin and buildscript repositories) to its own `credentials*.json`, created with mode 0600 where the file system has POSIX permissions; jvmup matches them to the merged model's repositories by name, or by host where names collide, and puts them in the project's `Build` (never encoded). See [credentials Gradle and sbt resolved](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved). A repository whose credentials the script cannot read on this Gradle version is written, by name and class name only, to `problems*.json` and becomes a warning. A build that fails while Gradle configures it never reaches `projectsEvaluated`; `buildFinished` then writes the credentials of the repositories configured by then (each project's are kept as Gradle evaluates it) to `secrets*.json` (0600), which jvmup reads only to mask them in Gradle's output. The values of the repositories' HTTP header and AWS credentials and of Ivy repositories' passwords go, on both ways, to `masked*.json` (0600), only to mask them. The main build writes the JVM's proxy system properties to `proxy.json` (0600) on both ways too; see [proxies](repositories-and-credentials.md#proxies). A run that fails without it, or is stopped, reported nothing: jvmup then masks what the build files read by name; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). Each included build and `buildSrc` writes `started-<hash>.json` with its directory when Gradle starts to configure it; when Gradle fails after the main build wrote `proxy.json`, those that wrote no export had not reported, and jvmup masks what their build files read by name. |
 
 The physical artifact name is computed by the exporter: `cats-core_2.13`,
@@ -7836,6 +8186,285 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.54.0 — 2026-12-23
+
+### Security
+
+- A proxy setting that holds a user and password in place of the host
+  (`-Dhttp.proxyHost=user:password@proxy.example.com`), or whose URL has a
+  `/`, `?` or `#` in its user or password, is no longer shown in the error
+  of a failed lookup, nor looked up in DNS: the lookup fails before it is
+  sent, naming the setting only. This holds for `HTTPS_PROXY` and
+  `HTTP_PROXY`, the JVM's proxy properties from every variable and file,
+  SOCKS proxies, `settings.xml` proxies, and Bazel's and scala-cli's own
+  proxy settings (#115).
+- Maven 4.0.0-rc-4 to rc-7: a password-like `-D` value that the script's
+  `eval` takes from a variable in `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`
+  (`-Drepo.password=$PW`) is now masked in Maven's output (with rc-4 and
+  rc-5 also one in `MAVEN_ARGS`). A `.mvn/jvm.config` value is now masked
+  as the script cuts it at `#` (#164).
+- Maven 4.0.0-rc-4 to rc-7: jvmup cannot know some password-like `-D`
+  values, so it cannot mask them in Maven's output. This covers a value made
+  by a command substitution (`-Drepo.password=$(...)`), by a positional
+  parameter, or by a variable that an rc file or such a word sets in a way
+  jvmup does not read, and a value in a `.mvn/jvm.config` that jvmup cannot
+  follow.
+  A warning now names the option and the variable, never the command. It
+  appears in the report, in `jvmup export`, and in the error when Maven
+  fails. To have the value masked, export it in a variable and name that
+  variable in `MAVEN_OPTS` or `MAVEN_ARGS` (#164).
+- Maven: jvmup now warns about an rc-file line that sets `MAVEN_OPTS`,
+  `MAVEN_ARGS` or `MAVEN_DEBUG_OPTS` in a way jvmup does not read. Examples
+  are a command substitution (`MAVEN_OPTS="-Dx.password=$(...)"`), `read`,
+  a variable jvmup does not know, and `eval`. The warning names the file
+  and line, because jvmup cannot mask a password such a line gives Maven.
+  In a line inside a condition, jvmup reads the value as one shell word,
+  with the variables it reads expanded. It finds password-like options in
+  every form: `-Dname=value`, `-D name=value`, `--define name=value` and
+  `--define=name=value`, also inside a variable that holds the option.
+  It masks each value it can read, and warns when it cannot. It also warns
+  when the `eval` of rc-4 to rc-7 would read the value again and the value
+  is not plain text. A variable inside `'...'` within double quotes counts
+  as expanded, as in the shell (#177).
+- Maven 4.0.0-rc-4 to rc-7: a word the script's `eval` may expand into
+  options of its own now gets a warning. Examples are `$(cat args)`,
+  `"$@"`, and an unquoted command substitution in a `-D` value. Such an
+  option may carry a password jvmup cannot mask (#177).
+- Maven: password-like `-D` values in `MAVEN_DEBUG_OPTS` are now masked
+  (#177).
+- Maven 4: the "cannot mask" warning for a variable that an earlier `eval`
+  or sourced file may change names that line, and does not suggest
+  exporting the variable, which would not help (#177).
+- Maven: an rc line's warning is left out only when the `eval`'s warnings
+  name each of its password-like options in the same variable. A warning
+  about another option does not hide it (#177).
+- Maven: a line of the rc files that jvmup does not read is now read with
+  the values its variables have at that line, not at the end of the files.
+  With `PW=first`, then `if ...; then MAVEN_OPTS="-Drepo.password=$PW"; fi`,
+  then `PW=other`, Maven gets `first`, and jvmup masks that. It
+  masks every value it can read for such a line: the one at the line,
+  the one at the end of the files, and every value an earlier or later line
+  gave its variables, so a function called after a later `PW=...` is masked
+  too. A variable that a line jvmup does not read may have set before that
+  line gives the warning. So does one read in a loop or a function body,
+  which may run after a later line sets it again (#188).
+- Maven on Windows: the batch rc files (`mavenrc_pre.bat` and
+  `mavenrc_pre.cmd`) now get "cannot mask" warnings like `~/.mavenrc`.
+  jvmup reads for certain only blank lines, `rem`, `::`, `@echo off`, a
+  plain top-level `set NAME=value` or `set "NAME=value"` with `%NAME%`
+  only, and `setlocal` or `endlocal` alone on its line. Any other line
+  (`if`, `for`, `call`, `goto`, `exit`, `set /p`, `set/a`,
+  `endlocal & set`, `%NAME:~0,4%`, a `^` continuation, a line with more
+  than one command) gives a warning for each launcher variable that no
+  later plain `set` sets, naming that line. Every password-like `-D` value
+  written in such a file is masked, as written, without quotes and `^`,
+  and with `%NAME%` expanded to each value the variable may hold (#188).
+- Maven 4 on Windows: `mvn.cmd` of 4.0.0-rc-5 and rc-7 also calls
+  `%PROGRAMDATA%\mavenrc.cmd` and `%USERPROFILE%\mavenrc.cmd`. jvmup now
+  reads the batch files that the `mvn.cmd` of the Maven that runs names.
+  It used to read neither file, so their options were neither used nor
+  masked (#188).
+
+### Changed
+
+- Ant: the warning about a target that Ant does not run by default but that
+  makes Ivy's shared class loader is given only when running that target
+  first (`ant <target> <default>`) would really change Ivy's HTTP client.
+  It is no longer given when the loader is already made outside targets, by
+  a target that runs anyway, or by a target that the named one depends on
+  (#115).
+- Ant: the warning about a target that Ant does not run by default now uses
+  the loader keys and `ant.reuse.loader` that the simulated run
+  (`ant <target> <default>`) sets. A `loaderref="${name}"` that the
+  target's `depends` set counts. So does `ant.reuse.loader` set there, also
+  when Ivy's definition has its own loader in the default run. A target
+  whose `depends` run the definition that makes the loader is warned about
+  too (#132).
+- Ant: when Ant runs an Ivy task by default, `ivysettings.xml` and
+  `ivy.xml` see the properties of the targets that run before Ivy reads
+  them, in run order.
+  Properties of a target that does not run no longer count. What Ivy's
+  settings set no longer counts as a build property for Ant's definitions
+  (#132).
+- Ant: when Ant runs an Ivy task by default, `ivysettings.xml` sees the
+  properties set when the first Ivy task that loads the settings runs, and
+  `ivy.xml` those set when the first task that reads it runs. A target
+  that runs later no longer counts. A `<settings>` only declares the
+  settings, so the task that first uses them loads them; `<configure>`
+  loads them at once. An Ivy task outside targets no longer sees the
+  default run's targets (#144).
+- Ant: inline Ivy and Maven Resolver dependencies see the properties set
+  when their task runs: those of the targets that ran before it and those
+  set before it in its own target. A property set by a target that does not
+  run, or set after the task, no longer counts. A dependency in a target
+  that the default run skips uses the run of its own target (#144).
+- Ant: the Ivy settings file is that of the first `<settings>` or
+  `<configure>` that runs, not of one written first in a target that does
+  not run. When the named settings file does not exist, or its path names
+  a property that is not set, Ivy fails; jvmup now warns and looks up no
+  repository rather than Maven Central (#144).
+
+### Fixed
+
+- Ant: an Ivy task outside targets ends the plan. Only the definitions
+  written before it count, and targets do not. The Ivy definition that
+  counts is the last one that registers the task name and namespace that is
+  used, not just the last Ivy definition (#115).
+- Ant: a `<property>`'s value, the values of a `<property file>` and that
+  file's path are expanded when Ant sets them, with the properties set by
+  then. A reference to a property set later, or only in a target, stays as
+  written, as Ant leaves it. Ivy's settings and `ivy.xml` expand such a
+  value again (#115).
+- Ant: `ANT_OPTS`, `ANT_ARGS`, `ANT_HOME` and `CLASSPATH` are read from
+  `~/.antrc`, `~/.ant/ant.conf` and `/etc/ant.conf` (on Windows
+  `antrc_pre.bat`). `-D` in `ANT_ARGS` and the JVM's options (`ANT_OPTS`,
+  `JAVA_TOOL_OPTIONS`) set build properties, `ant.reuse.loader` among them.
+  Password values among them are masked in the output (#115).
+- Ivy over the JDK's client: an `Authorization` header sent to answer a 401
+  is not repeated after a redirect to the same host. The new location's
+  401 is answered again and costs a hop of `http.maxRedirects`, as in the
+  JDK. Apache HttpClient keeps sending it (#115).
+- Groovy Grape: `JAVA_OPTS`, also as set in `~/.groovy/startup`, and
+  `JDK_JAVA_OPTIONS` set the proxies and `http.maxRedirects` for the
+  repositories that Grape reads through Ivy. Connections through a SOCKS
+  proxy are not shared with direct ones. A line of `~/.groovy/startup` that
+  jvmup cannot follow is warned about, and Grape's settings then count as
+  unknown (#115).
+- Maven: the first `-f`/`--file` in `MAVEN_ARGS` moves
+  `${session.topDirectory}` and the search for `${session.rootDirectory}`.
+  From Maven 3.9.2, `${...}` in `-Dsettings.security` is expanded when the
+  option comes from `.mvn/maven.config` or `MAVEN_ARGS`. A property cycle in
+  the `-D` options, on which Maven stops, now gives a warning (#115).
+- Maven 4: the Unix script expands file name patterns in `MAVEN_ARGS`.
+  The scripts of 4.0.0-rc-4 and rc-5 run it through `eval`, so quotes,
+  backslashes and `$NAME` are read as on a command line. jvmup now reads
+  `MAVEN_ARGS` the same way (#115).
+- Ant: the path of a `<property file>` in a target is expanded, and the file
+  read, when the target runs. A property set by a target that is written
+  later but runs first now names the file. Before, the file was missed.
+  Values in targets that name the file's properties (inline Ivy and Resolver
+  dependencies, the Ivy settings file) are read again once it is loaded
+  (#132).
+- Ant: a definition outside targets sees only the properties set before it
+  outside targets. This applies to its attributes and to
+  `ant.reuse.loader` (#132).
+- Ant: a task name counts as Ivy's only once a definition that registers it
+  has run. A built-in `<resources>` written before Ivy's antlib in the
+  default namespace no longer ends the plan early (#132).
+- Maven 4.0.0-rc-4 and rc-5: under the script's `eval`, only an unquoted
+  `*`, `?` or `[` makes a file name pattern, so `"$HOME"/conf/*.xml` is
+  expanded. Unquoted expansions are split at white space (#132).
+- Maven: `[!...]` in a file name pattern of `MAVEN_ARGS` matches what
+  the class does not hold, as in the shell (#132).
+- Maven 4.0.0-rc-4 and rc-5: `MAVEN_ARGS` sees every variable the rc files
+  set, also ones they do not export, and the script's
+  `MAVEN_PROJECTBASEDIR` and `MAVEN_HOME`. Password-like `-D` values that
+  the `eval` produces are masked in the output where jvmup can evaluate
+  them (#132).
+- Maven 4.0.0-rc-4 and rc-5: a `${...}` in `MAVEN_ARGS` that is not a shell
+  expansion, such as `${session.topDirectory}`, makes the script stop with
+  "bad substitution". jvmup now warns about it and names only the `${...}`,
+  or not even that where it may be a part of a password (#132).
+- Ant: the file of a `<property file>`, of Ivy's `<settings>` or
+  `<configure>`, and of a `<dependencies file>` is found against the
+  project's `basedir`, as Ant does. Before, a file named in an imported
+  build file in another folder, or in a build with `<project basedir>`,
+  was looked up next to the build file. A `-Dbasedir` in `ANT_ARGS` wins
+  over `<project basedir>`, as in Ant (#144).
+- Ant: a BOM whose name uses a property set in a target is counted once.
+  The "managed by bom" label of the dependencies it manages names the
+  resolved BOM rather than the unresolved `${...}` name (#144).
+- Maven 4.0.0-rc-4 and rc-5: under the script's `eval`, `MAVEN_ARGS` now
+  reads `${NAME:-word}`, `${NAME-word}`, `:=`/`=`, `:+`/`+`, `${#NAME}`,
+  the `#`, `##`, `%` and `%%` pattern removals, `$?`, `$!` and a leading
+  `~`. It also reads the script's own variables (`CLASSWORLDS_CONF`,
+  `JAVACMD`, `LAUNCHER_JAR`, `LAUNCHER_CLASS`, `MAVEN_MAIN_CLASS`,
+  `MAVEN_OPTS`, `cygwin`, `mingw`) as the script sets them (#144).
+- Maven 4.0.0-rc-4 and rc-5: a word that jvmup cannot evaluate (command
+  substitution, positional parameters) is kept whole up to where the
+  shell ends it, so `-Dnote="$(cmd -s fake.xml)"` gives no false `-s`. A
+  `${NAME:?word}` whose variable is not set stops the script before Maven
+  starts, and jvmup now warns about it. A settings path holding `$`, a
+  backtick, `"` or `\` stays in `MAVEN_ARGS`, single-quoted, because the
+  script would expand it again as one of its own arguments (#144).
+- Maven 4.0.0-rc-4 and rc-5: when a word of `MAVEN_ARGS` that jvmup keeps
+  as written (command substitution, for example) follows a `${NAME:=word}`
+  or `${NAME=word}` assignment, jvmup leaves `MAVEN_ARGS` as written, with
+  its `-s` and `-gs`, instead of passing them on their own. The script's
+  `eval` then still makes the assignment the later word reads (#154).
+- Maven 4.0.0-rc-4 and rc-5: the script's `eval` reads `MAVEN_OPTS`,
+  `.mvn/jvm.config` and `MAVEN_DEBUG_OPTS` before `MAVEN_ARGS`, and jvmup
+  now reads them in that order too. A `${NAME:=word}` assignment there
+  holds for `MAVEN_ARGS`: `MAVEN_OPTS='-Dx=${U:=a}'` with
+  `MAVEN_ARGS='-s $U.xml'` names `a.xml`. A `${...}` in `MAVEN_OPTS` or
+  `MAVEN_DEBUG_OPTS` that stops the script now gets a warning, which names
+  the variable it is in (#164).
+- Maven 4.0.0-rc-4 and rc-5: jvmup reads the JVM options of `MAVEN_OPTS` as
+  the script's `eval` gives them, with quotes removed and variables replaced,
+  for proxies, `settings.security` and `${...}` in settings paths (#164).
+- Maven 4.0.0-rc-4 and rc-5: a variable that an rc file sets in a way
+  jvmup does not read (`P=$(...)`, inside a condition, `read P`) is not
+  read as unset when the script's `eval` expands it in `MAVEN_ARGS`
+  (`MAVEN_ARGS='-s $P/settings.xml'`). A `-s` path that uses it stays in
+  `MAVEN_ARGS` as written, so the script reads it itself (#164).
+- Maven 4: `.mvn/jvm.config` now wins over `MAVEN_OPTS` for the same `-D`,
+  because Maven 4's `mvn` and `mvn.cmd` put the file last on java's command
+  line. This affects proxies, `settings.security`, `${...}` in settings paths
+  and the profile and resolver properties (#164).
+- Maven 4.0.0-rc-4 to rc-7: jvmup now reads `.mvn/jvm.config` the way each
+  Unix `mvn` script passes it to its `eval`. rc-4 splits it with `xargs`,
+  rc-5 keeps whole lines, and rc-6 and rc-7 use `JvmConfigParser`. Every
+  version cuts at `#` and replaces `MAVEN_PROJECTBASEDIR`. jvmup then
+  evaluates the result: variables, quotes and `${NAME:=word}` assignments.
+  Proxies and `settings.security` now come from the values Maven gets.
+  When jvmup cannot follow the file, it reads each word as written. That
+  happens for a backslash escape that `echo` reads (such as `\t`), an
+  `echo` option such as `-n`, or an unterminated quote under rc-4. A
+  backslash such as `\$`, which `echo` leaves alone, is followed (#177).
+- Maven 4.0.0-rc-6 and rc-7: the script runs `MAVEN_OPTS`,
+  `.mvn/jvm.config` and `MAVEN_DEBUG_OPTS` through `eval`, but not
+  `MAVEN_ARGS`. jvmup now evaluates them for these versions too (#177).
+- Maven: `-D` options in `MAVEN_DEBUG_OPTS` are now read as JVM properties
+  for proxies, `settings.security` and the static POM reader. Every
+  launcher puts them after `MAVEN_OPTS` and `.mvn/jvm.config`, so they win.
+  An rc file that sets `MAVEN_DEBUG_OPTS` is read too (#177).
+- Maven: a line in Maven's rc files that sources a regular file of up to
+  1 MiB with `.` by a path jvmup can tell (`. ~/.secrets`,
+  `[ -f "$HOME/x" ] && . "$HOME/x"`) is now read as that file's lines.
+  Before, it left every variable unknown. `source` is not followed, because
+  `dash` does not have it. A named pipe is never opened (#177).
+- Maven 3.9 and later: if an rc line jvmup does not read (`eval`, or a
+  sourced file it does not follow) may change the `-s` or `-gs` path in
+  `MAVEN_ARGS`, or a variable that path uses, the path now stays in
+  `MAVEN_ARGS` for Maven or the script to read. A warning says so. This also
+  covers a path the rc file expands itself (`MAVEN_ARGS="-s $C/s.xml"`).
+  For a JAR-based wrapper's `MAVEN_CONFIG`, jvmup only warns (#177).
+- Maven 4.0.0-rc-4 to rc-7: a `${...}` in `.mvn/jvm.config` stops the
+  script before Maven starts. It now gets a warning naming the file, with
+  advice for that version (#177).
+- Maven 4.0.0-rc-4 to rc-7: when the script stops before Maven starts (bad
+  substitution), the "cannot mask" warnings are not given, since
+  Maven never prints anything. If an rc line jvmup does not read (an `if`
+  block, `eval`) may replace the text the script stops on, the warnings stay,
+  and the stop warning says the script may stop (#177).
+- With `-v`, jvmup prints the "cannot mask" warnings on stderr before
+  Maven's output, which they are about. They are not printed a second time
+  by `jvmup export`, by the JSON report, or in the error when there is no
+  model (#177).
+- Maven: `exec` with only redirections in an rc file (`exec 2>/dev/null`,
+  `exec 2>&1`, `exec 2>> "$HOME/mvn rc.log"`) no longer stops jvmup from
+  reading the lines after it, which the shell runs (#188).
+- Maven: `exit`, or `exec` of a command, in a file sourced from
+  `~/.mavenrc` or in a system rc file now ends the reading there, as it
+  ends the `mvn` script, when jvmup is certain the line runs on its own.
+  After a line that goes on (`\`, `&&`, `||` or `|` at its end, or an open
+  quote, `$(` or backquote), jvmup reads on and says the file may end
+  there. Values after a certain end are still masked (#188).
+- Maven 3 on Unix and the JAR-based wrapper's `mvnw`: `.mvn/jvm.config` is
+  now split at white space with its quotes kept, as these scripts give it
+  to `java` (`-Dhttp.proxyHost="p"` has the value `"p"`). On Windows the
+  quotes are still taken off (#188).
 
 ## 0.53.0 — 2026-12-23
 

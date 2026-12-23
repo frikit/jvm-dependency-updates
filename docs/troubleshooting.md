@@ -214,6 +214,15 @@ remove the space.
 cannot read. Mill, scala-cli, Pants and Bazel stop on it before they
 resolve anything; fix the file.
 
+`the proxy's host from ... is not a host name` means the setting named there
+holds something else, often a user and password
+(`-Dhttp.proxyHost=user:password@proxy.example.com`) or a whole URL. jvmup
+sends nothing through such a proxy and does not show the value. Set the host
+alone, and the credentials where the build tool reads them
+(`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`). In `HTTPS_PROXY` and
+`HTTP_PROXY`, write `/`, `?` and `#` in a user or password as `%2F`, `%3F`
+and `%23`.
+
 `... is out of range, so the JVM fails every request through that proxy`
 means a proxy port property is below 0 or above 65535; the build tool
 fails the same way. A port that is not a number is replaced by the

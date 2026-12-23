@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/ant"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
@@ -59,12 +61,19 @@ func (g *grapeState) repositories() []model.Repository {
 
 func (g *grapeState) load() {
 	g.repos = []model.Repository{model.MavenCentral}
-	if g.engine = grapeEngine(); g.engine != "" {
+	props, rcWarnings := groovyProperties()
+	g.warnings = append(g.warnings, rcWarnings...)
+	if g.engine = grapeEngine(props); g.engine != "" {
 		g.repos = nil
 		g.warnings = append(g.warnings, g.engine)
 		return
 	}
-	file, vars, unseen := grapeConfig(g.root)
+	file, vars, unseen := grapeConfig(g.root, props)
+	if unseen == "" && file == "" && len(rcWarnings) > 0 {
+		// A line of ~/.groovy/startup jvmup cannot follow may name other
+		// settings (grape.config in JAVA_OPTS) (#115).
+		unseen = "~/.groovy/startup may set JAVA_OPTS where jvmup cannot follow it, so Grape's settings are not known; jvmup asks only the scripts' own resolvers"
+	}
 	if unseen != "" {
 		// Settings jvmup cannot read replace Maven Central too: ask only
 		// the scripts' own resolvers rather than send their coordinates to
@@ -96,10 +105,10 @@ func (g *grapeState) load() {
 // "default" and "relaxed" name packaged settings; a missing file gives the
 // packaged default), else grapeConfig.xml in grape.root, else in
 // groovy.root, else in ~/.groovy. The system properties are those of
-// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS, which the groovy
-// launcher passes on; -D options on its command line are not seen.
-func grapeConfig(root string) (file string, vars map[string]string, unseen string) {
-	props := groovyProperties()
+// JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS (also as
+// ~/.groovy/startup sets it), which the groovy launcher passes on; -D
+// options on its command line are not seen.
+func grapeConfig(root string, props map[string]string) (file string, vars map[string]string, unseen string) {
 	home := props["user.home"]
 	if home == "" {
 		home, _ = userHome()
@@ -143,13 +152,19 @@ func grapeConfig(root string) (file string, vars map[string]string, unseen strin
 }
 
 // groovyProperties returns the system properties the groovy launcher
-// passes on: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS.
-func groovyProperties() map[string]string {
+// passes on: those of JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and JAVA_OPTS,
+// and warnings about lines of ~/.groovy/startup jvmup cannot follow.
+func groovyProperties() (map[string]string, []string) {
 	props, _ := extract.LauncherProperties(lookupEnv)
-	opts, _ := lookupEnv("JAVA_OPTS")
+	// JAVA_OPTS as ~/.groovy/startup, which the launcher sources first,
+	// leaves it (#115).
+	getenv, warnings := metadata.GroovyGetenv(func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}, runtime.GOOS)
 	// The launcher splits JAVA_OPTS at white space, without quotes.
-	extract.SystemProperties(props, strings.Fields(opts))
-	return props
+	extract.SystemProperties(props, strings.Fields(getenv("JAVA_OPTS")))
+	return props, warnings
 }
 
 // grapeEngine says why jvmup cannot model Groovy's grabs, or "": Groovy
@@ -157,8 +172,7 @@ func groovyProperties() map[string]string {
 // GrapeIvy by default, and not at all with groovy.grape.enable=false
 // (Grape.getInstance and Grape.enableGrapes in Groovy 6; GrapeIvy was
 // groovy.grape.GrapeIvy before 6).
-func grapeEngine() string {
-	props := groovyProperties()
+func grapeEngine(props map[string]string) string {
 	if v, ok := props["groovy.grape.enable"]; ok && !strings.EqualFold(v, "true") {
 		return "Grape is turned off (groovy.grape.enable=" + v + "), so jvmup does not look up grabs"
 	}

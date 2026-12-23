@@ -52,6 +52,27 @@ func TestMavenSettingsInterpolation(t *testing.T) {
 			env: map[string]string{"MAVEN_BASEDIR": "@b", "MAVEN_ARGS": "-s ${sd}/s.xml"}, want: "b/s.xml"},
 		{name: "user.home from MAVEN_OPTS", env: map[string]string{"MAVEN_OPTS": "-Duser.home=@h", "MAVEN_ARGS": "-s ${user.home}/s.xml"}, want: "h/s.xml"},
 		{name: "a cycle stays", env: map[string]string{"MAVEN_ARGS": "-Da=x${b} -Db=${a} -s ${a}/s.xml"}, want: "x${a}/s.xml"},
+		// The first -f or --file of the command line, as an argument of its
+		// own, moves session.topDirectory, and session.rootDirectory is
+		// searched from there; user.dir, maven.config and relative paths
+		// stay (observed with Maven 3.9.9 and 3.10.3) (#115).
+		{name: "-f moves topDirectory", files: map[string]string{"sub/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": "-f sub -s ${session.topDirectory}/t.xml"}, want: "sub/t.xml"},
+		{name: "-f a file", files: map[string]string{"sub/inner/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": `--file "sub/inner/pom.xml" -s ${session.topDirectory}/t.xml`}, want: "sub/inner/t.xml"},
+		{name: "the first -f", files: map[string]string{"sub/inner/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": "-f sub -f sub/inner -s ${session.topDirectory}/t.xml"}, want: "sub/t.xml"},
+		{name: "rootDirectory from the -f folder", files: map[string]string{".mvn/x": "", "sub/.mvn/x": ""},
+			env: map[string]string{"MAVEN_ARGS": "-f sub -s ${session.rootDirectory}/r.xml"}, want: "sub/r.xml"},
+		{name: "--file= does not move it", files: map[string]string{"sub/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": "--file=sub -s ${session.topDirectory}/t.xml"}, want: "t.xml"},
+		{name: "-f naming nothing", env: map[string]string{"MAVEN_ARGS": "-f nope -s ${session.topDirectory}/t.xml"}, want: "t.xml"},
+		{name: "-f in maven.config does not move it", files: map[string]string{"sub/pom.xml": "", ".mvn/maven.config": "-f\nsub\n"},
+			env: map[string]string{"MAVEN_ARGS": "-s ${session.topDirectory}/t.xml"}, want: "t.xml"},
+		{name: "-f: user.dir stays", files: map[string]string{"sub/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": "-f sub -s ${user.dir}/u.xml"}, want: "u.xml"},
+		{name: "-f: a relative path stays", files: map[string]string{"sub/pom.xml": ""},
+			env: map[string]string{"MAVEN_ARGS": "-f sub -s rel.xml"}, want: "rel.xml"},
 		// Ten names, each named ten times by the one before: expanded once
 		// each, and cut at 64 KiB.
 		{name: "many references", env: map[string]string{"MAVEN_ARGS": "-Dp0=${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1}${p1} -Dp1=${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2}${p2} -Dp2=${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3}${p3} -Dp3=${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4}${p4} -Dp4=${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5}${p5} -Dp5=${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6}${p6} -Dp6=${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7}${p7} -Dp7=${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8}${p8} -Dp8=${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9}${p9} -Dp9=${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10}${p10} -Dp10=${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11}${p11} -Dp11=${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12}${p12} -Dp12=y -s ${p0}/s.xml"}, want: "*"},
@@ -86,6 +107,49 @@ func TestMavenSettingsInterpolation(t *testing.T) {
 			want := filepath.Join(root, filepath.FromSlash(tc.want))
 			if got := mavenSettingsFiles(true, dir, home, env); got.user != want {
 				t.Errorf("user settings %q, want %q", got.user, want)
+			}
+		})
+	}
+}
+
+// Maven expands every -D option of .mvn/maven.config and the command line
+// and stops on a property cycle, also one nothing uses, and on one a path
+// names among its JVM's properties (observed with Maven 3.9.9, 3.10.3 and
+// 4.0.0-rc-7): jvmup warns (#115).
+func TestMavenPropertyCycle(t *testing.T) {
+	noMvn := func(string) (string, error) { return "", errors.New("not found") }
+	for _, tc := range []struct {
+		name, version, config string
+		env                   map[string]string
+		want                  string
+	}{
+		{name: "none", env: map[string]string{"MAVEN_ARGS": "-Da=${b} -Db=1 -s ${a}/s.xml"}},
+		{name: "unused", env: map[string]string{"MAVEN_ARGS": "-Da=${a} -s /z/s.xml"}, want: `"a"`},
+		{name: "through others", env: map[string]string{"MAVEN_ARGS": "-Da=${b} -Db=x${c} -Dc=${b}"}, want: `"b"`},
+		{name: "maven.config", config: "-Da=${a}\n", want: `"a"`},
+		{name: "MAVEN_OPTS unused", env: map[string]string{"MAVEN_OPTS": "-Da=${a}", "MAVEN_ARGS": "-s /z/s.xml"}},
+		{name: "MAVEN_OPTS in a path", env: map[string]string{"MAVEN_OPTS": "-Da=${a}", "MAVEN_ARGS": "-s ${a}/s.xml"}, want: `"a"`},
+		{name: "3.9.1 expands nothing", version: "3.9.1", env: map[string]string{"MAVEN_ARGS": "-Da=${a}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if tc.config != "" {
+				writeFiles(t, dir, map[string]string{".mvn/maven.config": tc.config})
+			}
+			version := tc.version
+			if version == "" {
+				version = "3.9.9"
+			}
+			env := mavenEnv{getenv: func(k string) string { return tc.env[k] }, lookPath: noMvn, version: version, goos: "linux"}
+			got := mavenSettingsFiles(true, dir, t.TempDir(), env).warnings
+			if tc.want == "" {
+				if len(got) != 0 {
+					t.Errorf("warnings %q", got)
+				}
+				return
+			}
+			if len(got) != 1 || !strings.Contains(got[0], "property cycle through "+tc.want) || !strings.Contains(got[0], "Maven stops") {
+				t.Errorf("warnings %q, want one about %s", got, tc.want)
 			}
 		})
 	}

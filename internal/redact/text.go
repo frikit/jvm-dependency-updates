@@ -653,6 +653,11 @@ func openAt(ends bool, quote byte) byte {
 	return 0
 }
 
+// SecretName reports whether the system property name looks like it holds
+// a password or a token, so that jvmup masks the value of a -D option of
+// that name (secretName).
+func SecretName(name string) bool { return secretName(name) }
+
 // secretName reports whether the system property name looks like it holds
 // a password or a token: it holds password, passwd, passphrase, secret,
 // token or apikey, in any case and with any - _ . between the words.
