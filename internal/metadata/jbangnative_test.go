@@ -181,9 +181,20 @@ func TestJBangNativeJVMProperties(t *testing.T) {
 	}
 	// Unknown: the JVM's sources, JBANG_JAVA_OPTIONS among them.
 	run, ver = jbangUnknown, ""
+	// On Windows only space and tab end a word of java's command line
+	// (windowsArgs): the words between \v and \f are one, which is no option.
+	port := "1081"
+	if runtime.GOOS == "windows" {
+		port = ""
+	}
 	props = jvmProxyProperties("jbang", "", "", os.Getenv)
-	if props["socksProxyHost"].value != "last" || props["a"].value != "tool" || props["socksProxyPort"].value != "1081" {
-		t.Errorf("unknown: %+v", props)
+	if props["socksProxyHost"].value != "last" || props["a"].value != "tool" || props["socksProxyPort"].value != port || props["user.name"].value != "someone" {
+		t.Errorf("unknown: %+v, want socksProxyPort %q", props, port)
+	}
+	t.Setenv("JBANG_JAVA_OPTIONS", "-DsocksProxyHost=jbang -DsocksProxyPort=1082")
+	props = jvmProxyProperties("jbang", "", "", os.Getenv)
+	if props["socksProxyHost"].value != "last" || props["socksProxyPort"].value != "1082" {
+		t.Errorf("unknown, words at spaces: %+v", props)
 	}
 }
 
