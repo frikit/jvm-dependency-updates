@@ -129,7 +129,7 @@ func TestCancelStopsTheLaunchersChildren(t *testing.T) {
 	defer cancel()
 	done := make(chan error, 1)
 	go func() {
-		_, _, err := runMill(ctx, t.TempDir(), os.Args[0], nil, "--no-daemon", "--ticker", "false", "resolve", "__")
+		_, _, err := runMill(ctx, t.TempDir(), os.Args[0], nil, nil, "--no-daemon", "--ticker", "false", "resolve", "__")
 		done <- err
 	}()
 	pid := 0

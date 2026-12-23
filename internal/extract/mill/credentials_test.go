@@ -178,7 +178,7 @@ func TestExtractWarnsAboutRepositoriesTask(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n",
 		"build.mill": "package build\nobject app extends JavaModule {\n  def repositoriesTask = Task.Anon { super.repositoriesTask() }\n}\n"})
-	bin, _ := scripted(t, map[string]string{"resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`, "meta": `{}`, "plugin": "ERROR"})
+	bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`, "meta": `{}`, "plugin": "ERROR"})
 	p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, SkipBuildConfig: true})
 	if err != nil {
 		t.Fatal(err)

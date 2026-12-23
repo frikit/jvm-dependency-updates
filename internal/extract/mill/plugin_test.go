@@ -335,7 +335,7 @@ func TestResolvedRepositoriesErrors(t *testing.T) {
 		{"not json", "jvmup's Mill plugin wrote no repositories: ", ""},
 	} {
 		bin, _ := scripted(t, map[string]string{"plugin": tc.plugin})
-		_, err := resolvedRepositories(context.Background(), dir, bin, "1.4.1", nil, false, nil)
+		_, err := resolvedRepositories(context.Background(), dir, bin, "1.4.1", nil, nil, false, nil)
 		if err == nil || !strings.HasPrefix(err.Error(), tc.prefix) || !strings.Contains(err.Error(), tc.contains) || strings.Contains(err.Error(), "hidden-pw") {
 			t.Errorf("%s: error %v", tc.plugin, err)
 		}
@@ -776,7 +776,7 @@ func TestVerboseLogOnFailure(t *testing.T) {
 	t.Cleanup(func() { hostOS = saved })
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-version": "1.0.4\n", "build.mill": "package build\n"})
-	bin, _ := scripted(t, map[string]string{"launchfail-resolve": "always", "stderr-fallback": "fallback ran\n"})
+	bin, _ := scripted(t, map[string]string{"version": "Mill Build Tool version 1.0.4\n", "launchfail-resolve": "always", "stderr-fallback": "fallback ran\n"})
 	var log strings.Builder
 	if _, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: bin, Log: &log}); err == nil {
 		t.Fatal("no error")
@@ -812,5 +812,20 @@ func TestVerboseLogMaskedWhenMillFailsAfterPlugin(t *testing.T) {
 	}
 	if len(p.Warnings) == 0 || !strings.Contains(p.Warnings[0], "could not read the repositories Mill resolves with") {
 		t.Errorf("warnings %q", p.Warnings)
+	}
+}
+
+// Once Mill refused -i next to the build's mill-opts --no-daemon, the
+// plugin's run gets --no-daemon, and its error names that flag (#112).
+func TestResolvedRepositoriesAfterRefusal(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
+	bin, calls := scripted(t, map[string]string{"plugin": "ERROR"})
+	_, err := resolvedRepositories(context.Background(), dir, bin, "", nil, &session{mill1: true}, false, nil)
+	if err == nil || !strings.HasPrefix(err.Error(), "mill --no-daemon --ticker false --import mvn:jvmup:jvmup-mill:") {
+		t.Errorf("error %v", err)
+	}
+	if got := callsOf(t, calls); len(got) != 1 || !strings.HasPrefix(got[0], "--no-daemon ") {
+		t.Errorf("calls %q", got)
 	}
 }

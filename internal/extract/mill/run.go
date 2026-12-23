@@ -126,18 +126,38 @@ func (h *heldLog) replay(w io.Writer) {
 	h.runs = nil
 }
 
+// session is what the Mill runs of one export learn from each other. A nil
+// session learns nothing.
+type session struct {
+	// mill1 is set once Mill refused -i next to the build's mill-opts
+	// --no-daemon (flagRefused), which shows Mill 1.x: the later runs get
+	// --no-daemon at once, not one refused launch each.
+	mill1 bool
+}
+
+// args are the arguments a run in dir gets for args: -i becomes the
+// build's --no-daemon once Mill refused it (mill1).
+func (s *session) args(dir string, args []string) []string {
+	if i := flagIndex(args); s != nil && s.mill1 && i >= 0 && args[i] == "-i" && optsFlag(dir) == "--no-daemon" {
+		args = slices.Clone(args)
+		args[i] = "--no-daemon"
+	}
+	return args
+}
+
 // runMill runs Mill with args in dir and returns its stdout and stderr. A
 // run that may start a daemon (args hold no flag of daemonFree) whose
 // daemon failed to launch is run once more, so that a slow start does not
 // turn into a partial export. stderr goes to log, held there, and
 // to the tail returned, redacted with the secrets known when it was written,
 // for errors.
-func runMill(ctx context.Context, dir, bin string, log *heldLog, args ...string) ([]byte, *tail, error) {
-	return runMillEnv(ctx, dir, bin, log, nil, args...)
+func runMill(ctx context.Context, dir, bin string, log *heldLog, s *session, args ...string) ([]byte, *tail, error) {
+	return runMillEnv(ctx, dir, bin, log, s, nil, args...)
 }
 
 // runMillEnv is runMill with the environment env (nil: jvmup's own).
-func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, env []string, args ...string) ([]byte, *tail, error) {
+func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, s *session, env []string, args ...string) ([]byte, *tail, error) {
+	args = s.args(dir, args)
 	for attempt := 1; ; attempt++ {
 		cmd := extract.Command(ctx, dir, bin, args...)
 		cmd.Env = env
@@ -165,6 +185,9 @@ func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, env []string
 		if i := flagIndex(args); err != nil && attempt == 1 && ctx.Err() == nil && i >= 0 && args[i] == "-i" &&
 			strings.Contains(stderr.String(), flagRefused) && optsFlag(dir) == "--no-daemon" {
 			log.note("jvmup: Mill refused -i next to the build's mill-opts --no-daemon; trying again with --no-daemon")
+			if s != nil {
+				s.mill1 = true
+			}
 			args = slices.Clone(args)
 			args[i] = "--no-daemon"
 			continue
@@ -181,7 +204,8 @@ func runMillEnv(ctx context.Context, dir, bin string, log *heldLog, env []string
 //
 // A Mill of unknown version runs with -i, even when the build's mill-opts
 // hold --no-daemon (see noDaemon); this refusal shows that it is Mill 1.x,
-// which then runs the command with the build's --no-daemon.
+// which then runs the command, and the later ones of the export (session),
+// with the build's --no-daemon.
 const flagRefused = "Only one of -i/--interactive, --no-daemon or "
 
 // flagIndex is the index in args of the flag of daemonFree that taskArgs

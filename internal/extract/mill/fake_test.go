@@ -2,10 +2,12 @@ package mill
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -79,14 +81,30 @@ func scriptedMill(args []string) int {
 	}
 	name := ""
 	rest := strings.Join(args, " ")
+	// A selector of one task name (__.mvnDeps) or of one path (mvnDeps)
+	// shows only those tasks of the answer, as Mill does.
+	only := func(key string) bool { return true }
+	switch selector := args[len(args)-1]; {
+	case strings.HasPrefix(selector, "__."):
+		only = func(key string) bool { return key[strings.LastIndex(key, ".")+1:] == selector[len("__."):] }
+	case !strings.HasPrefix(selector, "{"):
+		only = func(key string) bool { return key == selector }
+	}
 	switch {
 	case rest == "-i --version":
 		name = "version"
 	case rest == "--no-daemon --ticker false resolve __":
 		name = "resolve"
 	case rest == "--no-daemon --ticker false showNamed __.mvnDeps":
+		// Also the run of the name mvnDeps where mill.bat would lose the
+		// commas (showSelectors): "show" answers it when there is no
+		// "fallback".
 		name = "fallback"
-	case rest == "--no-daemon --ticker false --meta-level 1 showNamed {mvnDeps,repositories}":
+		_, noFallback := os.Stat(filepath.Join(dir, "fallback"))
+		if _, err := os.Stat(filepath.Join(dir, "show")); err == nil && noFallback != nil {
+			name = "show"
+		}
+	case strings.HasPrefix(rest, "--no-daemon --ticker false --meta-level 1 showNamed "):
 		name = "meta"
 	case strings.HasPrefix(rest, "--no-daemon --ticker false showNamed "):
 		name = "show"
@@ -119,6 +137,11 @@ func scriptedMill(args []string) int {
 		fmt.Fprintln(os.Stderr, "log line")
 		fmt.Fprintln(os.Stderr, "failed: "+rest)
 		return 1
+	}
+	var values map[string]json.RawMessage
+	if (name == "show" || name == "fallback" || name == "meta") && json.Unmarshal(data, &values) == nil {
+		maps.DeleteFunc(values, func(key string, _ json.RawMessage) bool { return !only(key) })
+		data, _ = json.Marshal(values)
 	}
 	fmt.Fprintln(os.Stderr, "[info] compiling")
 	os.Stdout.Write(data)
@@ -749,47 +772,147 @@ func TestUnknownVersionRunsWithI(t *testing.T) {
 	}
 }
 
-// A Mill of unknown version whose mill-opts hold --no-daemon runs each
+// A Mill of unknown version whose mill-opts hold --no-daemon runs the first
 // command with -i first, which Mill 0.x reads too: with --no-daemon first,
 // Mill 0.12.17 starts its server. Mill 1.x refuses -i next to the
 // mill-opts' flag before it runs anything, and the command runs again with
-// --no-daemon (#99).
+// --no-daemon (#99), as do the later ones, without a refused launch each
+// (#112). On Windows, where the flag comes first for an unknown version
+// and mill.bat turns commas into spaces, each task name is shown in a run
+// of its own, without a comma (#112).
 func TestUnknownVersionWithNoDaemonInMillOpts(t *testing.T) {
-	for _, goos := range []string{"linux", "windows"} {
-		t.Run(goos, func(t *testing.T) {
+	plugin := "--no-daemon --ticker false --import mvn:jvmup:jvmup-mill:" + pluginVersion() + " jvmup.MillRepositories/write"
+	var exported []string
+	for _, tc := range []struct {
+		goos  string
+		shows []string
+	}{
+		{"linux", []string{
+			"showNamed {mvnDeps,scalaVersion,core.mvnDeps,core.compileMvnDeps,core.runMvnDeps,core.bomMvnDeps,core.scalaVersion,core.repositories,core.platformSuffix,core.test.mvnDeps,core.test.scalaVersion}",
+			"--meta-level 1 showNamed {mvnDeps,repositories}",
+		}},
+		{"windows", []string{
+			"showNamed __.mvnDeps", "showNamed __.scalaVersion", "showNamed core.compileMvnDeps", "showNamed core.runMvnDeps",
+			"showNamed core.bomMvnDeps", "showNamed core.repositories", "showNamed core.platformSuffix",
+			"--meta-level 1 showNamed mvnDeps", "--meta-level 1 showNamed repositories",
+		}},
+	} {
+		t.Run(tc.goos, func(t *testing.T) {
 			saved := hostOS
-			hostOS = goos
+			hostOS = tc.goos
 			t.Cleanup(func() { hostOS = saved })
-			if goos == "windows" {
+			if tc.goos == "windows" {
 				t.Setenv("JVMUP_FAKE_BAT", "1")
 			}
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{"build.mill": "package build\n", ".mill-opts": "--no-daemon\n"})
-			bin, calls := scripted(t, map[string]string{"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`})
+			bin, calls := scripted(t, map[string]string{"resolve": resolved, "show": shown, "fallback": shown,
+				"meta": `{"mvnDeps":["com.goyeau::mill-scalafix::0.5.0"],"repositories":["https://plugins.example/m2/"]}`})
 			var log bytes.Buffer
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin, Log: &log})
 			if err != nil {
 				t.Fatal(err)
 			}
-			if p.ToolVersion != "" || len(p.Modules) == 0 {
-				t.Errorf("tool version %q, modules %+v", p.ToolVersion, p.Modules)
+			if p.ToolVersion != "" || len(p.Warnings) != 0 {
+				t.Errorf("tool version %q, warnings %q", p.ToolVersion, p.Warnings)
 			}
-			got := callsOf(t, calls)
-			if got[0] != "-i --version" {
-				t.Errorf("first call %q", got[0])
+			want := []string{"-i --version", "-i --ticker false resolve __", "--no-daemon --ticker false resolve __"}
+			for _, show := range tc.shows {
+				want = append(want, "--no-daemon --ticker false "+show)
 			}
-			runs := got[1:]
-			if len(runs) == 0 || len(runs)%2 != 0 {
-				t.Fatalf("calls %q", got)
+			want = append(want, plugin)
+			if got := callsOf(t, calls); !reflect.DeepEqual(got, want) {
+				t.Errorf("calls:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 			}
-			for i := 0; i < len(runs); i += 2 {
-				first, again := runs[i], runs[i+1]
-				if !strings.HasPrefix(first, "-i --ticker false ") || again != "--no-daemon"+strings.TrimPrefix(first, "-i") {
-					t.Errorf("calls %q, %q: want -i first, then --no-daemon", first, again)
+			if n := strings.Count(log.String(), "trying again with --no-daemon"); n != 1 {
+				t.Errorf("%d retries: log %q", n, log.String())
+			}
+			// Both ways export the same.
+			got := summarize(p)
+			if exported == nil {
+				exported = got
+			} else if !reflect.DeepEqual(got, exported) {
+				t.Errorf("got:\n  %s\nwant:\n  %s", strings.Join(got, "\n  "), strings.Join(exported, "\n  "))
+			}
+			if !slices.Contains(got, "mill-build: com.goyeau:mill-scalafix_mill1_3:0.5.0:build plugin") {
+				t.Errorf("no build plugin: %q", got)
+			}
+		})
+	}
+}
+
+// The pin does not choose the flag when the probe of a given command or a
+// mill on PATH failed: that command may run another Mill. With
+// MILL_VERSION=0.12.17 and the build's mill-opts --no-daemon, Mill 0.12
+// fails the probe, and --no-daemon first, the flag for the pinned 1.4.1,
+// starts its server (#112). The pin still names the version reported. The
+// build header is read when the meta-build cannot be shown, as for Mill
+// 1.0.x, since that Mill may be one; not when it uses $MILL_VERSION, which
+// is not known: a pin of 1.4.1 does not say which 1.0.x runs, nor does the
+// environment's MILL_VERSION.
+func TestPinWithFailedProbe(t *testing.T) {
+	const plugin = "mill-build: com.example:mill-plugin_mill1_3:0.3.0:build plugin"
+	for _, tc := range []struct {
+		name, opts string
+		mill0      bool
+		goos       string
+		noMeta     bool
+		header     string
+		plugins    []string
+		warnings   []string
+	}{
+		{name: "Mill 0.12 with mill-opts --no-daemon", opts: "--no-daemon\n", mill0: true, goos: "linux"},
+		{name: "Mill 1.x", goos: "linux"},
+		{name: "Mill 1.x on Windows", goos: "windows"},
+		{name: "Mill 1.0.x", goos: "linux", noMeta: true, plugins: []string{plugin}},
+		{name: "Mill 1.0.x, header with $MILL_VERSION", goos: "linux", noMeta: true, header: "$MILL_VERSION",
+			warnings: []string{"could not read Mill build plugins: mill --meta-level 1 showNamed {mvnDeps,repositories}: exit status 1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			saved := hostOS
+			hostOS = tc.goos
+			t.Cleanup(func() { hostOS = saved })
+			if tc.goos == "windows" {
+				t.Setenv("JVMUP_FAKE_BAT", "1")
+			}
+			t.Setenv("MILL_VERSION", "1.0.6")
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", ".mill-opts": tc.opts,
+				"build.mill": "//| mvnDeps:\n//| - com.example::mill-plugin::" + cmp.Or(tc.header, "0.3.0") + "\npackage build\n"})
+			answers := map[string]string{"resolve": resolved, "show": shown, "fallback": shown, "meta": `{}`}
+			if tc.mill0 {
+				answers["mill0"] = ""
+			}
+			if tc.noMeta {
+				delete(answers, "meta")
+			}
+			bin, calls := scripted(t, answers)
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			for _, c := range callsOf(t, calls) {
+				if !strings.HasPrefix(c, "-i ") {
+					t.Errorf("call %q without -i first", c)
 				}
 			}
-			if !strings.Contains(log.String(), "trying again with --no-daemon") {
-				t.Errorf("log %q", log.String())
+			if tc.mill0 {
+				if err == nil {
+					t.Fatalf("Mill 0.12 exported the build: %+v", p)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.ToolVersion != "1.4.1" || !reflect.DeepEqual(p.Warnings, tc.warnings) || len(p.Modules) < 3 {
+				t.Errorf("tool version %q, warnings %q, modules %+v", p.ToolVersion, p.Warnings, p.Modules)
+			}
+			var plugins []string
+			for _, d := range summarize(p) {
+				if strings.HasPrefix(d, "mill-build: ") {
+					plugins = append(plugins, d)
+				}
+			}
+			if !reflect.DeepEqual(plugins, tc.plugins) {
+				t.Errorf("plugins %q, want %q", plugins, tc.plugins)
 			}
 		})
 	}
@@ -801,7 +924,7 @@ func TestNoDaemonRetryOnlyOnRefusal(t *testing.T) {
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{".mill-opts": "--no-daemon\n"})
 	bin, calls := scripted(t, map[string]string{"mill0": "", "resolve": resolved})
-	if _, _, err := runMill(context.Background(), dir, bin, nil, "-i", "--ticker", "false", "resolve", "__"); err == nil {
+	if _, _, err := runMill(context.Background(), dir, bin, nil, nil, "-i", "--ticker", "false", "resolve", "__"); err == nil {
 		t.Fatal("no error")
 	}
 	if got := callsOf(t, calls); len(got) != 1 {
