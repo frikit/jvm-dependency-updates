@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1178,7 +1179,7 @@ maven.install(artifacts = ["m:module:1"])
 		{name: "a WORKSPACE directory, no version", dirs: []string{"WORKSPACE"}, deps: "m:module:1"},
 		{name: "a WORKSPACE.bzlmod directory counts as missing", bazel: "7.7.3", dirs: []string{"WORKSPACE.bzlmod"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
 		{name: "a WORKSPACE.bazel directory counts as missing", bazel: "8.9.0", rc: "common --enable_workspace\n", dirs: []string{"WORKSPACE.bazel"}, files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1,w:plain:1"},
-		{name: "a WORKSPACE directory Bazel reads", bazel: "7.7.3", dirs: []string{"WORKSPACE"}, err: "is a directory"},
+		{name: "a WORKSPACE directory Bazel reads", bazel: "7.7.3", dirs: []string{"WORKSPACE"}, err: readDirError()},
 		{name: "a major jvmup does not know yet", bazel: "12.0.0", files: map[string]string{"WORKSPACE": install("plain")}, deps: "m:module:1",
 			warning: "WORKSPACE: Bazel 12.0.0 does not read WORKSPACE files, so its maven_install rules are not checked"},
 		{name: "an empty WORKSPACE is no news", bazel: "9.3.3", files: map[string]string{"WORKSPACE": "# empty\n"}, deps: "m:module:1"},
@@ -1370,9 +1371,13 @@ maven.install(artifacts = ["a:b:1"])
 		"common --registry=https://u:Secr3t<Pw171>@registry.example/\n",
 		"common --registry=https://u:Secr3t`Pw171@registry.example/\n",
 		"common --registry=//u:Secr3tPw171@registry.example/\n",
+		"common --registry=https:/u:Secr3tPw171@registry.example/\n",
+		"common --registry=u:Secr3tPw171@registry.example/\n",
+		"common --registry=https://u:Secr3t@Pw171@registry.example/\n",
+		`common "--override_module=a=https://u:Secr3t Pw171@registry.example/"` + "\n",
 	} {
 		p, _ := run(t, map[string]string{"MODULE.bazel": module, ".bazelrc": rc, "WORKSPACE": `maven_install(artifacts = ["w:x:1"])` + "\n"})
-		if strings.Contains(p.Build.Stop, "Pw171") || strings.Contains(p.Stop, "Pw171") || !strings.Contains(p.Build.Stop, "Unrecognized option: --registry=") {
+		if strings.Contains(p.Build.Stop, "Pw171") || strings.Contains(p.Stop, "Pw171") || !strings.Contains(p.Build.Stop, "=***@registry.example/ :: Unrecognized option: --") {
 			t.Errorf("%q: stop %q", rc, p.Build.Stop)
 		}
 	}
@@ -1436,4 +1441,12 @@ maven.install(artifacts = ["a:b:1"])
 			}
 		})
 	}
+}
+
+// readDirError is what reading a directory as a file says.
+func readDirError() string {
+	if runtime.GOOS == "windows" {
+		return "Incorrect function"
+	}
+	return "is a directory"
 }

@@ -1694,9 +1694,14 @@ func (r *reader) optionStop(bazel, bazeliskStop string) string {
 	args, _, _ := metadata.BazelOptions(r.root, home)
 	for _, a := range args {
 		if unknownOption(a, bazel) {
-			// The value on its own, as a URL with user information
-			// (--registry) is redacted only on its own.
+			// Bazel stops whatever the value is, so it may be no URL that
+			// redact.URL knows ("https:/user:password@host/", no scheme,
+			// "module=https://..." with a space): all before its last @
+			// may be user information.
 			if name, value, ok := strings.Cut(a, "="); ok {
+				if i := strings.LastIndexByte(value, '@'); i >= 0 {
+					value = "***" + value[i:]
+				}
 				a = name + "=" + redact.URL(value)
 			} else {
 				a = redact.URL(a)
