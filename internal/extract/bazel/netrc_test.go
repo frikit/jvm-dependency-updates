@@ -14,6 +14,7 @@ import (
 // the tags of one name), and its maven and gradle resolvers always do
 // (checked with 6.7 and 7.2 through a logging repository).
 func TestHomeNetrc(t *testing.T) {
+	workspaceBazel(t)
 	for _, tc := range []struct {
 		name    string
 		files   map[string]string
@@ -86,6 +87,7 @@ maven.install(name = "other", artifacts = ["a:c:1"], repositories = ["https://u2
 // The maven and gradle resolvers' pin stops at a repository with
 // credentials: they take credentials from ~/.netrc only (6.1 and later).
 func TestPinStopsOnCredentials(t *testing.T) {
+	workspaceBazel(t)
 	p, _ := run(t, map[string]string{"WORKSPACE": `load("@rules_jvm_external//:defs.bzl", "maven_install")
 load("@rules_jvm_external//:specs.bzl", "maven")
 maven_install(artifacts = ["a:b:1"], resolver = "maven", repositories = [
@@ -128,6 +130,7 @@ maven.install(name = "g", artifacts = ["a:c:1"], repositories = ["https://g.exam
 // credentials before the spec's) decides, whatever their kind; an install
 // that sends nothing differs too.
 func TestCredentialConflictAcrossKinds(t *testing.T) {
+	workspaceBazel(t)
 	for _, tc := range []struct {
 		name, second string
 		want         []string // users sent to shared.example

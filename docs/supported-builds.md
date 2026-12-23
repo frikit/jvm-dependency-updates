@@ -379,7 +379,48 @@ as `fileOverride` are skipped.
   on Bazel 8.9.0). Before rules_jvm_external 6.1 the repositories of all
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
-* **WORKSPACE**: `maven_install`.
+* **WORKSPACE**: `maven_install`, in `WORKSPACE.bazel`, else `WORKSPACE`;
+  with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists (a
+  directory of either name counts as missing, as in Bazel). jvmup
+  reads them only when the Bazel version reads them: Bazel 7.0 and older
+  always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
+  `--enable_workspace` in the `.bazelrc` files, and 9 and later never (9
+  takes the option and ignores it). Bazel 7.0 and older stop at
+  `--enable_workspace`, an option they do not know (see below). When it skips a file
+  with `maven_install` rules, jvmup warns; with nothing else to check it
+  fails with the reason. Without a version in `.bazelversion` or
+  `USE_BAZEL_VERSION`, Bazelisk runs the latest Bazel, which reads no
+  `WORKSPACE`: set an older version there for one that does. For a Bazel
+  version jvmup cannot tell, it reads the file and warns (checked with
+  Bazel 6.5.0, 7.0.2, 7.1.2, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3).
+* Bazel 6 reads `MODULE.bazel` only with `--enable_bzlmod` (or
+  `--experimental_enable_bzlmod`) in the `.bazelrc` files, off by
+  default, Bazel 5 only with `--experimental_enable_bzlmod`, and Bazel 4
+  and older never; without it jvmup reads only `WORKSPACE`, with a
+  warning (checked with Bazel 4.2.4, 5.4.1 and 6.5.0).
+* Bazel stops at an option of the `.bazelrc` files it does not know, and
+  so does jvmup, with Bazel's message, for the options it reads:
+  `--experimental_enable_bzlmod`, `--registry`,
+  `--check_direct_dependencies` and `--ignore_dev_dependency` are known
+  from Bazel 5.0, `--enable_bzlmod`, `--override_module`,
+  `--allow_yanked_versions` and `--check_bazel_compatibility` from 6.0,
+  `--lockfile_mode` from 6.2, `--enable_workspace` from 7.1 and
+  `--incompatible_use_plus_in_repo_names` from 7.3 (checked with Bazel
+  4.2.4, 5.4.1, 6.0.0, 6.1.2, 6.2.0, 7.0.2, 7.2.1 and 7.3.0). A Bazelisk
+  track such as `6.x` counts as its newest release; for a version jvmup
+  cannot tell, it does not stop.
+* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 8 and older do
+  not read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
+  With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
+  8), Bazel stops, and so does every lookup. Bazel 9 takes the option and
+  reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot
+  tell, it reads `MODULE.bazel` and warns (checked with Bazel 7.3.0,
+  7.7.3, 8.9.0, 9.0.0 and 9.3.3).
+* jvmup sees the options of the `.bazelrc` files (and, from Bazel 9, of
+  the files `BAZELRC` names), not those given on the `bazel` command line,
+  which it never runs: put options such as `--enable_workspace` or
+  `--lockfile_mode` that the build needs in a `.bazelrc` file (a
+  `try-import`ed `user.bazelrc` too).
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.
@@ -404,8 +445,9 @@ files. `scala_artifact` gets the Scala suffix from
 Options are read as Pants 2.34 layers them, a later source editing the
 lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
 names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
-(unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
-`PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
+(unless `[GLOBAL] pantsrc = false`, or `PANTS_PANTSRC` or
+`PANTS_GLOBAL_PANTSRC`, which wins; `pantsrc_files`,
+`PANTS_PANTSRC_FILES` and `PANTS_GLOBAL_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
 `PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
 `PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `['…']`
 replaces the list, and `+['…'],-['…']` edits it (each edit with its `+`
@@ -452,8 +494,10 @@ file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
 `@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
-trail starts at the last `:`, as in Pants). A file Pants cannot use for an
-option jvmup reads stops Pants too, with the same result. This includes
+trail starts at the last `:`, as in Pants; in TOML it names the dotted key
+`a.b`, not a quoted key `"a.b"`). A file Pants cannot use for an
+option jvmup reads stops Pants too, with the same result. So does a file
+of any type that is not UTF-8 (checked with Pants 2.33.2). This includes
 a list at a trail with an item that is not a string (a
 number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
 file with a trail, or read as a dict, that holds a `null` anywhere. Such a
@@ -469,10 +513,50 @@ Pants refuses under a key that a later entry replaces still stops Pants
 YAML list read without a trail takes every item as a string, as
 Pants' YAML reader does. A YAML map key that is empty (`{: x}`, `: x`)
 and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
-Pants; a quoted empty key (`{'': x}`) is read. YAML that Pants
-reads and jvmup does not (anchors, aliases, tags, complex keys such as
-`? key` or `[[a]: x]`) is skipped with a
-warning instead. TOML files (`pants.toml`, the rc files, the files
+Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
+libyaml, which also refuses, in a flow collection, a `:` inside a plain
+scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
+and `{a::b: x}` are read), a key whose `:` is on a later line, and
+a key whose `:` comes more than 1024 bytes after its start: jvmup does the
+same (checked with Pants 2.33.2, whose libyaml port counts bytes there;
+PyYAML's libyaml counts characters). libyaml takes a carriage return, NEL,
+LS and PS as line breaks everywhere, as it does the line feed: a scalar
+folded over lines takes a space for one (`[a<NEL>b]` is `a b`) but keeps
+an LS or PS, and a line feed for each blank line between (`[a`, a blank
+line, `b]` is `a` and `b` on two lines). A quoted scalar or a flow
+collection may go on over lines at any indentation, and a flow node that
+starts with `?` is an explicit key (`{?a: x}`, `[? a]`), whose `:` may be
+on a later line or past 1024 bytes; a `?` elsewhere in a flow collection
+(`{a: ?b}`) is not valid YAML. jvmup reads these as Pants does (checked
+with Pants 2.33.2). So it does (checked with Pants 2.33.2 and libyaml
+0.2.5) with a `#` right after a token that is not a plain
+scalar, which starts a comment (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`,
+`|#c`), with a comment that ends a plain scalar, after which the scalar
+does not go on (`[a # c` then `b]` on the next line, or a comment line
+inside a scalar folded over lines, are not valid YAML), with a `%` at
+column 0 inside a scalar that goes on over lines (text, not a directive),
+with a document that is a plain scalar going on at column 0, with tabs
+(a tab before a line of a plain scalar is a blank, but not at a column of
+the block the scalar is in: `k: [a`, then a tab and `b]` on the next line,
+is not valid YAML; a tab where a block scalar's indentation is expected,
+right after a `-`, `?` or explicit `:` (`-\tx`), or on a line of blanks or
+a comment that no plain scalar goes on over, is not valid YAML; a tab
+between a quoted key and its `:` is a blank), with a list item on a key's
+line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
+valid YAML, and with block scalars: `|+` keeps
+the blank lines at its end, the blanks past the indentation of a blank
+line are text, and at the end of the file without a line break no line
+break is added. A block scalar may start at the column of its key or
+`-` (`url:`, then `|-` on the next line). A `...` line at column 0 ends
+the YAML document, also inside a quoted scalar or a flow collection: text
+after it, or a `...` before the document starts, is not valid YAML, nor
+is a `:` that ends the first line of a scalar going on over lines
+(`url: a:`, a blank line, then `  b`). An explicit key in a block map
+(`? key`, then `: value`) is read. A map key that is a list or a map
+(`[[a]: x]`, `{?[a]: x}`, `? [a]`, `- [a]: x`) stops Pants, whose values
+have string keys only: jvmup stops the lookups too (checked with Pants
+2.33.2). YAML that Pants reads and jvmup does not (anchors,
+aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
@@ -480,16 +564,42 @@ defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
 dotted key `x.a.b`), a control character other than tab in a string,
 comment or bare value (a carriage return only before a line feed), and text that is
 not UTF-8, and arrays and inline tables nested 80 deep or a key or table
-name of 80 parts (79 are read). Pants then fails: jvmup
+name of 80 parts (79 are read), and at the top of a config file (not an
+`@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
+"tables per section"; jvmup's message does not name the key, which may
+hold a password). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
-file (checked with Pants 2.33.2). A byte order mark at the start of a
-TOML file is skipped, as in Pants. When jvmup cannot read `[coursier].repos`,
+file (checked with Pants 2.33.2). Pants also checks every config file
+after it reads the options, unless `[GLOBAL] verify_config` is false (in
+any config file, `[DEFAULT]`, `PANTS_VERIFY_CONFIG` or
+`PANTS_GLOBAL_VERIFY_CONFIG`, which wins), and fails on a table that is
+not a known scope or an option its scope does not have. A
+`verify_config` that is neither true nor false (`7`, `" false "`) stops
+the lookups, as Pants fails on it. A JSON, YAML or TOML `@file` boolean
+there is the value (`verify_config = "@v.json:check"` with `{"check":
+true}` keeps the check on), and a number, list or dict stops the lookups,
+as Pants fails on it ("Expected value of type bool"; checked with Pants
+2.33.2); so it is for `[GLOBAL] pantsrc`, which also stops the lookups
+when it is neither true nor false (`"yes"`, `" false "`).
+Which scopes and options exist depends on the Pants version, its backends
+and plugins (which may add options to any scope), so jvmup stops the
+lookups only at a table name no scope can have: `[pants]`, or one with a
+character other than `a-z`, `0-9`, `_` and single dashes between them
+(`[Coursier]`, `["coursier.repos"]`, `Coursier.repos = …`; checked with
+Pants 2.33.2). Other unknown tables (`[x]`, `x = {}`, `[x.y]`,
+`[[GLOBAL.x]]`, `a.b = 1`) and options (`Invalid option 'x' under
+[coursier]`) are not checked: the files do not tell which exist. Even
+`[coursier]` is an invalid table name when no JVM backend is enabled,
+and `[java-infer]` a valid one with the Java backend (checked with Pants
+2.33.2), and a plugin can register options in any scope. A byte order mark at the start of a
+TOML file is skipped, as in Pants, and a CRLF line break in a multi-line
+string is read as a line feed. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
 way, or skips them past its limits, every dependency is unchecked
 (`jvmup stops: …`): the repositories or proxy it would fall back to
 could receive private coordinates. A list option of another shape in a
-config file (a string `.add`, an array with a number, a table with other
-keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
+config file (a string `.add`, an array with a number, an `[[array]]` of
+tables, a table with other keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
 the winning `[jvm].default_resolve` cannot be read, a `scala_artifact`
 without its own `resolve` is unchecked: its Scala version is not known.
 
@@ -519,6 +629,15 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   checked as a build dependency.
 * Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
   toolchain catalogs (their version comes from the toolchain).
+* `project.yaml`, `module.yaml` and templates are read as snakeyaml-engine
+  3.2 reads YAML, as `bleep.yaml` is ([Bleep](#bleep)). The toolchain
+  itself reads them with IntelliJ's YAML parser (checked with Kotlin
+  Toolchain 0.15.0), which recovers from syntax errors: it reads files
+  that are not valid YAML, such as an unclosed `[`, a list item on a
+  key's line (`dependencies: - g:a:v`) or a tab as indentation, and may
+  drop or join values to do so (`- g:a:v` with `x: y` on the next line,
+  indented under it, reads as the map `x: y` alone). jvmup stops with an
+  error on such a file instead of guessing what the toolchain read.
 
 ## Bleep
 
@@ -528,7 +647,25 @@ variants merged (one module per `project@cross`). `org::name:v`,
 Scala and platform suffixes bleep would use. `$version` is checked as
 `build.bleep:bleep-core_3`. Repositories come from `resolvers`;
 `github://`, `artifactregistry://` and `gitlab://` resolvers are searched
-at the HTTPS address bleep uses for them.
+at the HTTPS address bleep uses for them. `bleep.yaml` is read as
+snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
+`? key`, quoted scalars over lines, a key's `:` on its line and at most
+1024 characters after its start). So are tabs: a tab after a `-`, `?` or
+`:` indicator, or after the spaces that indent a value, is a blank
+(`-\tx` is a list item), but not before a list item or a key; a line of
+blanks with a tab is skipped, but not after a block scalar; and a tab
+before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
+on the next line, is not valid YAML). A list or map that starts on the
+`---` line is not valid YAML either. Nor is, as snakeyaml-engine reads
+YAML, a `...` before the document or with text after it, a line starting
+with `---` inside a plain scalar (`a`, then `---x`), a `-` or `?` before
+`,` or `]` in a flow collection (`[?]`, `[a: -]`), or a block scalar whose
+first lines are blank lines deeper than the next line, unless that line
+is at column 0. A flow node `? key` is an explicit key, a block scalar
+may start at the column of its key or `-`, and a scalar after an explicit
+key that has ended is its value (`? 'a'` then `  b` on the next line,
+`? a # c` then `  b`, `? 'a' b`). Anchors, aliases, tags and keys that
+are not scalars are not read.
 
 ## JeKa
 

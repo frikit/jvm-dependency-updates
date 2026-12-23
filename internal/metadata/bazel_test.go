@@ -1453,3 +1453,28 @@ func TestBazelVersionStopsAtTheTempRoot(t *testing.T) {
 		t.Errorf("version %q, stop %q, warning %q", v, stop, warning)
 	}
 }
+
+// Bazel reads always lines from 6.3; older releases skip them (checked
+// with Bazel 5.4.1, 6.0.0, 6.1.2 and 6.2.0, which run with an option they
+// do not know in an always line, and 6.5.0 and 7.0.2, which stop at it;
+// #171).
+func TestBazelOptionsAlwaysLines(t *testing.T) {
+	unsetEnv(t, "USE_BAZEL_FALLBACK_VERSION")
+	dir, home := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{".bazelrc": "always --lockfile_mode=error\ncommon --enable_bzlmod\n"})
+	for v, always := range map[string]bool{
+		"5.4.1": false, "5.x": false, "6.0.0": false, "6.2.1": false, "6.2.0rc1": false, "fork/6.1.0": false,
+		"6.3.0": true, "6.x": true, "7.0.2": true, "9.3.3": true, "latest": true, "a/b/c": true,
+		"0.29.1": false, "0.x": false, "": true,
+	} {
+		t.Setenv("USE_BAZEL_VERSION", v)
+		options, _, _ := BazelOptions(dir, home)
+		want := []string{"--enable_bzlmod"}
+		if always {
+			want = []string{"--lockfile_mode=error", "--enable_bzlmod"}
+		}
+		if !slices.Equal(options, want) {
+			t.Errorf("Bazel %s: %q, want %q", v, options, want)
+		}
+	}
+}

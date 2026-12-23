@@ -80,9 +80,23 @@ func TestExpandValues(t *testing.T) {
 		"nulls.yaml":  "repos:\n  - https://repo.example/m2\nother:\n",
 		"nulls2.yaml": "repos:\n  - https://repo.example/m2\nother: [~]\n",
 		"nulls.txt":   "null",
+		// Tabs, as Pants 2.33.2 reads them (#166).
+		"tabline.yaml": "- https://a.example/m2\n\t\n- https://b.example/m2\n",
+		"tabdash.yaml": "-\thttps://a.example/m2\n",
+		"tabflow.yaml": "repos: [https://a.example/m2\n \t/x]\n",
+		// Document markers, block scalars at their key's or dash's
+		// column, a ':' that ends a scalar's first line and a flow
+		// collection as a key, as Pants 2.33.2 reads them (#180).
+		"docend.yaml":   "...\n- https://a.example/m2\n",
+		"dotsend.yaml":  "- https://a.example/m2\n... x\n",
+		"blockkey.yaml": "url:\n|-\n  https://a.example/m2\nrepos:\n- https://a.example/m2\n-\n|-\n  https://b.example/m2\n",
+		"colon.yaml":    "url: https://a.example/m2:\n\n  x\n",
+		"flowkey.yaml":  "- [https://a.example/m2]: x\n",
+		"alias.yaml":    "url: https://a.example/m2\n*b\n",
+		"inline.yaml":   "url: a: https://a.example/m2\n",
 	})
 	scalar := func(v string) string {
-		s, found, err := expandScalar(root, v)
+		s, found, err := expandScalar(root, v, false)
 		switch {
 		case err != nil:
 			return "error: " + err.Error()
@@ -112,6 +126,10 @@ func TestExpandValues(t *testing.T) {
 		"@repos.yaml:strings": "error: Pants stops: @repos.yaml does not hold a string",
 		"@nulls.json:repos":   "error: Pants stops: @nulls.json holds a null, which Pants does not read",
 		"@nulls.txt:a":        "null",
+		"@blockkey.yaml:url":  "https://a.example/m2",
+		"@colon.yaml:url":     "error: Pants stops: @colon.yaml is not valid YAML",
+		"@alias.yaml:url":     "error: Pants stops: @alias.yaml is not valid YAML",
+		"@inline.yaml:url":    "error: Pants stops: @inline.yaml is not valid YAML",
 	} {
 		if got := scalar(in); got != want {
 			t.Errorf("scalar %s: %q, want %q", in, got, want)
@@ -152,6 +170,16 @@ func TestExpandValues(t *testing.T) {
 		// reason Pants stops for.
 		"@anchor.yaml:repos": "error: @anchor.yaml uses YAML that jvmup does not read (line 1: anchors are not supported)",
 		"@twodocs.yaml:a":    "error: Pants stops: @twodocs.yaml is not valid YAML",
+		// A tab line between block nodes, or right after a '-', fails in
+		// Pants; a tab before a line of a plain scalar deeper than its
+		// block is a blank.
+		"@tabline.yaml":        "error: Pants stops: @tabline.yaml is not valid YAML",
+		"@tabdash.yaml":        "error: Pants stops: @tabdash.yaml is not valid YAML",
+		"@tabflow.yaml:repos":  "=https://a.example/m2 /x",
+		"@docend.yaml":         "error: Pants stops: @docend.yaml is not valid YAML",
+		"@dotsend.yaml":        "error: Pants stops: @dotsend.yaml is not valid YAML",
+		"@blockkey.yaml:repos": "=https://a.example/m2,https://b.example/m2",
+		"@flowkey.yaml":        "error: Pants stops: @flowkey.yaml has a map key that is not a string at line 1, which Pants does not read",
 		// Pants stops at a list from a file with an item that is not a
 		// string (#51): fromfile.rs maps each item with FromVal.
 		"@repos.toml:repos":   "error: Pants stops: @repos.toml does not hold a list of strings",
@@ -262,6 +290,11 @@ func TestInterpolation(t *testing.T) {
 		{name: "an unknown placeholder in an array of tables",
 			toml: "[other]\nvalues = [{message = '%(missing)s'}]\n",
 			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
+		// Also in each table of an [[array]] of tables, not only the last
+		// (Pants 2.33.2, #122).
+		{name: "an unknown placeholder in an earlier table of an array of tables",
+			toml: "[coursier]\nrepos = ['https://a.example/m2']\n[[other.values]]\nmessage = '%(missing)s'\n[[other.values]]\nmessage = 'ok'\n",
+			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
 		{name: "an unknown placeholder in a nested array",
 			toml: "[other]\nvalues = [['a', ['%(missing)s']], 1]\n",
 			stop: "Pants stops: Unknown value for placeholder `missing` in config file pants.toml, section other, key values"},
@@ -308,6 +341,19 @@ func TestInterpolation(t *testing.T) {
 		{name: "an array default_resolve",
 			toml: "[jvm]\ndefault_resolve = ['a']\n",
 			stop: "Pants stops: pants.toml: Expected [jvm] default_resolve to be a string but given an array"},
+		// A quoted key keeps its dot: "repos.add" is not an edit of repos
+		// (#122; Pants then fails on the unknown option, which jvmup does
+		// not check).
+		{name: "a quoted key with a dot",
+			toml:  "[coursier]\nrepos = ['https://a.example/m2']\n\"repos.add\" = ['https://b.example/m2']\n",
+			repos: "https://a.example/m2"},
+		// An [[array]] of tables is an array of tables, not a table (Pants
+		// 2.33.2: "Expected repos to be an array of strings but given
+		// [{ add = [...] }] containing non-string item", #122).
+		{name: "an array of tables as a list option",
+			toml:  "[[coursier.repos]]\nadd = ['https://b.example/m2']\n",
+			repos: "https://maven-central.storage-download.googleapis.com/maven2,central",
+			stop:  "Pants stops: pants.toml: Expected repos to be an array of strings but given an array containing a non-string item"},
 		{name: "environment values are not interpolated",
 			toml:  "",
 			env:   map[string]string{"PANTS_COURSIER_JVM_OPTIONS": "-Dx=%(buildroot)s"},
@@ -883,6 +929,7 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		{"a compact map", "c.yaml", repos + "extra: [a: x]\n", "@c.yaml:repos", ok},
 		{"compact maps of every kind", "c.yaml", repos + "extra: [a: x, b, c: [1, 2], d: {e: f}, \"g\":h, i:j, 'k': l]\n", "@c.yaml:repos", ok},
 		{"a compact map over two lines", "c.yaml", repos + "extra: [a: x,\n  b: y]\n", "@c.yaml:repos", ok},
+		{"an explicit key", "c.yaml", repos + "extra: [? a : x]\n", "@c.yaml:repos", ok},
 		{"a quoted number key", "c.yaml", repos + "extra: [\"7\": x]\n", "@c.yaml:repos", ok},
 		{"a number key", "c.yaml", repos + "extra: [7: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
 		{"a boolean key", "c.yaml", repos + "extra: [true: x]\n", "@c.yaml:repos", stop("c.yaml", "has a map key that is not a string at line 3")},
@@ -896,9 +943,21 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 		{"a map in the list", "c.yaml", "repos: [https://repo.example/m2, \"a\":x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml does not hold a list of strings"},
 		{"a colon inside a scalar", "c.yaml", "repos: [https://repo.example/m2, a:x]\n", "@c.yaml:repos", ok + ",a:x"},
 		{"a map in a list without a trail", "c.yaml", "[a: x]\n", "@c.yaml", "error: Pants stops: @c.yaml does not hold a list of strings"},
+		// serde_yaml reads a key that is a list or a map, and Pants then
+		// stops (#152); an explicit key that is a scalar it reads.
+		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit list key in a flow map", "c.yaml", repos + "extra: {?[a]: x}\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit block list key", "c.yaml", repos + "? [a]\n: x\n", "@c.yaml:repos", "error: Pants stops: @c.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"a map key in a list without a trail", "c.yaml", "- https://repo.example/m2\n- {?[a]: x}\n", "@c.yaml", "error: Pants stops: @c.yaml has a map key that is not a string at line 2, which Pants does not read"},
+		{"an explicit block key", "c.yaml", repos + "? a\n: x\n", "@c.yaml:repos", ok},
+		// libyaml takes a '#' right after a token as a comment, and a
+		// comment ends a plain scalar (checked with Pants 2.33.2, #152).
+		{"a comment after a comma", "c.yaml", "[https://repo.example/m2,#c\n https://b.example/m2]\n", "@c.yaml", ok + ",https://b.example/m2"},
+		{"a comment after a quoted scalar", "c.yaml", "- \"https://repo.example/m2\"#c\n", "@c.yaml", ok},
+		{"a comment that ends a flow scalar", "c.yaml", "[https://repo.example/m2 # c\nhttps://b.example/m2]\n", "@c.yaml", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a comment line in a plain scalar", "c.yaml", "x: a\n  # c\n  b\n" + repos, "@c.yaml:repos", "error: Pants stops: @c.yaml is not valid YAML"},
+		{"a '%' in a quoted scalar over lines", "c.yaml", "[\"https://repo.example/\\\n%20m2\"]\n", "@c.yaml", "=https://repo.example/%20m2"},
 		// Pants reads these; jvmup does not.
-		{"a list key", "c.yaml", repos + "extra: [[a]: x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
-		{"an explicit key", "c.yaml", repos + "extra: [? a : x]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: complex keys are not supported)"},
 		{"an anchor", "c.yaml", repos + "extra: [key: &v text]\n", "@c.yaml:repos", "error: @c.yaml uses YAML that jvmup does not read (line 3: anchors are not supported)"},
 
 		{"a repeated nested key", "d.yaml", repos + "extra:\n  a: 1\n  a: 2\n", "@d.yaml:repos", ok},
@@ -941,8 +1000,9 @@ func TestFileCompactMapsAndRepeatedKeys(t *testing.T) {
 }
 
 // Empty YAML keys, and TOML that Pants fails on or reads deeper than
-// jvmup did (#108). Each case was run through Pants 2.33.2 (help-advanced
-// coursier with repos set to the value).
+// jvmup did (#108); keys, line breaks, flow scalars and text that Pants
+// reads otherwise (#122). Each case was run through Pants 2.33.2
+// (help-advanced coursier with repos set to the value).
 func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 	const repos = "repos:\n  - https://repo.example/m2\n"
 	const ok = "=https://repo.example/m2"
@@ -978,7 +1038,50 @@ func TestFileEmptyKeysAndTOMLRules(t *testing.T) {
 		{"a repeated table", "d.toml", tomlRepos + "[x]\n[x]\n", "@d.toml:repos", invalid("d.toml", "TOML")},
 		{"a control character", "d.toml", tomlRepos + "x = 'a\x01b'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
 		{"a control character in a comment", "d.toml", tomlRepos + "x = 1 # a\x7fb\n", "@d.toml:repos", invalid("d.toml", "TOML")},
-		{"text that is not UTF-8", "d.toml", tomlRepos + "x = 'a\xffb'\n", "@d.toml:repos", invalid("d.toml", "TOML")},
+		// Pants reads every @file as UTF-8 text first ("stream did not
+		// contain valid UTF-8").
+		{"text that is not UTF-8", "d.toml", tomlRepos + "x = 'a\xffb'\n", "@d.toml:repos", invalid("d.toml", "UTF-8")},
+		{"JSON that is not UTF-8", "d.json", `{"repos": ["https://repo.example/m2"], "x": "a` + "\xff" + `b"}`, "@d.json:repos", invalid("d.json", "UTF-8")},
+		{"a JSON list that is not UTF-8", "d.json", `["https://repo.example/m2` + "\xff" + `"]`, "@d.json", invalid("d.json", "UTF-8")},
+		{"a text file that is not UTF-8", "d.txt", "https://repo.example/m2\xff", "@d.txt", invalid("d.txt", "UTF-8")},
+
+		{"a dotted and a quoted key", "d.toml", "a.repos = ['https://repo.example/m2']\n\"a.repos\" = ['https://other.example/m2']\n", "@d.toml:a.repos", ok},
+		{"a quoted and a dotted key", "d.toml", "\"a.repos\" = ['https://other.example/m2']\na.repos = ['https://repo.example/m2']\n", "@d.toml:a.repos", ok},
+		{"a quoted key alone", "d.toml", "\"a.repos\" = ['https://other.example/m2']\n", "@d.toml:a.repos", "error: Pants stops: @d.toml has no value for a"},
+		{"a CRLF in a multi-line string", "d.toml", "repos = ['''https://repo.example/m2\r\nx''', \"\"\"y\r\nz\"\"\"]\n", "@d.toml:repos", ok + "\nx,y\nz"},
+		{"an array of tables", "d.toml", "[[repos]]\nurl = 'https://repo.example/m2'\n", "@d.toml:repos", "error: Pants stops: @d.toml does not hold a list of strings"},
+
+		// libyaml's rules, which serde_yaml follows and SnakeYAML does not.
+		{"a colon before a question mark", "e.yaml", "[https://repo.example/m2, a:?x]\n", "@e.yaml", invalid("e.yaml", "YAML")},
+		{"a colon before a comma", "e.yaml", repos + "extra: [a:, b]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a colon before a closing brace", "e.yaml", repos + "extra: {a:}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a blank and a colon before a bracket", "e.yaml", repos + "extra: [a :]\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow key split over lines", "e.yaml", repos + "extra: {a\n  : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a block key past 1024 bytes", "e.yaml", repos + strings.Repeat("a", 1025) + ": x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow key past 1024 bytes", "e.yaml", repos + "extra: {" + strings.Repeat("a", 1025) + ": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a block key of 1024 bytes", "e.yaml", repos + strings.Repeat("a", 1024) + ": x\n", "@e.yaml:repos", ok},
+		{"colons inside flow scalars", "e.yaml", "[https://repo.example/m2, a:b, a::b, a :b]\n", "@e.yaml", ok + ",a:b,a::b,a :b"},
+		{"a carriage return in a flow key", "e.yaml", repos + "extra: {a\r  : x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a NEL in a block key", "e.yaml", repos + "a\u0085b: x\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		// libyaml's other line breaks and explicit flow keys (#136).
+		{"an explicit flow key", "e.yaml", repos + "extra: {?a\n  : x}\n", "@e.yaml:repos", ok},
+		{"an explicit top-level key", "e.yaml", "{?repos: [https://repo.example/m2]}\n", "@e.yaml:repos", ok},
+		{"an empty explicit top-level key", "e.yaml", "{?: x, repos: [https://repo.example/m2]}\n", "@e.yaml:repos", ok},
+		{"an empty explicit nested key", "e.yaml", repos + "extra: {?: x}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit key without a value", "e.yaml", repos + "extra: {? a}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
+		{"an empty explicit key in a flow list", "e.yaml", repos + "extra: [\n?\n,]\n", "@e.yaml:repos", "error: Pants stops: @e.yaml has a map key that is not a string at line 3, which Pants does not read"},
+		{"an explicit key in a list of strings", "e.yaml", "[?a]\n", "@e.yaml", "error: Pants stops: @e.yaml does not hold a list of strings"},
+		{"a question mark as a value", "e.yaml", repos + "extra: {a: ?b}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"line breaks in flow scalars", "e.yaml", "[https://repo.example/m2, \"x\u0085y\", z\u2028w, a\u0085b, c\n\nd]\n", "@e.yaml", ok + ",x y,z\u2028w,a b,c\nd"},
+		{"quoted scalars over lines", "e.yaml", "- https://repo.example/m2\n- \"x\n  y\"\n- 'p\n\n  q'\n- \"r # s \\\n   t\"\n", "@e.yaml", ok + ",x y,p\nq,r # s t"},
+		{"quoted flow scalars over lines", "e.yaml", "[https://repo.example/m2, \"x\\\n\n y\", \"p\n # q r\", 's\n\n\n  t', \"u\\ \n v\"]\n", "@e.yaml", ok + ",x\ny,p # q r,s\n\nt,u  v"},
+		{"a quoted explicit key with a '#'", "e.yaml", repos + "extra: {?\"a # b\": x}\n", "@e.yaml:repos", ok},
+		{"a quoted flow key over lines", "e.yaml", repos + "extra: {\"a\n b\": x}\n", "@e.yaml:repos", invalid("e.yaml", "YAML")},
+		{"a flow list at the left margin", "e.yaml", "[https://repo.example/m2,\nb]\n", "@e.yaml", ok + ",b"},
+		{"other line breaks between items", "e.yaml", "- https://repo.example/m2\u0085- b\r- c\u2028  d\n", "@e.yaml", ok + ",b,c\u2028d"},
+		{"other line breaks in block scalars", "e.yaml", "- https://repo.example/m2\n- |\n  x\u2028  y\n- >\n  p\u0085  q\n", "@e.yaml", ok + ",x\u2028y\n,p q\n"},
+		{"a key with two colons", "e.yaml", repos + "extra: {a::b: s}\n", "@e.yaml:repos", ok},
+		{"a key with two colons and no value", "e.yaml", repos + "extra: {a::b}\n", "@e.yaml:repos", "error: Pants stops: @e.yaml holds a null, which Pants does not read"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()

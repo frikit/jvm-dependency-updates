@@ -226,7 +226,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.51.1
+VERSION=0.52.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -284,7 +284,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.51.2-0.20261223120000-abcdef123456`.
+`0.52.1-0.20261223120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1037,7 +1037,48 @@ as `fileOverride` are skipped.
   on Bazel 8.9.0). Before rules_jvm_external 6.1 the repositories of all
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
-* **WORKSPACE**: `maven_install`.
+* **WORKSPACE**: `maven_install`, in `WORKSPACE.bazel`, else `WORKSPACE`;
+  with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists (a
+  directory of either name counts as missing, as in Bazel). jvmup
+  reads them only when the Bazel version reads them: Bazel 7.0 and older
+  always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
+  `--enable_workspace` in the `.bazelrc` files, and 9 and later never (9
+  takes the option and ignores it). Bazel 7.0 and older stop at
+  `--enable_workspace`, an option they do not know (see below). When it skips a file
+  with `maven_install` rules, jvmup warns; with nothing else to check it
+  fails with the reason. Without a version in `.bazelversion` or
+  `USE_BAZEL_VERSION`, Bazelisk runs the latest Bazel, which reads no
+  `WORKSPACE`: set an older version there for one that does. For a Bazel
+  version jvmup cannot tell, it reads the file and warns (checked with
+  Bazel 6.5.0, 7.0.2, 7.1.2, 7.7.3, 8.0.0, 8.9.0, 9.0.0 and 9.3.3).
+* Bazel 6 reads `MODULE.bazel` only with `--enable_bzlmod` (or
+  `--experimental_enable_bzlmod`) in the `.bazelrc` files, off by
+  default, Bazel 5 only with `--experimental_enable_bzlmod`, and Bazel 4
+  and older never; without it jvmup reads only `WORKSPACE`, with a
+  warning (checked with Bazel 4.2.4, 5.4.1 and 6.5.0).
+* Bazel stops at an option of the `.bazelrc` files it does not know, and
+  so does jvmup, with Bazel's message, for the options it reads:
+  `--experimental_enable_bzlmod`, `--registry`,
+  `--check_direct_dependencies` and `--ignore_dev_dependency` are known
+  from Bazel 5.0, `--enable_bzlmod`, `--override_module`,
+  `--allow_yanked_versions` and `--check_bazel_compatibility` from 6.0,
+  `--lockfile_mode` from 6.2, `--enable_workspace` from 7.1 and
+  `--incompatible_use_plus_in_repo_names` from 7.3 (checked with Bazel
+  4.2.4, 5.4.1, 6.0.0, 6.1.2, 6.2.0, 7.0.2, 7.2.1 and 7.3.0). A Bazelisk
+  track such as `6.x` counts as its newest release; for a version jvmup
+  cannot tell, it does not stop.
+* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 8 and older do
+  not read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
+  With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
+  8), Bazel stops, and so does every lookup. Bazel 9 takes the option and
+  reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot
+  tell, it reads `MODULE.bazel` and warns (checked with Bazel 7.3.0,
+  7.7.3, 8.9.0, 9.0.0 and 9.3.3).
+* jvmup sees the options of the `.bazelrc` files (and, from Bazel 9, of
+  the files `BAZELRC` names), not those given on the `bazel` command line,
+  which it never runs: put options such as `--enable_workspace` or
+  `--lockfile_mode` that the build needs in a `.bazelrc` file (a
+  `try-import`ed `user.bazelrc` too).
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.
@@ -1062,8 +1103,9 @@ files. `scala_artifact` gets the Scala suffix from
 Options are read as Pants 2.34 layers them, a later source editing the
 lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
 names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
-(unless `[GLOBAL] pantsrc = false`; `pantsrc_files` and
-`PANTS_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
+(unless `[GLOBAL] pantsrc = false`, or `PANTS_PANTSRC` or
+`PANTS_GLOBAL_PANTSRC`, which wins; `pantsrc_files`,
+`PANTS_PANTSRC_FILES` and `PANTS_GLOBAL_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
 `PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
 `PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `['…']`
 replaces the list, and `+['…'],-['…']` edits it (each edit with its `+`
@@ -1110,8 +1152,10 @@ file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
 `@path:a.b` takes the value at `a.b` in a JSON, YAML or TOML file (the
-trail starts at the last `:`, as in Pants). A file Pants cannot use for an
-option jvmup reads stops Pants too, with the same result. This includes
+trail starts at the last `:`, as in Pants; in TOML it names the dotted key
+`a.b`, not a quoted key `"a.b"`). A file Pants cannot use for an
+option jvmup reads stops Pants too, with the same result. So does a file
+of any type that is not UTF-8 (checked with Pants 2.33.2). This includes
 a list at a trail with an item that is not a string (a
 number, a boolean, or in YAML an unquoted `7`, `true` or `1.5`), and a
 file with a trail, or read as a dict, that holds a `null` anywhere. Such a
@@ -1127,10 +1171,50 @@ Pants refuses under a key that a later entry replaces still stops Pants
 YAML list read without a trail takes every item as a string, as
 Pants' YAML reader does. A YAML map key that is empty (`{: x}`, `: x`)
 and a flow scalar that starts with `:` (`[:x]`) are not valid YAML, as in
-Pants; a quoted empty key (`{'': x}`) is read. YAML that Pants
-reads and jvmup does not (anchors, aliases, tags, complex keys such as
-`? key` or `[[a]: x]`) is skipped with a
-warning instead. TOML files (`pants.toml`, the rc files, the files
+Pants; a quoted empty key (`{'': x}`) is read. Pants reads YAML with
+libyaml, which also refuses, in a flow collection, a `:` inside a plain
+scalar followed by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`; `[a:b]`
+and `{a::b: x}` are read), a key whose `:` is on a later line, and
+a key whose `:` comes more than 1024 bytes after its start: jvmup does the
+same (checked with Pants 2.33.2, whose libyaml port counts bytes there;
+PyYAML's libyaml counts characters). libyaml takes a carriage return, NEL,
+LS and PS as line breaks everywhere, as it does the line feed: a scalar
+folded over lines takes a space for one (`[a<NEL>b]` is `a b`) but keeps
+an LS or PS, and a line feed for each blank line between (`[a`, a blank
+line, `b]` is `a` and `b` on two lines). A quoted scalar or a flow
+collection may go on over lines at any indentation, and a flow node that
+starts with `?` is an explicit key (`{?a: x}`, `[? a]`), whose `:` may be
+on a later line or past 1024 bytes; a `?` elsewhere in a flow collection
+(`{a: ?b}`) is not valid YAML. jvmup reads these as Pants does (checked
+with Pants 2.33.2). So it does (checked with Pants 2.33.2 and libyaml
+0.2.5) with a `#` right after a token that is not a plain
+scalar, which starts a comment (`[a,#c`, `"a"#c`, `[a]#c`, `{?#c`,
+`|#c`), with a comment that ends a plain scalar, after which the scalar
+does not go on (`[a # c` then `b]` on the next line, or a comment line
+inside a scalar folded over lines, are not valid YAML), with a `%` at
+column 0 inside a scalar that goes on over lines (text, not a directive),
+with a document that is a plain scalar going on at column 0, with tabs
+(a tab before a line of a plain scalar is a blank, but not at a column of
+the block the scalar is in: `k: [a`, then a tab and `b]` on the next line,
+is not valid YAML; a tab where a block scalar's indentation is expected,
+right after a `-`, `?` or explicit `:` (`-\tx`), or on a line of blanks or
+a comment that no plain scalar goes on over, is not valid YAML; a tab
+between a quoted key and its `:` is a blank), with a list item on a key's
+line (`'s': - x`) or on the `---` line (`--- - x`, `--- a: b`), not
+valid YAML, and with block scalars: `|+` keeps
+the blank lines at its end, the blanks past the indentation of a blank
+line are text, and at the end of the file without a line break no line
+break is added. A block scalar may start at the column of its key or
+`-` (`url:`, then `|-` on the next line). A `...` line at column 0 ends
+the YAML document, also inside a quoted scalar or a flow collection: text
+after it, or a `...` before the document starts, is not valid YAML, nor
+is a `:` that ends the first line of a scalar going on over lines
+(`url: a:`, a blank line, then `  b`). An explicit key in a block map
+(`? key`, then `: value`) is read. A map key that is a list or a map
+(`[[a]: x]`, `{?[a]: x}`, `? [a]`, `- [a]: x`) stops Pants, whose values
+have string keys only: jvmup stops the lookups too (checked with Pants
+2.33.2). YAML that Pants reads and jvmup does not (anchors,
+aliases, tags) is skipped with a warning instead. TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
 2.33 reads them: an escape TOML 1.0 does not have, such as TOML 1.1's
 `\e` and `\xHH` or `\q`, makes the file invalid. So do a key or table
@@ -1138,16 +1222,42 @@ defined twice (`a = 1` then `a = 2`, `[x]` twice, `[x.a]` after the
 dotted key `x.a.b`), a control character other than tab in a string,
 comment or bare value (a carriage return only before a line feed), and text that is
 not UTF-8, and arrays and inline tables nested 80 deep or a key or table
-name of 80 parts (79 are read). Pants then fails: jvmup
+name of 80 parts (79 are read), and at the top of a config file (not an
+`@file`) a value that is not a table (`x = 1`, `[[x]]`: Pants expects
+"tables per section"; jvmup's message does not name the key, which may
+hold a password). Pants then fails: jvmup
 fails on `pants.toml` and an rc file, and stops the lookups for another
-file (checked with Pants 2.33.2). A byte order mark at the start of a
-TOML file is skipped, as in Pants. When jvmup cannot read `[coursier].repos`,
+file (checked with Pants 2.33.2). Pants also checks every config file
+after it reads the options, unless `[GLOBAL] verify_config` is false (in
+any config file, `[DEFAULT]`, `PANTS_VERIFY_CONFIG` or
+`PANTS_GLOBAL_VERIFY_CONFIG`, which wins), and fails on a table that is
+not a known scope or an option its scope does not have. A
+`verify_config` that is neither true nor false (`7`, `" false "`) stops
+the lookups, as Pants fails on it. A JSON, YAML or TOML `@file` boolean
+there is the value (`verify_config = "@v.json:check"` with `{"check":
+true}` keeps the check on), and a number, list or dict stops the lookups,
+as Pants fails on it ("Expected value of type bool"; checked with Pants
+2.33.2); so it is for `[GLOBAL] pantsrc`, which also stops the lookups
+when it is neither true nor false (`"yes"`, `" false "`).
+Which scopes and options exist depends on the Pants version, its backends
+and plugins (which may add options to any scope), so jvmup stops the
+lookups only at a table name no scope can have: `[pants]`, or one with a
+character other than `a-z`, `0-9`, `_` and single dashes between them
+(`[Coursier]`, `["coursier.repos"]`, `Coursier.repos = …`; checked with
+Pants 2.33.2). Other unknown tables (`[x]`, `x = {}`, `[x.y]`,
+`[[GLOBAL.x]]`, `a.b = 1`) and options (`Invalid option 'x' under
+[coursier]`) are not checked: the files do not tell which exist. Even
+`[coursier]` is an invalid table name when no JVM backend is enabled,
+and `[java-infer]` a valid one with the Java backend (checked with Pants
+2.33.2), and a plugin can register options in any scope. A byte order mark at the start of a
+TOML file is skipped, as in Pants, and a CRLF line break in a multi-line
+string is read as a line feed. When jvmup cannot read `[coursier].repos`,
 `[coursier].jvm_options` or `[GLOBAL].pantsrc_files` (or `pantsrc`) that
 way, or skips them past its limits, every dependency is unchecked
 (`jvmup stops: …`): the repositories or proxy it would fall back to
 could receive private coordinates. A list option of another shape in a
-config file (a string `.add`, an array with a number, a table with other
-keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
+config file (a string `.add`, an array with a number, an `[[array]]` of
+tables, a table with other keys than `add` and `remove`) stops Pants, as its `config.rs` does. When
 the winning `[jvm].default_resolve` cannot be read, a `scala_artifact`
 without its own `resolve` is unchecked: its Scala version is not known.
 
@@ -1177,6 +1287,15 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   checked as a build dependency.
 * Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
   toolchain catalogs (their version comes from the toolchain).
+* `project.yaml`, `module.yaml` and templates are read as snakeyaml-engine
+  3.2 reads YAML, as `bleep.yaml` is ([Bleep](#bleep)). The toolchain
+  itself reads them with IntelliJ's YAML parser (checked with Kotlin
+  Toolchain 0.15.0), which recovers from syntax errors: it reads files
+  that are not valid YAML, such as an unclosed `[`, a list item on a
+  key's line (`dependencies: - g:a:v`) or a tab as indentation, and may
+  drop or join values to do so (`- g:a:v` with `x: y` on the next line,
+  indented under it, reads as the map `x: y` alone). jvmup stops with an
+  error on such a file instead of guessing what the toolchain read.
 
 ## Bleep
 
@@ -1186,7 +1305,25 @@ variants merged (one module per `project@cross`). `org::name:v`,
 Scala and platform suffixes bleep would use. `$version` is checked as
 `build.bleep:bleep-core_3`. Repositories come from `resolvers`;
 `github://`, `artifactregistry://` and `gitlab://` resolvers are searched
-at the HTTPS address bleep uses for them.
+at the HTTPS address bleep uses for them. `bleep.yaml` is read as
+snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
+`? key`, quoted scalars over lines, a key's `:` on its line and at most
+1024 characters after its start). So are tabs: a tab after a `-`, `?` or
+`:` indicator, or after the spaces that indent a value, is a blank
+(`-\tx` is a list item), but not before a list item or a key; a line of
+blanks with a tab is skipped, but not after a block scalar; and a tab
+before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
+on the next line, is not valid YAML). A list or map that starts on the
+`---` line is not valid YAML either. Nor is, as snakeyaml-engine reads
+YAML, a `...` before the document or with text after it, a line starting
+with `---` inside a plain scalar (`a`, then `---x`), a `-` or `?` before
+`,` or `]` in a flow collection (`[?]`, `[a: -]`), or a block scalar whose
+first lines are blank lines deeper than the next line, unless that line
+is at column 0. A flow node `? key` is an explicit key, a block scalar
+may start at the column of its key or `-`, and a scalar after an explicit
+key that has ended is its value (`? 'a'` then `  b` on the next line,
+`? a # c` then `  b`, `? 'a' b`). Anchors, aliases, tags and keys that
+are not scalars are not read.
 
 ## JeKa
 
@@ -4032,7 +4169,9 @@ repository rule, which Bazel builds from its own environment and the
   and a known Bazel before 8.7 skips the line (`7.x` too: 7.7.3, the
   latest 7, ignores it).
 * Their `always`, `common` and `build` lines apply, in that order across
-  the files (so a workspace `build` line wins over a home `common` one),
+  the files (so a workspace `build` line wins over a home `common` one;
+  Bazel before 6.3 skips the `always` lines, checked with 5.4.1, 6.0.0,
+  6.1.2, 6.2.0, 6.5.0 and 7.0.2),
   each in file order, with `--config=name` expanding the `common:name`
   and then the `build:name` lines where it stands, as often as it is
   named. `fetch` and `sync` lines do not apply to a build, and a line with
@@ -4160,11 +4299,103 @@ checked with 7.1.2: `common --ignore_dev_dependency` makes the lock file
 `yes`, `y` or `1` in any case). With `--lockfile_mode=error` Bazel 7.0 and
 7.1 stop at such a lock file, also when an override sets the
 rules_jvm_external version, and so does every lookup, with Bazel's
-message; with `--lockfile_mode=off` jvmup does not read the lock file.
+message; with `--lockfile_mode=off` jvmup does not use the lock file.
+Bazel 6 reads the lock file only with `--enable_bzlmod` and
+`--lockfile_mode=update` or `error` (`off` is its default, but in 6.3.0):
+6.4 to 6.6 read schema 3 as 7.0 does, and name it "Lock file" in their
+messages (checked with 6.5.0); 6.0 and 6.1 have none, and 6.2 and 6.3
+read any schema, which jvmup does not model: it warns and takes the
+`bazel_dep`. Bazel 5 and older have no lock file either (Bazel 5.4.1
+ignores even a broken one).
 Each Bazel release reads only the lock file schema of its own
 (`lockFileVersion`: 3 for 7.0, 6 for 7.1, up to 28 for 9.3): Bazel does
 not use another, and with `--lockfile_mode=error` it stops at one, as
-every lookup does then. jvmup knows the schema of each release from 7.0
+every lookup does then. With `--incompatible_use_plus_in_repo_names` in
+the `.bazelrc` files, Bazel 7.3.1 to 7.7 read the schema after their own
+(14, not 13, for 7.7; 7.3.0 and Bazel 8 do not; checked with 7.3.0,
+7.3.1, 7.7.3 and 8.9.0). Bazel 8.8, 8.9 and 9.3 also take a file of their
+own schema for another when a repository its module extensions generate
+has no `repoRuleId`, or when it holds no JSON value (checked with 8.8.0,
+8.9.0, 9.2.0 and 9.3.3). jvmup checks a file of the schema of Bazel 7.2
+to 9.3 as that release reads it (for a track, its newest release;
+checked with 7.2.1, 7.7.3, 8.0.0, 8.4.2, 8.7.0, 8.9.0, 9.1.0 and 9.3.3). They stop at a file
+with a null module extension or repository, or a module extension
+without `generatedRepoSpecs`, and at a top-level `lockFileVersion` that
+is not an `int` in any of its occurrences. They also stop at a map in it
+(`moduleExtensions`, an extension's eval factors, `generatedRepoSpecs`,
+`selectedYankedVersions`, and where the release reads them `facts`
+from 8.5, `factsVersions` in 8.8, 8.9 and from 9.2, and
+`recordedFileInputs`, `recordedDirentsInputs` and `envVariables` in 7.2
+to 8.7) that names a key twice (as Bazel compares keys: `@@//:a.bzl` is
+`//:a.bzl`, and from 7.3 a version's build metadata does not count)
+unless its first value was `null`, or holds `null` (other than in
+`envVariables`), at a module extension without `bzlTransitiveDigest`,
+`usagesDigest`, `recordedInputs` (from 8.8 and 9.0) or the three maps
+above (7.2 to 8.7), at a digest that is not Base64, at a 7.x repository
+without `ruleClassName` or `attributes`, at a null `repoRuleId` (8.0 and
+later) or one whose `.bzl` file is no label, and at a value of the wrong
+JSON type: a map, extension or repository that is no object, a string
+that is an object or array (or `null` or a boolean, from 8.8 and 9.0), a
+`recordedInputs` that is no array, a `recordedRepoMappingEntries` that is
+no array of a row, column and value (or names a row and column twice),
+`moduleExtensionMetadata`, `attributes` or a `facts` value that are no
+object, a `factsVersions` value that is no `int`. Bazel crashes (an
+internal error, which it does not catch) at a key it cannot read: an
+extension ID in `moduleExtensions`, `facts` or `factsVersions` without
+`%`, whose `.bzl` file is no canonical label (with a `~` in its
+repository name from 8.0, a `+` in 7.2) or whose isolation key is no
+module and usage, and a module in `selectedYankedVersions` without `@` or
+with a version Bazel cannot parse; jvmup stops with that. Bazel before
+7.6, and 8.0 and 8.1, stop instead at a version number beyond Java's
+`int`, which later releases read up to an unsigned `long`. jvmup does not
+check the syntax of recorded inputs or attribute values, a non-ASCII
+character in a label (which Bazel before 9 refuses in part), nor a map
+written as an array of pairs, which Gson also reads; nor does it check
+schemas 3 and 6 (Bazel 7.0 and 7.1) or Bazel 6. Bazel takes `lockFileVersion` from the file's
+text, as jvmup does: the first `"lockFileVersion":`
+followed by digits anywhere in the file, also in a nested object, with
+no space before the colon; without one it is -1. It parses the JSON only
+when that is its own schema, and stops at a file it cannot parse then,
+such as a merge conflict or a cut-off file, or at a `lockFileVersion`
+beyond Java's `int` range (the first match, or the top-level field),
+in every `--lockfile_mode` in which it reads
+the file: jvmup stops with it, and so does every lookup. Bazel 6.4 to
+7.1 crash at a first match beyond the `int` range instead (checked with
+6.5.0, 7.0.2 and 7.1.2). With
+`--lockfile_mode=off` Bazel 7.0, 7.1 and 9.3 or later do not read the
+file, while 7.2 to 9.2 do (checked with Bazel 7.0.2, 7.1.2, 7.2.1,
+7.7.3, 8.9.0, 9.2.0 and 9.3.3). They check registry files against its
+`registryFileHashes` as with `update`, and stop at a wrong hash, but
+never update it (checked with 7.7.3 and 8.9.0 and a local HTTP
+registry), so jvmup does not take the rules_jvm_external version it
+records. With `--noenable_bzlmod` in the
+`.bazelrc` files Bazel 7 and 8 do not read it, while 9.0 and later do
+(checked with 7.1.2, 7.7.3, 8.9.0, 9.0.0 and 9.3.3); when jvmup cannot
+tell the Bazel version, `--lockfile_mode=error` then gives a warning, not
+a stop.
+jvmup parses the file as Bazel's Gson parser does (checked with Bazel
+7.7.3, 8.9.0 and 9.3.3): a byte order mark at the start, comments (`//`,
+`#`, `/* */`), unquoted or single-quoted names and strings, `=` or `=>`
+after a name, `;` between members or elements, a missing array element
+and control characters in strings pass. Bazel stops at anything but
+whitespace after the top-level object, at a top-level value that is no
+object, at a `registryFileHashes` that names a URL twice or holds `null`,
+and at a top-level `lockFileVersion` that Gson does not read as an `int`
+(a quoted `" 28 "` it does read, and so are the decimal digits of other
+scripts, such as `"٢٨"` or `"２８"`, but not those beyond the Basic
+Multilingual Plane, such as `"𝟐𝟖"`; checked with 7.7.3 and 9.3.3). Bazel
+7.2 and later crash at a `registryFileHashes` value that is neither 64
+hexadecimal digits, in any case, nor `"not found"`, also with
+`--lockfile_mode=off` where they read the file; Bazel 7.0 and 7.1 skip
+the field (checked with 7.1.2, 7.7.3, 8.0.0, 8.9.0 and 9.3.3). jvmup stops
+with that, and a `source.json` recorded as `"not found"` names no
+selected version. A file with no JSON value, only comments
+or `null`, crashes the releases without the check above in every mode in
+which they read it (checked with 7.0.2, 7.1.2, 7.7.3, 8.7.0 and 9.2.0):
+jvmup stops with that. Other values of the wrong type in the fields jvmup
+reads make jvmup warn that it cannot read the file and take the
+`bazel_dep`.
+jvmup knows the schema of each release from 6.0
 to 9.3; with `--lockfile_mode=error` and no exact version in
 `.bazelversion` or `USE_BAZEL_VERSION`, every lookup fails (from 0.17.0).
 Without an exact version and without `--lockfile_mode=error`, jvmup
@@ -4173,7 +4404,9 @@ selector can mean reads: one without `lockFileVersion`, or, for a
 Bazelisk track `N.x` or `N.*`, one of an older schema than the newest
 release of Bazel N that jvmup knows, and for `latest` or no version at
 all, than the newest release jvmup knows (`bazelbuild/` before a version
-is Bazel's own, as for Bazelisk). For another it keeps the lock file's
+is Bazel's own, as for Bazelisk); and for a lock file it cannot parse,
+which Bazel stops at when the schema is its own. For
+another it keeps the lock file's
 version and, when that is above the `bazel_dep`, warns that it cannot
 tell whether Bazel reads the lock file.
 `jvmup export` records each of these lock file stops in the model as
@@ -5400,7 +5633,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.51.1
+          VERSION: 0.52.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -5465,8 +5698,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.51.1/jvmup_0.51.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.51.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.51.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.52.0/jvmup_0.52.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.52.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.52.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -5552,7 +5785,7 @@ easiest way to see real examples.
 | `toolVersion` | no | the build tool's version. With `"tool": "maven"` it is the Maven version the build runs, and Maven plugin updates that need a newer one are labelled ([version rules](../version-rules.md#maven-version-of-plugin-updates)); the Maven exporter sets it since 0.6.0. With `--command` it is the version of that Maven, never the wrapper's. When Maven cannot start, it is the wrapper's version, or absent when no wrapper runs the build. With `"tool": "mill"` it is the version the build pins, else the one `mill --version` reports; it decides how held-back Mill credentials are sent ([Mill](../repositories-and-credentials.md#credentials-mill-resolves)). With `"tool": "sbt"` it decides which Scala library updates are labelled with the Scala version they need ([version rules](../version-rules.md#scala-version-of-library-updates)). |
 | `bazelResolver` | no | with `"tool": "bazel"`, the resolver of the build's `maven.install` tags: `coursier`, `maven` or `gradle`. It decides whether coursier's credentials are held back until a 401 and may go over HTTP (coursier) or stay HTTPS-only (the others), and which proxies and mirrors apply. A model without it keeps coursier's credentials HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `rulesJvmExternal` | no | with `"tool": "bazel"`, the rules_jvm_external version the build names (`bazel_dep`, an override, the lock file, or `WORKSPACE`). It decides which proxies, mirrors and retries the lookups follow, as for `jvmup check`: before 6.8 coursier runs in `JAVA_HOME`'s JDK (or the `java` on `PATH`), whose `net.properties` may name a proxy. A model without it takes the latest version. Not a secret; `jvmup export` writes it. |
-| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
+| `stop` | no | why the build tool stops before it resolves anything, for a reason the exporter found in the build's files: with `"tool": "bazel"`, a `MODULE.bazel.lock` that Bazel refuses with `--lockfile_mode=error`, or one of its own schema that it cannot parse or crashes at, or Bzlmod and WORKSPACE both turned off in the `.bazelrc` files, or an option in them that the Bazel version does not know, in Bazel's words. `jvmup check --model` reports it once in the report's `errors` and leaves every dependency unchecked with it, BOM-managed ones too, without looking anything up, as the check that exported it did. Not a secret; `jvmup export` writes it; a model from an older jvmup has none. |
 | `coursierVersion` | no | with `"tool": "pants"`, the coursier the build runs: `[coursier].version` without its `v`, else the default of its Pants version (2.0.13 from Pants 2.6, 2.0.16-169-g194ebc55c from 2.9, 2.1.0-M5-18-gfebf9838c from 2.12, 2.1.6 from 2.18, 2.1.24 from 2.31; checked up to 2.34). It decides how the lookups retry and whether coursier's credentials may go over HTTP (before 2.1.27). A model without it keeps them HTTPS-only. Not a secret; `jvmup export` writes it. |
 | `root` | no | absolute build directory; with `"tool": "gradle"`, its `gradle.properties` is a [credentials source](../repositories-and-credentials.md#5-gradle-properties) |
 | `modules` | yes | list of modules (sub-projects); may be empty |
@@ -5818,7 +6051,7 @@ Every exporter is "zero-install": nothing is added to the user's build files.
 | Tool | How it reads the build |
 |---|---|
 | sbt | `sbt --server --batch -Dsbt.server.autostart=false --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The injected file adds an AutoPlugin source directory to the meta-build and a source generator that bakes the meta-build's own plugins and resolvers (base64 JSON) into it, so one run exports both the build and its plugins. The meta-build `target` is redirected to the temp dir, one folder per build (named by the SHA-256 of the build's canonical path): a `ProjectRef` to another build loads that build's meta-build too, each with the injected plugin, so each build keeps its own JSON in a `jvmupMeta` build setting and the command reads the root build's. `--server` is required for sbt 2 runners. A project whose `crossScalaVersions` lists other Scala versions is also exported at each of them (`crossBuilds`): like `++`, the command re-evaluates the settings once per other Scala version with `scalaVersion` set for the projects that list it, and reads `libraryDependencies` again. Nothing is resolved or compiled. If that evaluation fails, each project is tried alone; a project that still fails keeps only its current Scala version, with a warning. The command also runs `allCredentials` for each project and writes the host, realm, user and password of each entry to `credentials.json`, which jvmup creates empty with mode 0600 next to the model; jvmup puts them in the project's `Build` (never encoded), matched by host. Each project's own `credentials`, in order, go the same way to `project-credentials.json`, for the scalafmt lookups of sbt-scalafmt before 2.6. The JVM's proxy system properties go the same way to `proxy.json`; see [proxies](repositories-and-credentials.md#proxies). All three are asked for with `jvmup export` too, which keeps none of them, so that they are masked in sbt's output: it is held in jvmup's temp dir until they are read. A run that ends with `credentials.json` still empty (the build failed to load, or sbt was stopped) reported nothing: jvmup then masks what the build definition reads by name; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). The model JSON also carries the meta-build's `play.core.PlayVersion` constants and the modules of `play.sbt.PlayImport`'s components, which the plugin reads by reflection, and the twirl-api version that sbt-twirl on the meta-build sets by default; each project's base folder, its Play and Twirl AutoPlugins and sbt-twirl's `twirlVersion`; and each other build's folder and meta-build JSON. jvmup reads each build's sources for the version of each dependency and marks those that follow Play's or Twirl's plugin as managed by it ([Play](supported-builds.md#versions-from-plays-sbt-plugin)). |
-| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (in one `{a,b}` selector; on Windows, for a Mill whose version is not known, in one run per task name, see below). Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so when the Mill that runs is 1.0.x, or may be (its version is not known), the `//|` header of `build.mill` is read instead, with `$MILL_VERSION` that Mill's version (when it is not known, a pin of 1.0.x; with a later pin, or none, a header that uses `$MILL_VERSION` is not read). Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded); `jvmup export` asks for them too and keeps none, so that they are masked in Mill's output, which is held in jvmup's temp dir, one file a run, until the plugin has reported them. A Mill run that fails or is stopped before the plugin reports reported nothing: jvmup then masks what the build files read by name, with the system properties of `mill-jvm-opts` and `mill-opts` after the launcher's `${VAR}` interpolation; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs, by the version of the Mill that runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION`, else the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `./mill --version`; with a `mill` on `PATH` or `--command`, what its `--version` reports, as Homebrew's launcher ignores the pin, else the pin (which then does not choose the flag below: that command may run another Mill, as with `MILL_VERSION=0.12.17` and the build's `mill-opts` `--no-daemon`, where Mill 0.12 fails the probe and the pin's `--no-daemon` would start its server). The project's `ToolVersion`, which the lookups' credentials and retries follow, is that version too; the `mill-dist` row keeps the pinned version. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. Every Mill command runs without a daemon: `--no-daemon` comes first (the launchers keep only a first flag in front, and Mill 1.0 reads it only there), or `-i`, `--interactive` or `--no-server` when the build's `mill-opts` (`.mill-opts`, `.config/mill-opts`, the build header) already has it, since Mill stops when given two different ones (on Windows the flag follows `--ticker false` instead: when a flag comes first, `mill.bat` reads the other arguments again with `for /f`, where cmd.exe turns the commas of a `{a,b}` selector into spaces; Mill 1.0.5 and later read it there, and Mill 1.0.0 to 1.0.4, which do not, run with their daemon), and the version probe is `mill -i --version`, since `-i` means the same in Mill 0.11 to 1.x while Mill 0.x does not know `--no-daemon` (it would start its server to run it as a task); a Mill whose version is not known (the probe failed and nothing pins it, or the probe of a `mill` on `PATH` or `--command` failed) gets `-i` for every command for the same reason, or the build's own `--interactive` or `--no-server`, which Mill 0.x reads too, but never the build's `--no-daemon`: Mill 0.12 puts its `mill-opts` in front of the command line and starts its server unless the first flag on the command line is `-i`, `--interactive` or `--no-server`. Mill 1.x refuses `-i` next to a `--no-daemon` of `mill-opts` ("Only one of -i/--interactive, --no-daemon or ...") before it runs anything, and the command then runs again with `--no-daemon`, as do the export's later commands, without a refused launch each. On Windows the flag stays first for such a Mill, and the `showNamed` runs hold no comma: one per task name, `__.mvnDeps` and so on, or the task's path when it is the only one of its name (space-separated selectors do not do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0 shows only the first). So jvmup leaves no Mill process behind (a plain `--version` starts one too), and a daemon the user runs in the project is neither used nor stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every process of the Mill command, the JVM the launcher starts included, which would otherwise run on and hold the lock on `out` until its task ended: Mill runs in a process group of its own (on Windows, `taskkill /T` ends its process tree), and the export fails rather than going on to a fallback. That holds too for a cancel during the version probe, and for one that comes after the launcher has exited while a process it started still holds its output; on Windows that process is not stopped then, since `taskkill /T` no longer finds the tree of a launcher that has exited. |
+| Mill | `mill resolve __` lists existing tasks, then `mill showNamed <exact task paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`, `scalaVersion`, `repositories` and `platformSuffix` as JSON (in one `{a,b}` selector, where a cross segment that holds a comma, as Mill 1.0.x names a cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every value of that cross module, since Mill splits the path at that comma; on Windows, for a Mill whose version is not known, in one run per task name, see below). Build plugins and the meta-build's `repositories` come from `mill --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show values set in the build header there, so when the Mill that runs is 1.0.x, or may be (its version is not known), the `//|` header of `build.mill` is read instead, with `$MILL_VERSION` that Mill's version (when it is not known, a pin of 1.0.x; with a later pin, or none, a header that uses `$MILL_VERSION` is not read). Each module's `repositoriesTask` is an anonymous task that `mill show` cannot read, so a third run, `mill --no-daemon --import mvn:jvmup:jvmup-mill:<hash> jvmup.MillRepositories/write`, loads jvmup's plugin (`internal/extract/mill/assets/jvmup-mill.jar`, built from `MillRepositories.scala` next to it by `scripts/build-mill-plugin.sh`) from a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for that run. The plugin evaluates `repositoriesTask` per module (and, for the meta-build, its `repositories` followed by the defaults a module of its own reads), takes the temporary repository out, puts back the coursier defaults it hid, and writes the repositories and their coursier `Authentication` to a 0600 file in jvmup's temp dir; the credentials go to the project's `Build` (never encoded); `jvmup export` asks for them too and keeps none, so that they are masked in Mill's output, which is held in jvmup's temp dir, one file a run, until the plugin has reported them. A Mill run that fails or is stopped before the plugin reports reported nothing: jvmup then masks what the build files read by name, with the system properties of `mill-jvm-opts` and `mill-opts` after the launcher's `${VAR}` interpolation; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). If the plugin fails, the `repositories` tasks are used, with a warning, and the modules get `repositoriesIncomplete`, so what those lack is unchecked rather than missing; see [credentials Mill resolves](repositories-and-credentials.md#credentials-mill-resolves). The plugin also writes Mill's default repositories alone, which Mill resolves its own jars and scalafmt from: Mill itself, checked as `com.lihaoyi:mill-dist`, and scalafmt go to a module `mill` with those (`(mill)`, and `(mill-build)` for the meta-build, when the build has a module of that name). With the credentials it also writes the proxy system properties of the JVM it runs in, `java.home` included, which jvmup uses as for Gradle and sbt. Mill below 1.0 is refused before anything runs, by the version of the Mill that runs: with the project's `./mill` or `mill.bat`, `MILL_VERSION`, else the version pinned in `.mill-version`, `.config/mill-version` or the `//| mill-version:` header (the launcher's order), else `./mill --version`; with a `mill` on `PATH` or `--command`, what its `--version` reports, as Homebrew's launcher ignores the pin, else the pin (which then does not choose the flag below: that command may run another Mill, as with `MILL_VERSION=0.12.17` and the build's `mill-opts` `--no-daemon`, where Mill 0.12 fails the probe and the pin's `--no-daemon` would start its server). The project's `ToolVersion`, which the lookups' credentials and retries follow, is that version too; the `mill-dist` row keeps the pinned version. A `build.mill.scala` or `build.sc` build is refused unless that version is 1.0.x, since later versions read only `build.mill`. Every Mill command runs without a daemon: `--no-daemon` comes first (the launchers keep only a first flag in front, and Mill 1.0 reads it only there), or `-i`, `--interactive` or `--no-server` when the build's `mill-opts` (`.mill-opts`, `.config/mill-opts`, the build header) already has it, since Mill stops when given two different ones (on Windows the flag follows `--ticker false` instead: when a flag comes first, `mill.bat` reads the other arguments again with `for /f`, where cmd.exe turns the commas of a `{a,b}` selector into spaces; Mill 1.0.5 and later read it there, and Mill 1.0.0 to 1.0.4, which do not, run with their daemon), and the version probe is `mill -i --version`, since `-i` means the same in Mill 0.11 to 1.x while Mill 0.x does not know `--no-daemon` (it would start its server to run it as a task); a Mill whose version is not known (the probe failed and nothing pins it, or the probe of a `mill` on `PATH` or `--command` failed) gets `-i` for every command for the same reason, or the build's own `--interactive` or `--no-server`, which Mill 0.x reads too, but never the build's `--no-daemon`: Mill 0.12 puts its `mill-opts` in front of the command line and starts its server unless the first flag on the command line is `-i`, `--interactive` or `--no-server`. Mill 1.x refuses `-i` next to a `--no-daemon` of `mill-opts` ("Only one of -i/--interactive, --no-daemon or ...") before it runs anything, and the command then runs again with `--no-daemon`, as do the export's later commands, without a refused launch each. On Windows the flag stays first for such a Mill, and the `showNamed` runs hold no comma: one per task name, `__.mvnDeps` and so on, or the task's path when it is the only one of its name (space-separated selectors do not do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0 shows only the first). So jvmup leaves no Mill process behind (a plain `--version` starts one too), and a daemon the user runs in the project is neither used nor stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every process of the Mill command, the JVM the launcher starts included, which would otherwise run on and hold the lock on `out` until its task ended: Mill runs in a process group of its own (on Windows, in a Job Object of its own: the launcher starts suspended and runs once it is in the job, so that every process it starts is in the job too, and ending the job ends them; when the job cannot be made or the launcher put in it, `taskkill /T` ends its process tree), and the export fails rather than going on to a fallback. That holds too for a cancel during the version probe, and for one that comes after the launcher has exited while a process it started still holds its output (on Windows only with the Job Object: `taskkill /T` no longer finds the tree of a launcher that has exited). Closing the job ends nothing, so a daemon that Mill 1.0.0 to 1.0.4 start on Windows stays, as on Unix. |
 | Maven | One `help:effective-pom` for the reactor (maven-help-plugin 3.6.0 on Maven 3.9 and later and when the version is not known; 3.5.2 on Maven 3.6.3 to 3.8; 3.3.0, the last release for older Maven, on Maven 3.2.5 to 3.6.2; the version is the wrapper's when `mvnw` runs, else (also with `--command`) what `mvn -v` says, a short start that reads no POM and whose output the POM reader reuses; Maven before 3.2.5 goes straight to the POM reader with an error saying so), matched against the raw POMs so only declared coordinates are reported. Properties, imported BOMs, external parents and the Maven wrapper are understood. Plugin `<dependencies>` are reported with kind `build` and the plugin's artifactId as scope; maven-compiler-plugin `annotationProcessorPaths` (plugin and execution configuration) as libraries in scope `annotationProcessor`, a path without a version taking it from dependency management. Build extensions in `.mvn/extensions.xml` (nearest `.mvn` at or above the project, as Maven finds it) are read directly and added to the first module as `build` rows, unless the Maven that runs is older than 3.3.1, which ignores the file (a warning says so). `toolVersion` is the wrapper's Maven version when `mvnw` runs the build, else the version `mvn -v` gave, else the one the super POM's origin comments in the verbose effective POM name (`org.apache.maven:maven-model-builder:3.9.11:super-pom`; Maven 3.6.0 and older write none). Declarations in profiles are reported when the profile is active in that run: the verbose effective POM names the POM and line each merged entry was declared at, which must be the entry's own `<artifactId>` line in the profile (a profile with only BOM imports counts as active when an imported entry names the BOM). `-s`/`-gs` found in `MAVEN_ARGS` are passed on the command line and taken out of Maven's `MAVEN_ARGS` (Maven before 3.9 ignores it), so Maven and jvmup read the same settings files. After the effective POM, a second Maven start (`-N -o help:effective-settings -DshowPasswords=true`, output to a 0600 file in the temporary folder, never logged) gives Maven's effective settings; they travel in `Project.Build` (never encoded) and replace the settings files for the lookups. If that run fails, the files are read as before, the global one from the Maven home `mvn -v` named (`Project.Build.MavenHome`, also set when the model comes from the POM reader), so that `--command` decides it. When the effective POM fails, the error leads with Maven's `[FATAL]` or first specific `[ERROR]` line and, for a download failure, names the settings files Maven was given. The exporter then reads the POM files itself (`static.go`: modules, parents through `relativePath` or from the local repository, imported BOMs from the build or the local repository, properties, management, profiles; never a download). `session.go` gathers what Maven would run with: `-D` and `-P` from `.mvn/maven.config` and `MAVEN_ARGS`, `-D` from `.mvn/jvm.config` and `MAVEN_OPTS`, the environment, `settings.xml` (local repository, profiles) and, from `mvn -v`, the Maven and Java versions and the OS (when Maven cannot start, `$JAVA_HOME/release` and the platform). `activation.go` ports Maven 3.10.3's profile selection and activators (JDK, OS, property, file), per POM. The exporter returns that model with Maven's error as an `extract.PartialError`; the CLI keeps the error in the model's `errors` field (so `jvmup export` writes it and `check --model` reads it), checks the model, puts the error in the report's `errors` and exits 2 ([details](supported-builds.md#when-maven-cannot-build-the-model)). |
 | Gradle | One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q --no-configuration-cache -I <tmp>/jvmup.init.gradle :help`. It reads declared dependencies, constraints, platforms, the buildscript classpath, `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and repositories, and never resolves a configuration. Version catalogs give source lines. Dependencies that plugins add to tool configurations of their own (binary-compatibility-validator's asm, Dokka's own plugins, Kover's agent) are left out: a dependency is dropped only when no build script, version catalog or nested build's source names its artifact or any of its configurations, and none of them belongs to a Java or Kotlin source set. Any mention keeps it. The `kotlin-dsl` plugin at the version Gradle expects, and the Kotlin it adds to `embeddedKotlin` and `compilePluginsBlocksPluginClasspath`, belong to Gradle and are left out too. Included builds (also those in `pluginManagement`) and `buildSrc` run the same script and write their own files, which jvmup adds after the main build's modules. Their modules are named by their path in the build tree, as Gradle names them in task paths (`:build-logic`, `:libs:core`, `:buildSrc`, `:libs:buildSrc`), carry the nested build in `build`, and keep that build's own repositories. jvmup makes `:help` depend on the `:help` of each included build that Gradle has not configured by then, because Gradle configures an included build with explicit `dependencySubstitution` only when one of its tasks runs; if that fails, the export is kept and a warning says so. An included build that writes nothing is named in a warning. A declared dependency whose `group:name` is a project of an included build is reported as unchecked ("Built by included build :libs"); a build included only in `pluginManagement` (which Gradle does not use for substitution) is treated the same way. Substitution rules are actions, so the script runs each resolvable configuration's rules (`resolutionStrategy.dependencySubstitution`, an included build's `dependencySubstitution`, the modules included builds provide) against a stand-in for the details Gradle passes them, for each declared module; nothing is resolved. A dependency that every configuration using it replaces with a project is unchecked ("Built by included build :legacy", "Replaced by project :lib through dependencySubstitution"); one replaced with another module is unchecked ("Replaced by jakarta.inject:jakarta.inject-api:2.0.1 ...") and the target, whose version the rule names, is reported as its own row. A rule that only changes the version, like a force, keeps the declaration. JVM test suites (`testing.suites`) add their dependencies lazily; their configurations are read in full, and the framework that `useJUnitJupiter(v)`, `useKotlinTest(v)`, `useSpock(v)`, `useJUnit(v)` or `useTestNG(v)` adds is reported when the build sets its version (Gradle's default version and the versionless `junit-platform-launcher` are Gradle's). Repository content filters are read from a copy of each repository's descriptor and exported as `content`; see [repositories](repositories-and-credentials.md#which-repositories-are-queried). The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`, which is released with every Gradle version. Each build also writes the username and password configured for each of its Maven repositories (project, settings, plugin and buildscript repositories) to its own `credentials*.json`, created with mode 0600 where the file system has POSIX permissions; jvmup matches them to the merged model's repositories by name, or by host where names collide, and puts them in the project's `Build` (never encoded). See [credentials Gradle and sbt resolved](repositories-and-credentials.md#credentials-gradle-and-sbt-resolved). A repository whose credentials the script cannot read on this Gradle version is written, by name and class name only, to `problems*.json` and becomes a warning. A build that fails while Gradle configures it never reaches `projectsEvaluated`; `buildFinished` then writes the credentials of the repositories configured by then (each project's are kept as Gradle evaluates it) to `secrets*.json` (0600), which jvmup reads only to mask them in Gradle's output. The values of the repositories' HTTP header and AWS credentials and of Ivy repositories' passwords go, on both ways, to `masked*.json` (0600), only to mask them. The main build writes the JVM's proxy system properties to `proxy.json` (0600) on both ways too; see [proxies](repositories-and-credentials.md#proxies). A run that fails without it, or is stopped, reported nothing: jvmup then masks what the build files read by name; see [secrets jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows). Each included build and `buildSrc` writes `started-<hash>.json` with its directory when Gradle starts to configure it; when Gradle fails after the main build wrote `proxy.json`, those that wrote no export had not reported, and jvmup masks what their build files read by name. |
 
@@ -6787,16 +7020,49 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
   test binary, so `go test` can still remove its work folder. Each test
   process also lists what it registered in a record folder under
-  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
-  started with, which it and its child hold while
+  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in your user cache
+  folder (`~/Library/Caches` on macOS, `~/.cache` on Linux,
+  `%LocalAppData%` on Windows; the temp folder without one), the same for
+  every test process whatever its temp folder, which it and its child hold
+  while
   they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list,
-  except a path that a running test process's record also lists (a fixed
-  path in use again: register one before using it); that record then
-  stays for a later run. That
+  child of a later test process removes what the unheld records list.
+  Neither that removal nor the child's own at the end removes a path that
+  a running test process's record also lists (a fixed path two test
+  processes use: register one before using it). The child that keeps such
+  a path checks it again for two seconds (when the other test process ends
+  meanwhile, its child removes the path, and the first child its record),
+  then hands its record over, listing only what it kept: the next child to
+  end that finds no running test process listing the path any more
+  removes it and that record. The later removal of a killed test
+  process's paths hands its record over the same way when it keeps some
+  of them. A path whose removal fails (on Windows, a file another process
+  still holds open) is kept the same way, so a later cleanup tries it
+  again. This has two costs. When a removal fails after the tests have
+  run, the child tries it again for those two seconds, and the test
+  process waits for its child before it exits. A path that can never be
+  removed (say a folder made read-only) leaves one handed-over record for
+  each test process that registered it, with no age limit, and every
+  cleanup that ends claims each of them and tries the path again: delete
+  such a path by hand, and the next cleanup removes the records. A
+  registration waits for a removal of a
+  path it may overlap that
+  is under way (up to two minutes, once each: a suspended run's removal is
+  then reported as an error), and for no other. In one folder, two
+  patterns overlap unless they cannot match the same name: `a` and `b` do
+  not, but any two parts with wildcards count as overlapping (`*.jar` and
+  `*.pom` do). That
   folder must be the user's own (on Windows: inside the user profile, where
-  `TEMP` is by default); else no record is kept, and only that later
-  removal is lost. A
+  `%LocalAppData%` is by default); else no record is kept, and only that
+  later removal is lost. Records that older versions of these tests kept
+  in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
+  cache folder's, once their test processes have ended, and removed the
+  same way; that folder itself stays, and is made (empty) when it is not
+  there. Every removal also takes the lock file (`.lock`) of that old
+  folder, which those older test processes take while they register a
+  path, so one registering a path being removed waits for it; the very
+  first versions take no lock and are not protected, nor are older ones
+  started with another temp folder. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon
@@ -7222,6 +7488,339 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.52.0 — 2026-12-23
+
+### Security
+
+- Bazel: in the "Unrecognized option" stop, everything before the last `@` of an option's value is hidden, so a registry password is not shown whatever form the URL has (#171).
+
+### Changed
+
+- Bazel: `WORKSPACE` files are read only when the Bazel version reads
+  them: Bazel 7.0 and older always, 7.1 to 7.7 unless
+  `--noenable_workspace`, 8 only with `--enable_workspace` in the
+  `.bazelrc` files, and 9 and later never. A skipped file with
+  `maven_install` rules gives a warning, and a build with nothing else to
+  check fails with the reason. Without a version in `.bazelversion` or
+  `USE_BAZEL_VERSION`, Bazelisk runs the latest Bazel, which reads no
+  `WORKSPACE` (#157).
+- Bazel: with Bzlmod on, `WORKSPACE.bzlmod` replaces `WORKSPACE` and
+  `WORKSPACE.bazel` when it exists, as in Bazel 6 to 8; with
+  `--noenable_bzlmod` it is not read. A `WORKSPACE.bzlmod` or
+  `WORKSPACE.bazel` that is a directory counts as missing, and a
+  `WORKSPACE` file that Bazel does not read no longer fails the lookups
+  when it cannot be read (#157).
+- Bazel 6 and older: `MODULE.bazel` is read only with `--enable_bzlmod`
+  (or `--experimental_enable_bzlmod`), off by default, also for a release
+  jvmup does not know yet, and
+  `MODULE.bazel.lock` only with `--lockfile_mode=update` or `error`. Bazel
+  6.4 to 6.6 lock files are read as Bazel 7.0's, with Bazel 6's "Lock
+  file" messages; 6.0 and 6.1 have none, and the 6.2 and 6.3 lock file
+  gives a warning (#157).
+- Mill on Windows: a cancelled export (Ctrl-C, SIGTERM) now also stops
+  the processes the Mill launcher started after the launcher itself has
+  exited. The launcher starts suspended in a Job Object of its own and
+  runs once it is in it; ending the job ends every process in it. Only a
+  thread that is still the launcher's and was suspended once is resumed;
+  anything else fails the run rather than leaving it waiting. When the
+  job cannot be made, or the launcher not put in it, `taskkill /T` is
+  used as before. Closing the job
+  ends nothing, so a daemon that Mill 1.0.0 to 1.0.4 start on Windows
+  stays, as before (not run on Windows when this was written; first
+  exercised by the Windows CI jobs) (#128).
+- Pants: a table name in a config file that no Pants scope can have (a
+  capital letter, two dashes in a row, `pants`, a dotted name such as
+  `[Coursier.repos]` or a top-level `Coursier.repos = ...`) stops the
+  lookups, as Pants' config check fails on it ("Invalid table name"),
+  unless `[GLOBAL] verify_config = false` (also in `[DEFAULT]`, an rc file,
+  `PANTS_VERIFY_CONFIG` or `PANTS_GLOBAL_VERIFY_CONFIG`, which wins) turns
+  the check off. A `verify_config` that is neither true nor false (`7`,
+  `" false "`) stops the lookups, as Pants fails on it. A table or option name
+  that may be a scope or option of some backend or plugin (`[x]`,
+  `a.b = 1`, `[x.y]`, `"repos.add"`) is still read: which ones Pants
+  knows depends on its version, backends and plugins (#136).
+- Pants: a YAML `@file` flow node that starts with `?` (`{?a: x}`,
+  `[? a]`) is read as an explicit key, as libyaml reads it; a `?`
+  elsewhere in a flow collection (`{a: ?b}`) stops the lookups, as Pants fails on it
+  (#136).
+- Pants: a JSON, YAML or TOML boolean that `[GLOBAL] verify_config` or
+  `[GLOBAL] pantsrc` reads from an `@file` (`"@v.json:check"`) is now
+  the value: `true` keeps Pants' config check on, where jvmup used to take
+  any value that is not a string as turning it off. A number, list or
+  dict there stops the lookups, as Pants fails on it ("Expected value of
+  type bool") (#152).
+- Pants: `PANTS_GLOBAL_PANTSRC` and `PANTS_GLOBAL_PANTSRC_FILES` are read,
+  and win over `PANTS_PANTSRC` and `PANTS_PANTSRC_FILES`, as in Pants. A
+  `pantsrc` that is neither true nor false (`"yes"`, `" false "`) stops the
+  lookups, as Pants fails on it; jvmup used to read the rc files (#152).
+- Pants: a YAML `@file` map key that is a list or a map (`[[a]: x]`,
+  `{?[a]: x}`, `? [a]`) stops the lookups, as Pants fails on it; jvmup
+  used to skip the file as YAML it does not read. An explicit key in a
+  block map (`? key`, then `: value`, also `- ? key`) is read, for bleep,
+  the Kotlin Toolchain and Mill's header too (#152).
+- Pants: a tab in a YAML `@file` is read as Pants' libyaml reads it. A
+  tab right after a block `-`, `?` or explicit `:` (`-\tx`, `- \tx`,
+  `? \tx`), and a tab in a line of blanks or a comment line that no plain
+  scalar goes on over (a tab-only line between map entries, after a quoted
+  value or after a comment), now stop the lookups, as Pants fails on them;
+  jvmup used to read them. A tab before a line of a plain scalar, also in
+  a flow collection, is a blank only at a column deeper than the block
+  the scalar is in (`k: [a`, then a tab and `b]`, stops the lookups)
+  (#166).
+- yamlite (Pants, Mill, bleep, Kotlin Toolchain): a list or map that
+  starts on the `---` line (`--- - x`, `--- a: b`, `--- ? a`) is not
+  valid YAML, as in libyaml, snakeyaml-engine and Pants; jvmup used to
+  read it. For Pants it now stops the lookups (#166).
+
+### Fixed
+
+- Integration tests: a test cleanup that removes a large left-over cache no
+  longer holds up registrations in parallel test processes. The cleanup
+  (a sweep, or the child at the end of a test process) now claims the
+  record it removes from, and the lock on the whole records folder is gone.
+  A registration writes its entry first and then waits only for a cleanup
+  that may remove its own path (#116).
+- Integration tests: a cleanup that is stuck, such as in a suspended test
+  run, holds up such a registration for two minutes at most, and only once
+  per test process. Later registrations report it as an error without
+  waiting (#116).
+- Integration tests: the cleanup child at the end of a test process no
+  longer removes a path that another running test process has registered
+  too. The path is removed by the last of them to end. A record that keeps
+  such a path stays until a later run (#116).
+- Integration tests: records now live in `jvmup-at-exit-<uid>` in the user
+  cache folder (`~/Library/Caches`, `~/.cache`, `%LocalAppData%`), not in
+  the temp folder. Test processes started with different temp folders now
+  see each other's records (#116).
+- Integration tests: the checks of which paths are still in use, made by
+  the sweep and by the cleanup child at exit, now also compare paths
+  through a match that is a link to a folder elsewhere. On Windows, the
+  cleanup child keeps the user profile the test process started with
+  (#116).
+- The `internal/testcache` package builds for `GOOS=js` (#116).
+- Integration tests: a registration no longer waits for a cleanup that is
+  removing another pattern in the same folder, when the two patterns cannot
+  match the same name (such as `a` and `b`). Patterns with wildcards on
+  both sides still wait, as they may overlap (#133).
+- Integration tests: when two test processes that share a path end within
+  about two seconds of each other, neither record is left behind. The child
+  that kept the path checks it again for up to two seconds. Before, its
+  record stayed, listing a path already gone, until a later run's sweep
+  (#133).
+- Integration tests: records that older versions of these tests kept in
+  `jvmup-at-exit-<uid>` in the temp folder are no longer left behind. Once
+  their test processes have ended, the cleanup child moves them into the
+  user cache folder and removes what they list there, under claims that
+  every registration sees. A path that a record still held in either
+  folder lists stays. The old folder itself is left in place (#133).
+- Integration tests on Windows: the cleanup child no longer falls back to
+  removing without the check of live records when it cannot hold its record
+  at start-up. A look at whether a record is held no longer keeps readers
+  from opening it or counts them as holders (#133).
+- Test cleanup: removing a path left by an ended test process, or a test process's own paths at its end, now takes the lock file of the old records folder in the temp folder. Test binaries from the #102 era take that lock while they register a path, so one that registers a path while it is being removed waits until the removal ends instead of losing the path. The old folder is made (empty) when it is missing, so that the lock can be taken. The earliest versions (#72 era) take no lock and stay unprotected (#146).
+- Test cleanup: when a test process's cleanup keeps a fixed path because another running test process also lists it, and that process runs on for more than two seconds, the record is no longer left for a sweep a minute or more later. The record is handed over, listing only the kept path. The next cleanup to end removes the path and the record once no running test process lists it (#146).
+- Test cleanup: when the removal of a killed test process's paths keeps some of them, because a running test process also lists them, the record is now handed over and lists only the kept paths. Before, it still listed every path. A later removal could then delete a path that had already been removed and that something had since made again. The next cleanup to end finishes the record once no running test process lists the kept paths, without waiting a minute. A test process's cleanup that finds its record narrowed this way removes only what the record still lists (#156).
+- Test cleanup: a registered path whose removal fails, such as a file another process still holds open on Windows, is no longer forgotten. Before, a cleanup that then removed or handed over the record dropped the path, and nothing tried it again. Now the path is kept like a path still in use: the test process's own cleanup tries it again for two seconds, and the record is then handed over listing it, so the next cleanup to end tries again. This has two costs. When a removal fails after the tests have run, the test process exits up to two seconds later. A path that can never be removed, such as a read-only folder, keeps one record for each test process that registered it, with no age limit, and every later cleanup tries it again. Delete such a path by hand, and the next cleanup removes those records (#165).
+- Test cleanup: a record with two handed-over lists, which a cleanup killed while handing over a record again can leave on Windows, now counts as handed over. The next cleanup to end finishes it at once, instead of the sweep after the one-minute grace period. It uses the newest list and removes the stale one (#165).
+- Bazel: jvmup now finds a lock file's `lockFileVersion` the way Bazel
+  does. It takes the first `"lockFileVersion":` followed by digits anywhere
+  in the file's text, including in a nested object, with no space before the
+  colon. Before, it read only the top-level JSON field, so it could judge
+  the lock file's schema differently from Bazel (#129).
+- Bazel: a `MODULE.bazel.lock` of the running Bazel's own schema that is
+  not valid JSON, such as a merge conflict or a cut-off file, now stops the
+  check with Bazel's "Failed to read and parse the MODULE.bazel.lock file",
+  and every lookup fails with it. A `lockFileVersion` beyond Java's `int`
+  range does the same. Before, jvmup warned and took the root module's
+  `bazel_dep`. The stop applies in every `--lockfile_mode` in which Bazel
+  reads the file: with `--lockfile_mode=off`, Bazel 7.2 to 9.2 still read
+  it, while 7.0, 7.1 and 9.3 or later do not. A lock file of another schema
+  is not parsed, as in Bazel. When jvmup cannot tell the exact Bazel version,
+  it warns and takes the `bazel_dep` (#129).
+- Bazel: with `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do
+  not read `MODULE.bazel.lock`. jvmup no longer applies the lock file's stops
+  to them, and takes the root module's `bazel_dep`. Bazel 9.0 and later still
+  read the file. Also as in Bazel, a byte order mark at the start of the lock
+  file is skipped, and a top-level `lockFileVersion` beyond Java's `int`
+  range stops the check even when the first match is a nested one (#129).
+- Bazel: jvmup now reads `MODULE.bazel.lock` the way Bazel's Gson parser
+  does. Comments (`//`, `#`, `/* */`), unquoted or single-quoted names and
+  strings, `=` or `=>` after a name, `;` between members, and control
+  characters in strings no longer stop the check. Bazel does stop, and so
+  does jvmup, at text after the top-level object, at a top-level value
+  that is not an object, at a `registryFileHashes` that names a URL twice
+  or holds `null`, and at a top-level `lockFileVersion` that Gson cannot
+  read as an `int`, in any of its occurrences. With schema 28 (Bazel 8.8
+  to 9.3), a null module extension or repository, a null `repoRuleId` or
+  a module extension without `generatedRepoSpecs` stops Bazel and jvmup.
+  Messages about such values name their kind, not their text. A lock file with no JSON value (only comments, or
+  `null`) crashes Bazel 7.7, 8.7 and 9.2, and jvmup stops there too.
+  Bazel 8.8 and later treat such a file as another schema (#145).
+- Bazel: with `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8
+  do not read `MODULE.bazel` or `MODULE.bazel.lock`. jvmup now reads only `WORKSPACE` for them,
+  with a warning. When WORKSPACE is off too (`--noenable_workspace`, the
+  default from Bazel 8), the check stops with Bazel's error. Bazel 9
+  ignores the option and still reads `MODULE.bazel`. When jvmup cannot
+  tell the Bazel version, it reads `MODULE.bazel` and warns (#145).
+- Bazel: with `--noenable_bzlmod`, `--lockfile_mode=error` and a Bazel
+  version jvmup cannot tell, jvmup now warns instead of stopping, because
+  Bazel 7 and 8 do not read the lock file then (#145).
+- Bazel: with `--incompatible_use_plus_in_repo_names`, Bazel 7.3.1 to 7.7
+  read the lock file schema after their own (14 instead of 13 for 7.7).
+  jvmup now does the same (#145).
+- Bazel: Bazel 8.8, 8.9 and 9.3 do not use a lock file of their own
+  schema when a repository generated by one of its module extensions has
+  no `repoRuleId`. jvmup now skips such a file too, and stops with
+  `--lockfile_mode=error` (#145).
+- Bazel: the `--lockfile_mode=off` warning for Bazel 7.2 to 9.2 now says
+  that Bazel checks registry files against the lock file but never
+  updates it. jvmup still takes the root module's `bazel_dep` (#145).
+- Bazel: a `registryFileHashes` value in `MODULE.bazel.lock` that is
+  neither 64 hexadecimal digits nor `"not found"` now stops the lookups,
+  as Bazel 7.2 and later crash at it (also with `--lockfile_mode=off`
+  where they read the file). A `source.json` recorded as `"not found"` no
+  longer counts as the selected rules_jvm_external version, and Bazel 7.0
+  and 7.1, which skip the field, no longer stop at it (#157).
+- Bazel: a quoted top-level `lockFileVersion` in the decimal digits of
+  another script, such as `"٢٨"` or `"２８"`, is read as Bazel reads it,
+  not as a lock file Bazel stops at (#157).
+- Bazel: a schema 28 lock file (Bazel 8.8 to 9.3) now stops the lookups
+  where Bazel stops at it: a map in it that names a key twice or holds
+  `null`, a module extension without `bzlTransitiveDigest`, `usagesDigest`
+  or `recordedInputs`, a digest that is not Base64, and a value of the
+  wrong JSON type, such as `recordedInputs` that are no array or
+  `attributes` that are no object (#157).
+- Bazel: user information in a Bazel version jvmup cannot tell, such as
+  `USE_BAZEL_VERSION=user:password@fork/8.9.0`, is no longer printed in
+  warnings (#157).
+- Bazel 7.0 and older: `--enable_workspace` or `--noenable_workspace` in
+  the `.bazelrc` files stops the lookups, as these versions do not know
+  the option (#157).
+- Bazel: a `MODULE.bazel.lock` of the schema of Bazel 7.2 to 8.7 or 9.0 and 9.1 is now checked as that release reads it, not only schema 28: the older recorded inputs (`recordedFileInputs`, `recordedDirentsInputs`, `envVariables`, `recordedRepoMappingEntries`), Bazel 7 repositories (`bzlFile`, `ruleClassName`), `facts` from 8.5, and strings as each release reads them. jvmup stops where Bazel stops ("Failed to read and parse the MODULE.bazel.lock file") (#171).
+- Bazel: jvmup now stops with "Bazel stops: it crashes at a MODULE.bazel.lock whose ..." where Bazel crashes at a lock file key: an extension ID without `%`, whose `.bzl` file is not a canonical label or whose isolation key is not a module key, or a `selectedYankedVersions` key without `@` or with a version Bazel cannot parse. Duplicate keys are compared as Bazel compares them (#171).
+- Bazel: a `lockFileVersion` beyond Java's `int` is now reported as a crash for Bazel 6.4 to 7.1, which do not catch the error, not as a stop (#171).
+- Bazel: jvmup now stops with Bazel's "Unrecognized option" message at the first `.bazelrc` option it reads that the Bazel version does not know. For example, `--incompatible_use_plus_in_repo_names` is known only from Bazel 7.3, `--lockfile_mode` from 6.2, `--enable_bzlmod` from 6.0, `--registry` from 5.0. Such an option no longer turns Bzlmod on or sets the lock file mode (#171).
+- Bazel: Bazel 5 now reads `MODULE.bazel` only with `--experimental_enable_bzlmod` and has no lock file. Bazel 4 and older never read `MODULE.bazel` (#171).
+- Bazel: `always` lines in `.bazelrc` files are now skipped for Bazel before 6.3, 0.x included, as Bazel skips them (#171).
+- Mill 1.0.x: a cross module of two axes (`cr[a,x]`) no longer makes the
+  export fall back to `mvnDeps` only with a "Mill task listing failed"
+  warning. Inside the `{a,b}` selector, such a cross segment is now
+  selected as `cr[__]`, every value of that cross module, which shows the
+  same tasks; Mill split the path at its comma (checked with Mill 1.0.0
+  and 1.0.6; Mill 1.4.1 names these paths `cr.a.x` and is not affected)
+  (#128).
+- Pants: in a TOML file a dotted key (`a.b = ...`) and a quoted key with a
+  dot (`"a.b" = ...`) are two keys, as in Pants: `@f.toml:a.b` reads the
+  dotted one. jvmup used to keep only one of them, so the trail could fail
+  or read the wrong value, and a quoted `"repos.add"` in `pants.toml` was
+  taken as an edit of `repos` (#122).
+- Pants: a CRLF line break inside a TOML multi-line string is read as a
+  line feed, as in Pants. jvmup used to keep the carriage return (#122).
+- Pants: a TOML `[[array]]` of tables is read as an array of tables, as in
+  Pants. jvmup used to read it as one table holding the last table's keys,
+  so `[[coursier]]` set `[coursier]` options and `[[coursier.repos]]` with
+  `add = [...]` added repositories, where Pants fails; and a `%(name)s`
+  placeholder without a value in an earlier table of the array was missed
+  (#122).
+- Pants: a config file (`pants.toml`, an rc file or a `PANTS_CONFIG_FILES`
+  file) whose top level holds a value that is not a table (`x = 1`,
+  `[[x]]`) fails as in Pants ("Expected the config file to contain tables
+  per section"): jvmup fails on `pants.toml` and rc files, and stops the
+  lookups for a `PANTS_CONFIG_FILES` file. The message names the value's
+  type, not the key. jvmup used to read the file (#122).
+- Pants: an `@file` that is not UTF-8 (JSON, plain text, as already YAML
+  and TOML) stops the lookups, as Pants fails on it. jvmup used to read a
+  JSON or text file with the invalid bytes replaced (#122).
+- Pants: a YAML `@file` that libyaml refuses stops the lookups, as Pants
+  fails on it: in a flow collection a `:` inside a plain scalar followed
+  by one of `,?[]{}` (`[a:]`, `{a:?}`, `[a :,b]`), a key whose `:` is on a
+  later line, and a key whose `:` comes more than 1024 bytes after its
+  start (also across a carriage return, NEL, LS or PS, which libyaml takes
+  as line breaks) (#122).
+- yamlite (Pants, Mill, bleep, Amper): a flow collection over many lines,
+  a plain scalar folded over many lines, and a flow map with many keys
+  are read in linear time. A 1.7 MB flow list over 100,000 lines took
+  about 48 seconds; it now takes well under one (#136).
+- Pants: in a YAML `@file`, a carriage return, NEL, LS and PS are line
+  breaks everywhere, as in libyaml: `[a<NEL>b]` is `a b`, an LS or PS in
+  a folded scalar is kept, and each blank line in a folded scalar is a
+  line feed. A quoted scalar or a flow collection may go on over lines
+  at any indentation, a quoted flow scalar over lines keeps a `#` in it,
+  and a double-quoted scalar may escape its line break. Block scalars
+  keep the LS or PS of a blank line and blank lines before their first
+  line. jvmup used to stop on these or read other values (#136).
+- yamlite (Pants, Mill, bleep, Amper), as libyaml 0.2.5, SnakeYAML 2.5
+  and snakeyaml-engine 3.1.1 read YAML: a `#` right after a token that is
+  not a plain scalar starts a comment (`[a,#c`, `"a"#c`, `[a]#c`); a
+  comment ends a plain scalar, so a line after it (`[a # c` then `b]`, a
+  comment line inside a folded scalar) is not valid YAML; a quote after
+  text in a flow collection is text; a quoted scalar may go on over lines
+  in a block map or list too, with a `#` or a `%` at column 0 in it as
+  text; `|+` keeps the blank lines at its end, and the blanks past a
+  block scalar's indentation on a blank line are text; a document that
+  is a plain scalar or flow collection may go on at column 0, and a
+  scalar below its key over lines indented less than its first; blank
+  lines in a folded plain scalar are line feeds; a list item on a key's
+  line (`'s': - x`) and a plain scalar or key that starts with `,`, `]`,
+  `}` or `%` are not valid YAML. A comment less indented than a
+  block scalar ends it, a list item or explicit key after a tab on a key's
+  line (`a: -\tx`) is not valid YAML, and a comment after the node on the
+  `---` line is read. jvmup used to read other values or stop on valid
+  YAML (#152).
+- yamlite (Mill, bleep, Amper): a flow key whose `:` is on a later line
+  or more than 1024 characters after its start, and a `:` followed by a
+  blank in a later line of a scalar over lines, are not valid YAML, as in
+  snakeyaml-engine; jvmup used to read them (#152).
+- Pants: with libyaml, a `#` right after the `?` of an explicit flow key
+  (`{?#c`) or a block scalar header (`|#c`) starts a comment, a tab where a block scalar's
+  indentation is expected is not valid YAML, a tab before a line of a
+  flow collection is a blank, and a block scalar at the
+  end of the file without a line break ends without one (#152).
+- yamlite (Mill, bleep, Kotlin Toolchain), as snakeyaml-engine 3.2 reads
+  YAML: a tab right after a `-`, `?` or `:` indicator, or after the spaces
+  that indent a value below its key, is a blank (`-\tx` and `-\t x` are
+  list items, `? \tx` an explicit key, `a:` then `  \tx` the value `x`), but not
+  before a list item or a key; a line of blanks with a tab is skipped, but
+  not right after a block scalar; and a tab before a line of a plain
+  scalar, also in a flow collection (`[a`, then two spaces, a tab and
+  `b]`), ends the scalar, so the line after it is not valid YAML (#166).
+- yamlite: a tab between a quoted key and its `:` (`"a"\t: x`), or
+  between the `:` and the value, is a blank, as in libyaml and
+  snakeyaml-engine; such a line was not read as a map entry (#166).
+- Docs: the Kotlin Toolchain section says which YAML parser the toolchain
+  uses (IntelliJ's, which reads some files that are not valid YAML) and
+  that jvmup stops with an error on those; the libyaml 1024-byte key limit
+  is the one Pants applies (#166).
+- YAML (Pants `@file`s, `bleep.yaml`, Amper files, Mill build headers): a
+  `...` line before the document, or with text after it, and a `...` line
+  inside a multi-line quoted scalar or flow collection, are no longer read
+  as text or as an empty document. libyaml and snakeyaml-engine refuse
+  them, so Pants stops on them (checked with Pants 2.33.2) (#180).
+- YAML: `--- ...` is now the scalar `...` rather than an empty document,
+  and a scalar whose first line ends in `:` and goes on below a blank line
+  (`url: a:`, a blank line, `  b`) is no longer read; Pants stops on it
+  (#180).
+- Pants: an `@file` with a map key inside a value (`url: a: b`) now stops
+  the lookups as Pants does ("not valid YAML") instead of being skipped
+  with a warning that jvmup does not read it (#180).
+- YAML: a block scalar may start at the column of its key or `-` (`url:`,
+  then `|-` on the next line), as libyaml, snakeyaml-engine and Pants read
+  it; jvmup used to fail on it (#180).
+- `bleep.yaml`, Amper and Mill YAML, as snakeyaml-engine 3.2 reads it:
+  - no longer read: a line starting with `---` inside a plain scalar
+    (`a`, then `---x`), a `-` or `?` before `,` or `]` in a flow
+    collection (`[?]`, `[a: -]`), a key with an anchor or tag
+    (`&a x: y`, which was read as the key `&a x`; a line that holds only
+    an anchor, alias or tag where a key is expected is not valid YAML, as
+    before), and a block scalar
+    whose first lines are blank lines deeper than the next line;
+  - now read: a scalar after an explicit key that has ended, as its value
+    (`? 'a'` then `  b`, `? a # c` then `  b`, `? 'a' b`, `? 'a' 'b #c'`),
+    and a flow explicit key (`[? a]`, `{? a: b}`) (#180).
+- Pants: a flow collection used as a block map key (`- [a]: x`) now stops
+  with "has a map key that is not a string", as other non-string keys do
+  (#180).
 
 ## 0.51.1 — 2026-12-23
 

@@ -1,10 +1,12 @@
 package pants
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func dumpTOML(m map[string]tomlValue) string {
@@ -38,9 +40,15 @@ func TestReadTOML(t *testing.T) {
 		{"comments and blank lines", "# x\n\n  # y\n", ""},
 		{"top-level keys", "a = \"x\"\nb = 'y'\n", `a="x" b="y"`},
 		{"tables", "[GLOBAL]\npants_version = \"2.33.2\"\n[jvm]\ndefault_resolve = \"r\"\n", `GLOBAL.pants_version="2.33.2" jvm.default_resolve="r"`},
-		{"dotted and quoted keys", "[scala.version_for_resolve]\n\"jvm-default\" = \"3.3.4\"\n'a.b' . c = \"x\"\n", `scala.version_for_resolve.a.b.c="x" scala.version_for_resolve.jvm-default="3.3.4"`},
+		{"dotted and quoted keys", "[scala.version_for_resolve]\n\"jvm-default\" = \"3.3.4\"\n'a.b' . c = \"x\"\n", `scala.version_for_resolve.a\.b.c="x" scala.version_for_resolve.jvm-default="3.3.4"`},
+		// A quoted key's dots stay in its part (Pants 2.33.2 reads
+		// @f.toml:a.b as the dotted key's value, #122).
+		{"dotted and quoted keys stay apart", "a.b = ['x']\n\"a.b\" = ['y']\n", `a.b=["x"] a\.b=["y"]`},
+		{"quoted keys with backslashes", "\"a\\\\\".b = '1'\n\"a\\\\.b\" = '2'\n", `a\\.b="1" a\\\.b="2"`},
 		{"spaces in table header", "[ a . b ]\nk = 1\n", `a.b.k="1"`},
-		{"array of tables", "[[a]]\nk = 1\n[[a]]\nk = 2\n", `a.k="2"`},
+		// An array of tables is an array of items that are not strings
+		// (#122).
+		{"array of tables", "[[a]]\nk = 1\n[[a]]\nk = 2\n", `a=[]`},
 		{"bare values keep their text", "a = 1\nb = true\nc = 1979-05-27T07:32:00Z\nd = 3.5 # c\n", `a="1" b="true" c="1979-05-27T07:32:00Z" d="3.5"`},
 		{"arrays", "a = [\n  \"x\", # c\n  'y',\n]\nb = []\n", `a=["x" "y"] b=[]`},
 		// Tables inside arrays leave a key under "[]" that nothing looks up.
@@ -55,7 +63,10 @@ func TestReadTOML(t *testing.T) {
 		{"multi-line basic", "a = \"\"\"\nx\ny\"\"\"\nb = 1\n", `a="x\ny" b="1"`},
 		// One or two quotes may come just before the closing three (#95).
 		{"quotes before the closing ones", `a = """x""""` + "\n" + `b = """y"""""` + "\n" + "c = '''z''''\nd = '''w'''''\ne = \"\"\"\"\"\"\n", `a="x\"" b="y\"\"" c="z'" d="w''" e=""`},
-		{"multi-line literal crlf", "a = '''\r\nx\r\n'''\r\nb = 1\r\n", `a="x\r\n" b="1"`},
+		// A CRLF line break in a multi-line string is a line feed, as in
+		// Pants 2.33.2 (#122).
+		{"multi-line literal crlf", "a = '''\r\nx\r\n'''\r\nb = 1\r\n", `a="x\n" b="1"`},
+		{"multi-line basic crlf", "a = \"\"\"\r\nx\r\ny\r\n\"\"\"\r\nb = '''x\r\ny'''\n", `a="x\ny\n" b="x\ny"`},
 		{"crlf", "[a]\r\nb = \"x\"\r\nc = [\r\n  \"y\",\r\n]\r\n", `a.b="x" a.c=["y"]`},
 		{"unicode", "[a]\nnom = \"日本\"\n", `a.nom="日本"`},
 		// \u and \U escapes, and a line-ending backslash in a multi-line
@@ -287,4 +298,79 @@ func FuzzReadTOML(f *testing.F) {
 			}
 		}
 	})
+}
+
+// An array of tables is an array whose items are not strings, as an
+// inline array of tables is: the strings of every table, also in the
+// tables and arrays inside them and in sub-tables, are its nested ones,
+// which Pants interpolates (#122).
+func TestReadTOMLArrayOfTables(t *testing.T) {
+	m, err := readTOML("f.toml", "[[x.a]]\nm = 'one'\nl = ['two']\n[x.a.sub]\nn = 'three'\n[[x.a.in]]\no = 'four'\n[[x.a]]\nm = 'five'\nv = [{p = 'six'}]\n[x]\na.q.r = 'seven'\nb = 'eight'\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := m["x.a"]
+	slices.Sort(a.nested)
+	if !a.isList || !a.nonString || a.list != nil || !slices.Equal(a.path, []string{"x", "a"}) ||
+		!slices.Equal(a.nested, []string{"five", "four", "one", "seven", "six", "three", "two"}) {
+		t.Errorf("x.a = %+v", a)
+	}
+	if got := dumpTOML(m); got != `x.a=[] x.b="eight"` {
+		t.Errorf("got %s", got)
+	}
+	// As @f.toml:x.a, it is a list with an item that is not a string.
+	if v := tomlTree(m).dict["x"].dict["a"]; v.kind != 'l' || len(v.list) != 1 || v.list[0].kind != 'o' {
+		t.Errorf("tree %+v", v)
+	}
+}
+
+// Pants 2.33.2 fails on a config file whose top level holds a value that
+// is not a table: "Expected the config file pants.toml to contain tables
+// per section, but section x contained a integer: 1" (#122). Tables made
+// by dotted keys, inline tables and arrays of tables inside a table pass.
+func TestReadConfigTOML(t *testing.T) {
+	for in, want := range map[string]string{
+		"x = 1\n[a]\n":                             "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds a number",
+		"[a]\nb = 1\n[[x]]\ny = 'z'\n":             "pants.toml:3: Expected the config file to contain tables per section, but a top-level key holds an array",
+		"\n\nx = 'secret'\n":                       "pants.toml:3: Expected the config file to contain tables per section, but a top-level key holds a string",
+		"'https://user:secret@repo.example' = 1\n": "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds a number",
+		"x = ['a']\n":                              "pants.toml:1: Expected the config file to contain tables per section, but a top-level key holds an array",
+		"a.b = 1\nx = {}\n[c]\n[[c.d]]\n":          "",
+		"x = \"a\n":                                "pants.toml:1: unterminated string",
+	} {
+		_, _, err := readConfigTOML("pants.toml", in)
+		got := ""
+		if err != nil {
+			got = err.Error()
+		}
+		if got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+		var te *tomlError
+		if err != nil && (!errors.As(err, &te) || (te.why != "") != strings.Contains(want, "tables per section")) {
+			t.Errorf("%q: error %#v", in, err)
+		}
+	}
+	// A TOML @file may have values at the top.
+	if _, err := readTOML("f.toml", "x = 1\n[[y]]\n"); err != nil {
+		t.Error(err)
+	}
+}
+
+// An inline array with items that are not strings, in each of many tables
+// of an array of tables, takes linear time: each item used to scan the
+// whole output (#122).
+func TestReadTOMLManyArrayItems(t *testing.T) {
+	src := strings.Repeat("[[other.items]]\nvalues = [1, {a = 'x'}]\n", 50_000)
+	start := time.Now()
+	m, err := readTOML("pants.toml", src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := m["other.items"]; len(m) != 2 || len(v.nested) != 50_000 {
+		t.Errorf("got %d keys, %d nested", len(m), len(v.nested))
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v", d)
+	}
 }

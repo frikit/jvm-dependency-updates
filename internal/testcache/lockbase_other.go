@@ -2,5 +2,5 @@
 
 package testcache
 
-// lockBase does nothing where records are never claimed, so never swept.
-func lockBase(string) (unlock func(), ok bool) { return func() {}, true }
+// lockFileNow takes nothing where records are never claimed, so never swept.
+func lockFileNow(string) (unlock func(), ok bool, err error) { return func() {}, true, nil }

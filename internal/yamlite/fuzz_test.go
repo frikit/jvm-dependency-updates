@@ -1,9 +1,17 @@
 package yamlite
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
+
+// libyamlOnly matches what LibYAML reads otherwise: its other line breaks,
+// '?' in a flow collection, and a line that starts with a tab after its
+// indentation, which LibYAML skips in a plain scalar and refuses in a block
+// scalar; and a block scalar at the end of the input without a line break,
+// which only snakeyaml-engine ends with one.
+var libyamlOnly = regexp.MustCompile("[\r\u0085\u2028\u2029?]|\n *\t|[|>][^\n]*(\n[^\n]*)*[^\n]$")
 
 // FuzzParse checks that Parse never panics, reports errors and nodes at lines
 // inside the input, and gives the same result twice.
@@ -21,6 +29,23 @@ func FuzzParse(f *testing.F) {
 		"a: 1\r\nb:\r\n  - x\r\n",
 		"\ufeffa: &x 1\nb: *x\nc: !!str 1\n%YAML 1.2\n",
 		"a:\n\tb: 1\n",
+		"a: [x\u0085y, \"p\r\n  q\"]\nb: \"r\n\n s\"\nc: {?k: v, ? l\n  : w}\n",
+		"[00000000 \"\n 00 #\n \"]",
+		"[0,\"\n#\n 0\"]",
+		">\n 0\n \t",
+		"a: [x,#c\n  y]#d\nb: \"q\"#e\nc: \"r\n  # s\n  t\"\n",
+		"? a\n: x\n- ? b\n",
+		"k: |+\n  a\n\n\nn: >\n  b\n     \n  c\n",
+		"top\nlevel\n%20\n",
+		"k: a\n  # c\n  b\n",
+		"a:\n  -\tb\n  \t\n  - ? \tc\n",
+		"k: [a\n \tb,\n\tc]\n  \t\n",
+		"- |\n  x\n\t\n- \t#c\nk:\n  \t'q'\n",
+		"...\na\n---x\n[a\n---x, ?, -, ? b]\n",
+		"a:\n|\n x\n-\n>\n y\n? 'k' v\n? \"k\n z\" w\n",
+		"? a # c\n  b\n? c\n  \t d\n? |\n  e\n f\n- [] : x\n",
+		"a: b:\n\n  c\n  k: |\n     \n  d: 1\n&a x: y\n",
+		"? 'a' 'b #c'\n# d'\n? \"e\n  # f\" |\n  x\ng: \"h\n... # i\"\n*j\n",
 	} {
 		f.Add(s)
 	}
@@ -30,6 +55,20 @@ func FuzzParse(f *testing.F) {
 		n2, err2 := Parse([]byte(src))
 		if (err == nil) != (err2 == nil) {
 			t.Fatalf("not deterministic: %v, %v", err, err2)
+		}
+		// What both read, they read the same, but where LibYAML reads
+		// otherwise.
+		l, lerr := ParseWith([]byte(src), Options{LibYAML: true})
+		if l2, lerr2 := ParseWith([]byte(src), Options{LibYAML: true}); (lerr == nil) != (lerr2 == nil) || lerr == nil && dump(l) != dump(l2) {
+			t.Fatalf("LibYAML not deterministic: %v, %v", lerr, lerr2)
+		}
+		if lerr == nil && err == nil && dump(l) != dump(n) && !libyamlOnly.MatchString(src) {
+			t.Fatalf("LibYAML read %s, Parse %s", dump(l), dump(n))
+		}
+		if e, ok := lerr.(*Error); lerr != nil && (!ok || e.Line < 1 || e.Line > lines) {
+			t.Fatalf("LibYAML error %#v outside the input", lerr)
+		} else if lerr == nil {
+			checkNode(t, l, lines)
 		}
 		if err != nil {
 			e, ok := err.(*Error)

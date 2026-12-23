@@ -93,16 +93,49 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   (`testcache.RemoveAtExit`). On Windows that child runs from a copy of the
   test binary, so `go test` can still remove its work folder. Each test
   process also lists what it registered in a record folder under
-  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in the temp folder it
-  started with, which it and its child hold while
+  `jvmup-at-exit-<uid>` (`jvmup-at-exit` on Windows) in your user cache
+  folder (`~/Library/Caches` on macOS, `~/.cache` on Linux,
+  `%LocalAppData%` on Windows; the temp folder without one), the same for
+  every test process whatever its temp folder, which it and its child hold
+  while
   they run; when both are killed (say `kill -9` on the process group), the
-  child of a later test process removes what the unheld records list,
-  except a path that a running test process's record also lists (a fixed
-  path in use again: register one before using it); that record then
-  stays for a later run. That
+  child of a later test process removes what the unheld records list.
+  Neither that removal nor the child's own at the end removes a path that
+  a running test process's record also lists (a fixed path two test
+  processes use: register one before using it). The child that keeps such
+  a path checks it again for two seconds (when the other test process ends
+  meanwhile, its child removes the path, and the first child its record),
+  then hands its record over, listing only what it kept: the next child to
+  end that finds no running test process listing the path any more
+  removes it and that record. The later removal of a killed test
+  process's paths hands its record over the same way when it keeps some
+  of them. A path whose removal fails (on Windows, a file another process
+  still holds open) is kept the same way, so a later cleanup tries it
+  again. This has two costs. When a removal fails after the tests have
+  run, the child tries it again for those two seconds, and the test
+  process waits for its child before it exits. A path that can never be
+  removed (say a folder made read-only) leaves one handed-over record for
+  each test process that registered it, with no age limit, and every
+  cleanup that ends claims each of them and tries the path again: delete
+  such a path by hand, and the next cleanup removes the records. A
+  registration waits for a removal of a
+  path it may overlap that
+  is under way (up to two minutes, once each: a suspended run's removal is
+  then reported as an error), and for no other. In one folder, two
+  patterns overlap unless they cannot match the same name: `a` and `b` do
+  not, but any two parts with wildcards count as overlapping (`*.jar` and
+  `*.pom` do). That
   folder must be the user's own (on Windows: inside the user profile, where
-  `TEMP` is by default); else no record is kept, and only that later
-  removal is lost. A
+  `%LocalAppData%` is by default); else no record is kept, and only that
+  later removal is lost. Records that older versions of these tests kept
+  in `jvmup-at-exit-<uid>` in the temp folder are moved into the user
+  cache folder's, once their test processes have ended, and removed the
+  same way; that folder itself stays, and is made (empty) when it is not
+  there. Every removal also takes the lock file (`.lock`) of that old
+  folder, which those older test processes take while they register a
+  path, so one registering a path being removed waits for it; the very
+  first versions take no lock and are not protected, nor are older ones
+  started with another temp folder. A
   daemon left some other way stops itself after a minute without a client
   (`MILL_SERVER_TIMEOUT_MILLIS=60000`).
   Gradle runs without a daemon

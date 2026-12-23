@@ -1,6 +1,7 @@
 package yamlite
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -31,13 +32,16 @@ func TestParseEdgeCases(t *testing.T) {
 		{"explicit indent indicator", "a: |2\n    x\n  y\n", "{a@1=\"  x\\ny\\n\"@1}"},
 		{"folded more indented", "a: >\n  x\n    y\n  z\n", "{a@1=\"x\\n  y\\nz\\n\"@1}"},
 		{"empty block scalar", "a: |\nb: 1\n", "{a@1=\"\"@1 b@2=1@2}"},
-		{"keep chomping drops extra blank lines", "a: |+\n  x\n\n\nb: 1\n", "{a@1=\"x\\n\"@1 b@5=1@5}"},
+		{"keep chomping keeps the blank lines at the end", "a: |+\n  x\n\n\nb: 1\n", "{a@1=\"x\\n\\n\\n\"@1 b@5=1@5}"},
 		{"crlf block scalar", "a: |\r\n  x\r\n  y\r\n", "{a@1=\"x\\ny\\n\"@1}"},
 		{"long line", "a: " + strings.Repeat("x", 100000) + "\n", "{a@1=" + strings.Repeat("x", 100000) + "@1}"},
 		// A quoted empty key, and a block scalar that starts with ':', are
 		// YAML (#108).
 		{"quoted empty flow keys", "a: {'': x}\nb: {\"\": y}\n", "{a@1={@1=x@1}@1 b@2={@2=y@2}@2}"},
 		{"colon scalars in block", "a: :x\nb:\n  - :y\n", "{a@1=:x@1 b@2=[:y@3]@3}"},
+		// snakeyaml-engine reads an explicit key in a flow collection (#180).
+		{"explicit key in flow list", "a: [? x : 1]\n", "{a@1=[{x@1=1@1}@1]@1}"},
+		{"explicit key in flow map", "a: {? x : 1}\n", "{a@1={x@1=1@1}@1}"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			n, err := Parse([]byte(tc.in))
@@ -62,8 +66,8 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"less indented after block", "  a: 1\nb: 2\n", "line 2: unexpected indentation"},
 		{"tab in list", "-\n\t- a\n", "line 2: tab"},
 		{"tab in mapping", "a: 1\n\tb: 2\n", "line 2: tab"},
-		{"complex key", "? a\n: b\n", "line 1: complex keys"},
-		{"complex key in map", "a: 1\n? b\n", "line 2: complex keys"},
+		{"complex key", "? - a\n: b\n", "line 1: complex keys"},
+		{"complex key in map", "a: 1\n? [b]\n", "line 2: complex keys"},
 		{"deeper item", "- a\n - b\n- c\n  d: 1\n", "line 4: unexpected map key after a scalar"},
 		{"error in item block", "- a: 1\n  a: 2\n", "line 2: duplicate key"},
 		{"error in nested item", "-\n  a: &x 1\n", "line 2: anchors"},
@@ -102,8 +106,8 @@ func TestParseEdgeErrors(t *testing.T) {
 		{"empty key as a value", "a: : x\n", "line 1: expected a key before ':'"},
 		{"empty key as a list value", "- : x\n", "line 1: expected a key before ':'"},
 		{"empty key after a scalar", "a: b\n  : x\n", "line 2: expected a key before ':'"},
-		{"explicit key in flow list", "a: [? x : 1]\n", "line 1: complex keys"},
-		{"explicit key in flow map", "a: {? x : 1}\n", "line 1: complex keys"},
+		{"list as explicit key in flow list", "a: [? [x] : 1]\n", "line 1: complex keys"},
+		{"map as explicit key in flow map", "a: {? {x: y} : 1}\n", "line 1: complex keys"},
 		{"two colons in flow list", "a: [x: y: z]\n", "line 1: expected ',' or ']'"},
 		{"list as flow key", "a: {[x]: 1}\n", "line 1: flow map keys must be scalars"},
 		{"duplicate flow key", "a: {x: 1, x: 2}\n", "line 1: duplicate key \"x\""},
@@ -174,5 +178,68 @@ func TestNestingLimit(t *testing.T) {
 	}
 	if d := time.Since(start); d > 5*time.Second {
 		t.Errorf("a million nested items took %v", d)
+	}
+}
+
+// A large document takes linear time: a flow collection or a quoted
+// scalar in one over many lines, a plain scalar folded over many lines,
+// and a flow map with many keys each took quadratic time (#136; a 1.7 MB
+// flow list over 100,000 lines took about 48 s). Each case gets 2 s,
+// and took 15 s or more before.
+func TestLinearTime(t *testing.T) {
+	const n = 200_000
+	var keys, explicitKeys, tabKeys, explicitValues, sameLine, blockKeys strings.Builder
+	for i := range n {
+		fmt.Fprintf(&keys, "k%d: v, ", i)
+		fmt.Fprintf(&explicitKeys, "? k%d\n: v\n", i)
+		fmt.Fprintf(&tabKeys, "k%d: v\n \t\n", i)
+		fmt.Fprintf(&explicitValues, "? k%d # c\n  v\n", i)
+		fmt.Fprintf(&sameLine, "? 'k%d' v\n", i)
+		fmt.Fprintf(&blockKeys, "k%d:\n|\n x\n", i)
+	}
+	for _, tc := range []struct{ name, in string }{
+		{"flow list over lines", "a: [\n" + strings.Repeat("  x12345,\n", n) + "  ]\n"},
+		{"quoted scalar in a flow list over lines", "a: [\"x\n" + strings.Repeat("  y12345\n", n) + "  \"]\n"},
+		{"plain scalar over lines", "a: x\n" + strings.Repeat("  y12345\n", n)},
+		{"flow map with many keys", "a: {" + keys.String() + "}\n"},
+		// #152
+		{"flow map with a key on each line", "a: {\n" + strings.ReplaceAll(keys.String(), ", ", ",\n") + "}\n"},
+		{"flow list with a comment on each line", "a: [\n" + strings.Repeat("  x12345, # c\n", n) + "  ]\n"},
+		{"quoted scalar over lines", "a: \"x\n" + strings.Repeat("  y12345\n", n) + "  \"\n"},
+		{"block scalar over lines", "a: |+\n" + strings.Repeat("  y12345\n\n", n)},
+		{"explicit keys", explicitKeys.String()},
+		// #166
+		{"map with a line of blanks and a tab after each entry", tabKeys.String()},
+		{"flow list with a line of blanks and a tab after each line", "a: [\n" + strings.Repeat("  x12345\n  \t\n  , y\n", n) + "  ]\n"},
+		{"block scalar with a line of blanks and a tab after each line", "a: |\n" + strings.Repeat("  y12345\n   \t\n", n)},
+		{"plain scalar with a line of blanks and a tab after it", "a: x\n" + strings.Repeat("  y12345\n", n) + strings.Repeat(" \t\n", n)},
+		// #180
+		{"explicit keys with a value on the next line", explicitValues.String()},
+		{"explicit keys with a value on their line", sameLine.String()},
+		{"block scalars at their key's column", blockKeys.String()},
+		{"quoted explicit key over lines", "? \"k\n" + strings.Repeat("  y12345\n", n) + "  \" v\n"},
+		{"flow list with a dash on each line", "a: [\n" + strings.Repeat("  -x,\n", n) + "  ]\n"},
+	} {
+		opts := []Options{{}, {LibYAML: true}}
+		if strings.Contains(tc.in, "? 'k0' v") || strings.Contains(tc.in, "# c\n  v") || strings.HasPrefix(tc.in, "? \"") {
+			opts = opts[:1] // libyaml fails on a value there
+		}
+		for _, o := range opts {
+			t.Run(fmt.Sprintf("%s/%+v", tc.name, o), func(t *testing.T) {
+				done := make(chan error, 1)
+				go func() {
+					_, err := ParseWith([]byte(tc.in), o)
+					done <- err
+				}()
+				select {
+				case err := <-done:
+					if err != nil {
+						t.Fatal(err)
+					}
+				case <-time.After(2 * time.Second):
+					t.Fatal("took more than 2 s")
+				}
+			})
+		}
 	}
 }
