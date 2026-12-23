@@ -103,6 +103,8 @@ func TestCredentialsOnTheWire(t *testing.T) {
 		mu.Unlock()
 		// Only the UTF-8 password is right.
 		if len(auth) == 0 || auth[0] != "Basic "+base64.StdEncoding.EncodeToString([]byte("u:"+pass)) {
+			// Maven 3.9 and later answer it (#175).
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
@@ -321,7 +323,10 @@ func TestMavenResolverOptionsFromSettingsProfiles(t *testing.T) {
 			for k, v := range tc.env {
 				t.Setenv(k, v)
 			}
-			s := newHeaderServer(t, func(http.Header) bool { return true })
+			// Maven 3.9 and 3.10 send them after a 401 that asks for Basic
+			// authentication (#175).
+			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })
+			s.setChallenge(`Basic realm="r"`)
 			u, _ := url.Parse(s.URL)
 			text := `<settings><servers><server><id>corp</id><username>u</username><password>` + pass + `</password>
 <repositoryOrigins><repositoryOrigin>http://` + u.Host + `</repositoryOrigin></repositoryOrigins></server></servers>` + tc.profiles + `</settings>`
@@ -335,8 +340,9 @@ func TestMavenResolverOptionsFromSettingsProfiles(t *testing.T) {
 			} else {
 				files[".m2/settings.xml"] = text
 			}
-			got, _ := mavenRequest(t, s, "corp", files, opts)
-			if got.Get("Authorization") != tc.want {
+			mavenRequest(t, s, "corp", files, opts)
+			reqs := s.requests()
+			if got := reqs[len(reqs)-1]; got.Get("Authorization") != tc.want {
 				t.Errorf("Authorization %q, want %q", got.Get("Authorization"), tc.want)
 			}
 		})
@@ -648,9 +654,11 @@ func TestUserinfoOnTheWire(t *testing.T) {
 			return &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "corp", Unsent: true, DigestOnly: true, Source: "the build"}}}
 		}, want: []string{wireHex(asciiBytes, wireUser, wirePass)}},
 		{name: "Gradle: JVMUP_REPO_* wins over userinfo", tool: "gradle", env: true, want: []string{hex.EncodeToString([]byte("e:v"))}},
-		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
-		{name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		// Maven 3.9 and 3.10 send the userinfo after a 401 that asks for
+		// Basic authentication (observed with 3.9.11 and 3.10.3) (#175).
+		{after401: true, name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
+		{after401: true, name: "Maven 3.10.3: the build's credentials win", tool: "maven", version: "3.10.3", build: build, want: []string{rs}},
+		{after401: true, name: "Maven 3.10.3: the settings.xml server wins", tool: "maven", version: "3.10.3", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Maven 3.9.11 with Wagon", tool: "maven", version: "3.9.11", project: wagon, want: []string{raw}},
 		{name: "Maven 3.9.16 with Wagon that cannot load", tool: "maven", version: "3.9.16",
 			project: map[string]string{".mvn/maven.config": "-Dmaven.resolver.transport=wagon\n-Dmaven.wagon.http.serviceUnavailableRetryStrategy.class=\n"}, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
@@ -666,7 +674,9 @@ func TestUserinfoOnTheWire(t *testing.T) {
 		{after401: true, name: "Leiningen: userinfo wins over :username and :password", tool: "leiningen", build: build, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{after401: true, name: "Clojure CLI: userinfo wins over the settings.xml server", tool: "clojure", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
 		{after401: true, name: "JBang: decoded, ISO-8859-1", tool: "scripts", want: []string{wireHex(latin1Bytes, wireUser, wirePass)}},
-		{name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
+		// #175: the server's credentials wait for the 401 too (observed with
+		// JBang 0.145.0).
+		{after401: true, name: "JBang: the settings.xml server wins", tool: "scripts", settings: `<servers><server><id>corp</id><username>r</username><password>s</password></server></servers>`, want: []string{rs}},
 		{name: "Ant's Ivy", tool: "ant", ivy: true, want: nil},
 		{name: "an unknown tool: decoded, UTF-8", tool: "", want: []string{wireHex(utf8Bytes, wireUser, wirePass)}},
 	} {
@@ -802,8 +812,9 @@ func TestChallengeCharset(t *testing.T) {
 			want: [][]string{{latin1}, {utf8}}, ok: true},
 		{name: "JBang, Kotlin scripts: JVMUP_REPO_*", tool: "scripts", challenge: utf8Challenge, env: true,
 			want: [][]string{{latin1}}},
+		// After the 401 (#175).
 		{name: "Leiningen", tool: "leiningen", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
-			want: [][]string{{latin1}}},
+			want: [][]string{nil, {latin1}}},
 		{name: "sbt with coursier", tool: "sbt", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{utf8}}, ok: true},
 		{name: "Ant: Ivy's credentials, after the challenge", tool: "ant", challenge: `Basic charset=UTF-8 , realm="r"`, build: &model.BuildConfig{Credentials: []model.Credential{ivyCred}}, ivy: true,
@@ -813,7 +824,7 @@ func TestChallengeCharset(t *testing.T) {
 		{name: "Ant: other credentials", tool: "ant", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
 			want: [][]string{{latin1}}},
 		{name: "Maven", tool: "maven", version: "3.10.3", challenge: utf8Challenge, build: &model.BuildConfig{Credentials: []model.Credential{cred}},
-			want: [][]string{{latin1}}},
+			want: [][]string{nil, {latin1}}},
 		{name: "another scheme's charset", tool: "sbt", challenge: `Bearer charset="UTF-8"`, build: &model.BuildConfig{Credentials: []model.Credential{cred}}, ivy: true,
 			want: [][]string{{latin1}}},
 	} {
@@ -972,7 +983,7 @@ func TestRawUserinfo(t *testing.T) {
 
 // A settings.xml mirror whose URL has both userinfo and a query: Maven
 // 3.10.3 puts the path after the query, and sends the userinfo still
-// (#46).
+// (#46), after a 401 that asks for Basic authentication (#175).
 func TestMirrorUserinfoWithQuery(t *testing.T) {
 	srv, seen := wireRepo(t, `Basic realm="r"`, "none")
 	mirror := strings.Replace(srv.URL, "://", "://u:p@", 1) + "/m2?x=1"
@@ -981,8 +992,8 @@ func TestMirrorUserinfoWithQuery(t *testing.T) {
 		mirror + "</url></mirror></mirrors></settings>"})
 	c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "3.10.3"})
 	c.Versions(t.Context(), model.Repository{ID: "corp", URL: "https://repo.example/m2"}, "g", "a")
-	if got := seen(); len(got) == 0 || !slices.Equal(got[0], []string{hex.EncodeToString([]byte("u:p"))}) {
-		t.Errorf("Authorization %q, want u:p", got)
+	if got := seen(); len(got) < 2 || got[0] != nil || !slices.Equal(got[1], []string{hex.EncodeToString([]byte("u:p"))}) {
+		t.Errorf("Authorization %q, want none, then u:p", got)
 	}
 }
 

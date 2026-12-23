@@ -163,6 +163,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// dependencies of the projects that resolve through it unchecked,
 		// in every model, jvmup export's too.
 		markUnresolvable(e.project, &e.extras)
+		// So does a repository Gradle fails every request to, for the
+		// projects whose own list holds it.
+		scopeFailingRepositories(e.project, &e.extras)
 	}
 	mergeNested(main, nested)
 	buildRoots := map[string]string{}

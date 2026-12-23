@@ -1,0 +1,334 @@
+package metadata
+
+import (
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
+)
+
+// configuredAuthRepo answers a request with user:pass as Basic
+// authentication with the fixture, unless refused, and any other with an
+// answer that depends on the path's first segment: a 401 with a Basic
+// challenge (basic, other), with Basic and Digest (both), Digest and Basic
+// (bothd), Basic and a Digest challenge without a nonce (nononce), without
+// a challenge (nochal), or a 403 (forbid). It records each request as
+// "<segment> <hex of the Basic credentials> <X-Test header>".
+func configuredAuthRepo(t *testing.T, user, pass string) (*httptest.Server, func() []string, *atomic.Bool) {
+	t.Helper()
+	var mu sync.Mutex
+	var seen []string
+	var refuse atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		segment := strings.SplitN(r.URL.Path, "/", 3)[1]
+		mu.Lock()
+		seen = append(seen, segment+" "+basicHex(r.Header.Get("Authorization"))+" "+r.Header.Get("X-Test"))
+		mu.Unlock()
+		if u, p, ok := r.BasicAuth(); ok && u == user && p == pass && !refuse.Load() {
+			fmt.Fprint(w, fixture)
+			return
+		}
+		switch segment {
+		case "both":
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+			w.Header().Add("WWW-Authenticate", `Digest realm="r", nonce="n", qop="auth"`)
+		case "bothd":
+			w.Header().Add("WWW-Authenticate", `Digest realm="r", nonce="n", qop="auth"`)
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+		case "nononce":
+			w.Header().Add("WWW-Authenticate", `Basic realm="r"`)
+			w.Header().Add("WWW-Authenticate", `Digest realm="r"`)
+		case "nochal":
+		case "forbid":
+			w.WriteHeader(http.StatusForbidden)
+			return
+		default:
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		out := slices.Clone(seen)
+		seen = nil
+		return out
+	}, &refuse
+}
+
+// configuredClient is a client of tool with the credentials u:p configured
+// for repositories corp and other as the tool takes them: Leiningen's
+// :username and :password, a settings.xml server with an <httpHeaders>
+// header X-Test for the Clojure CLI and JBang.
+func configuredClient(t *testing.T, tool string) *Client {
+	t.Helper()
+	home := t.TempDir()
+	if tool == "leiningen" {
+		build := &model.BuildConfig{}
+		for _, id := range []string{"corp", "other"} {
+			build.Credentials = append(build.Credentials, model.Credential{RepositoryID: id, Username: "u", Password: "p", Source: "project.clj :repositories " + id})
+		}
+		return NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool, Build: build})
+	}
+	var servers string
+	for _, id := range []string{"corp", "other"} {
+		servers += `<server><id>` + id + `</id><username>u</username><password>p</password>` +
+			`<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property></httpHeaders></configuration></server>`
+	}
+	writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers>" + servers + "</servers></settings>"})
+	return NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tool})
+}
+
+// Leiningen's :username and :password, and a settings.xml server's username
+// and password for the Clojure CLI and JBang, wait for a 401 that asks for
+// Basic authentication, the server's headers going with the first request:
+// a 401 that also offers Digest is answered with Digest, which jvmup cannot
+// send, and a 403 or a 401 without a challenge gets none of them. The
+// Clojure CLI and JBang then send them at once to the same repository,
+// and Leiningen waits for a 401 at each file (observed with Leiningen
+// 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
+// server). jvmup waits again after a refusal, which ends the tools'
+// resolution, so what they do next is not observed (#175).
+func TestConfiguredCredentialsAfterBasic401(t *testing.T) {
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	srv, seen, refuse := configuredAuthRepo(t, "u", "p")
+	up := wireHex(latin1Bytes, "u", "p")
+	lookup := func(c *Client, segment, id, artifact string) error {
+		_, err := c.Versions(t.Context(), model.Repository{ID: id, URL: srv.URL + "/" + segment + "/"}, "g", artifact)
+		return err
+	}
+	for _, tool := range []string{"leiningen", "clojure", "scripts"} {
+		t.Run(tool, func(t *testing.T) {
+			header := "v"
+			if tool == "leiningen" {
+				header = ""
+			}
+			req := func(segment string, sent bool) string {
+				if sent {
+					return segment + " " + up + " " + header
+				}
+				return segment + "  " + header
+			}
+			keeps := tool != "leiningen"
+
+			// After the 401, then at once for the Clojure CLI and JBang,
+			// after a 401 again for Leiningen.
+			c := configuredClient(t, tool)
+			for _, a := range []string{"a", "b"} {
+				if err := lookup(c, "basic", "corp", a); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{req("basic", false), req("basic", true), req("basic", true)}
+			if !keeps {
+				want = []string{req("basic", false), req("basic", true), req("basic", false), req("basic", true)}
+			}
+			if got := seen(); !slices.Equal(got, want) {
+				t.Errorf("after a 401: %q, want %q", got, want)
+			}
+			// Another repository on the same host waits for its own 401.
+			if err := lookup(c, "other", "other", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := seen(), []string{req("other", false), req("other", true)}; !slices.Equal(got, want) {
+				t.Errorf("another repository: %q, want %q", got, want)
+			}
+			if keeps {
+				// Refused once: the next request waits for a 401 again.
+				refuse.Store(true)
+				if err := lookup(c, "basic", "corp", "c"); err == nil {
+					t.Error("refused: no error")
+				}
+				refuse.Store(false)
+				if err := lookup(c, "basic", "corp", "d"); err != nil {
+					t.Fatal(err)
+				}
+				if got, want := seen(), []string{req("basic", true), req("basic", false), req("basic", true)}; !slices.Equal(got, want) {
+					t.Errorf("after a refusal: %q, want %q", got, want)
+				}
+			}
+
+			// Digest wins over Basic, unless it has no nonce.
+			for segment, want := range map[string][]string{
+				"both":    {req("both", false)},
+				"bothd":   {req("bothd", false)},
+				"nononce": {req("nononce", false), req("nononce", true)},
+			} {
+				c := configuredClient(t, tool)
+				err := lookup(c, segment, "corp", "a")
+				if got := seen(); !slices.Equal(got, want) {
+					t.Errorf("%s: %q, want %q", segment, got, want)
+				}
+				if len(want) == 1 && (err == nil || !strings.Contains(err.Error(), "asks for Digest authentication, which jvmup cannot send")) {
+					t.Errorf("%s: %v", segment, err)
+				}
+			}
+
+			// A 403, or a 401 that asks for nothing: never sent.
+			for _, segment := range []string{"forbid", "nochal"} {
+				c := configuredClient(t, tool)
+				if err := lookup(c, segment, "corp", "a"); err == nil {
+					t.Errorf("%s: no error", segment)
+				}
+				if got, want := seen(), []string{req(segment, false)}; !slices.Equal(got, want) {
+					t.Errorf("%s: %q, want %q", segment, got, want)
+				}
+			}
+
+			// JVMUP_REPO_<ID>_* go with the first request, the server's
+			// username with them.
+			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "p")
+			c = configuredClient(t, tool)
+			if err := lookup(c, "both", "corp", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := seen(), []string{req("both", true)}; !slices.Equal(got, want) {
+				t.Errorf("JVMUP_REPO_CORP_PASSWORD: %q, want %q", got, want)
+			}
+			unsetEnv(t, "JVMUP_REPO_CORP_PASSWORD")
+		})
+	}
+}
+
+// The user and password of a repository URL are kept after their 401 as
+// configured credentials are: by the Clojure CLI and JBang, not by
+// Leiningen (observed with Clojure CLI 1.12.8.1686, JBang 0.145.0 and
+// Leiningen 2.13.1) (#175).
+func TestUserinfoAnswerKept(t *testing.T) {
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	srv, seen, _ := configuredAuthRepo(t, "u", "p")
+	up := wireHex(latin1Bytes, "u", "p")
+	for tool, want := range map[string][]string{
+		"leiningen": {"basic  ", "basic " + up + " ", "basic  ", "basic " + up + " "},
+		"clojure":   {"basic  ", "basic " + up + " ", "basic " + up + " "},
+		"scripts":   {"basic  ", "basic " + up + " ", "basic " + up + " "},
+	} {
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tool})
+		repo := model.Repository{ID: "corp", URL: strings.Replace(srv.URL, "://", "://u:p@", 1) + "/basic/"}
+		for _, a := range []string{"a", "b"} {
+			if _, err := c.Versions(t.Context(), repo, "g", a); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := seen(); !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q", tool, got, want)
+		}
+	}
+}
+
+// Maven 3.9's and 3.10's own transport hold a settings.xml server's
+// username and password back until a 401 that asks for Basic
+// authentication, its <httpHeaders> on the first request, and answer a 401
+// that also offers Digest with Digest; then they send them at once, Maven
+// 3.10 to that repository, Maven 3.9 to every repository on the same
+// host and port. preemptiveAuth sends them with the first request
+// (observed with Maven 3.9.11 and 3.10.3 through a logging server) (#175).
+func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	srv, seen, _ := configuredAuthRepo(t, "u", "p")
+	up := wireHex(latin1Bytes, "u", "p")
+	client := func(version, config string) *Client {
+		home, dir := t.TempDir(), t.TempDir()
+		var servers string
+		for _, id := range []string{"corp", "other"} {
+			servers += `<server><id>` + id + `</id><username>u</username><password>p</password>` +
+				`<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property></httpHeaders></configuration></server>`
+		}
+		writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers>" + servers + "</servers></settings>"})
+		if config != "" {
+			writeFiles(t, dir, map[string]string{".mvn/maven.config": config + "\n"})
+		}
+		return NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: "maven", ToolVersion: version})
+	}
+	lookup := func(c *Client, segment, id, artifact string) error {
+		_, err := c.Versions(t.Context(), model.Repository{ID: id, URL: srv.URL + "/" + segment + "/"}, "g", artifact)
+		return err
+	}
+	for _, version := range []string{"3.9.11", "3.10.3"} {
+		t.Run(version, func(t *testing.T) {
+			c := client(version, "")
+			for _, step := range []struct{ segment, id, artifact string }{{"basic", "corp", "a"}, {"basic", "corp", "b"}, {"other", "other", "a"}} {
+				if err := lookup(c, step.segment, step.id, step.artifact); err != nil {
+					t.Fatal(err)
+				}
+			}
+			want := []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other " + up + " v"}
+			if version == "3.10.3" {
+				want = []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other  v", "other " + up + " v"}
+			}
+			if got := seen(); !slices.Equal(got, want) {
+				t.Errorf("after a 401: %q, want %q", got, want)
+			}
+			// Digest wins over Basic.
+			c = client(version, "")
+			if err := lookup(c, "both", "corp", "a"); err == nil || !strings.Contains(err.Error(), "asks for Digest authentication") {
+				t.Errorf("Basic and Digest: %v", err)
+			}
+			if got, want := seen(), []string{"both  v"}; !slices.Equal(got, want) {
+				t.Errorf("Basic and Digest: %q, want %q", got, want)
+			}
+			// preemptiveAuth: with the first request.
+			key := "-Daether.transport.http.preemptiveAuth=true"
+			if version == "3.9.11" {
+				key = "-Daether.connector.http.preemptiveAuth=true"
+			}
+			c = client(version, key)
+			if err := lookup(c, "both", "corp", "a"); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := seen(), []string{"both " + up + " v"}; !slices.Equal(got, want) {
+				t.Errorf("preemptiveAuth: %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// Only the tool's own credentials wait for the 401: those of an sbt
+// credentials file, which Maven and Leiningen never read, go with the
+// first request, so a repository that answers 404 to an anonymous request
+// is still read (#175).
+func TestJvmupCredentialsFirst(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	var mu sync.Mutex
+	var seen []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.Header.Get("Authorization"))
+		mu.Unlock()
+		if user, pass, ok := r.BasicAuth(); !ok || user != "u" || pass != "p" {
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(srv.Close)
+	host := strings.TrimPrefix(srv.URL, "http://")
+	for _, tc := range []struct{ tool, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"leiningen", ""}, {"clojure", ""}, {"scripts", ""}} {
+		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".sbt/.credentials": "realm=r\nhost=" + strings.Split(host, ":")[0] + "\nuser=u\npassword=p\n"})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			v, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			if err != nil || len(v) == 0 {
+				t.Fatalf("versions %v, error %v", v, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if len(seen) == 0 || seen[0] == "" {
+				t.Errorf("Authorization %q, want it with the first request", seen)
+			}
+		})
+	}
+}

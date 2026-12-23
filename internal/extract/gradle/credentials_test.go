@@ -403,6 +403,59 @@ func TestMarkUnresolvable(t *testing.T) {
 	}
 }
 
+// A library repository Gradle fails every request to fails the lookups of
+// the projects whose own list holds it, and no other: another project's
+// repository of the same name and URL keeps its own credentials, or none,
+// without a warning about two declarations; a plugin or buildscript
+// repository's failure still counts by name and URL (#175).
+func TestScopeFailingRepositories(t *testing.T) {
+	const corp, other = "https://corp.example/m2/", "https://other.example/m2"
+	p := &model.Project{Modules: []model.Module{
+		{Name: ":a", Repositories: []model.Repository{{ID: "corp", URL: corp}, {ID: "other", URL: other}}},
+		{Name: ":b", Repositories: []model.Repository{{ID: "corp", URL: corp}}},
+		{Name: ":c", Repositories: []model.Repository{{ID: "corp", URL: corp}}},
+		{Name: ":d", Repositories: []model.Repository{{ID: "other", URL: other}}},
+		// The plugin repositories are not the project's list.
+		{Name: ":e", Repositories: []model.Repository{{ID: "plugins", URL: other}}, PluginRepositories: []model.Repository{{ID: "plugins", URL: other}}},
+	}}
+	var extras exportExtras
+	extras.Modules = make([]exportModule, 5)
+	extras.Modules[0].FailingRepositories = []failingRepository{{Repository: "corp", URL: "https://corp.example/m2", Fails: "headerWithoutName"},
+		{Repository: "other", URL: other, Fails: "unknown"}}
+	extras.Modules[2].FailingRepositories = []failingRepository{{Repository: "corp", URL: corp, Fails: "headerWithEmptyName"}}
+	scopeFailingRepositories(p, &extras)
+	for i, want := range []string{"gradle-fails:headerWithoutName", "", "gradle-fails:headerWithEmptyName", "", ""} {
+		if got := p.Modules[i].Repositories[0].Scope; got != want {
+			t.Errorf("%s: scope %q, want %q", p.Modules[i].Name, got, want)
+		}
+	}
+	if got := p.Modules[0].Repositories[1].Scope; got != "" {
+		t.Errorf("a reason this jvmup does not know: scope %q", got)
+	}
+	entries := []repoCredential{
+		{ID: "corp", URL: corp, Fails: "headerWithoutName", Library: true},
+		{ID: "corp", URL: corp, Fails: "headerWithEmptyName", Library: true},
+		{ID: "corp", URL: corp, Username: "u", Password: "p"},
+		{ID: "plugins", URL: other, Fails: "headerWithoutName"},
+	}
+	creds, warnings := buildCredentials(p, entries)
+	if len(warnings) != 0 {
+		t.Errorf("warnings %q", warnings)
+	}
+	const source = "Gradle's credentials for repository "
+	want := []model.Credential{
+		{RepositoryID: "corp", Host: "corp.example", Username: "u", Password: "p", AfterBasic: true, Source: source + "corp"},
+		{RepositoryID: "plugins", Host: "other.example", Fails: failReasons["headerWithoutName"], Source: source + "plugins"},
+		{RepositoryID: "corp", RepositoryScope: "gradle-fails:headerWithoutName", RepositoryURL: "https://corp.example/m2", Host: "corp.example",
+			Fails: failReasons["headerWithoutName"], Source: source + "corp"},
+		{RepositoryID: "corp", RepositoryScope: "gradle-fails:headerWithEmptyName", RepositoryURL: "https://corp.example/m2", Host: "corp.example",
+			Fails: failReasons["headerWithEmptyName"], Source: source + "corp"},
+	}
+	if !slices.EqualFunc(creds, want, model.Credential.Equal) {
+		t.Errorf("credentials\n%#v\nwant\n%#v", creds, want)
+	}
+}
+
 // The init script reports a refused repository with each module of each
 // build's export, the nested builds' too; jvmup marks the modules of that
 // build before it merges the builds, and the report never reaches the
@@ -460,6 +513,59 @@ func TestExtractRefusedRepository(t *testing.T) {
 	}
 	if !maps.Equal(got, want) {
 		t.Errorf("unchecked reasons %q, want %q", got, want)
+	}
+}
+
+// The init script reports the failing repositories of each project with
+// each module of each build's export, the nested builds' too; jvmup scopes
+// them per export, before it merges the builds, and the report never
+// reaches the model (#175).
+func TestExtractFailingRepositories(t *testing.T) {
+	dir := t.TempDir()
+	const corp = "https://corp.example/m2/"
+	dep := []map[string]any{{"group": "com.example", "artifact": "lib", "version": "1.0", "scope": "implementation", "sourceSetScope": true}}
+	repos := []map[string]string{{"id": "corp", "url": corp}}
+	failing := func(fails string) []map[string]string {
+		return []map[string]string{{"repository": "corp", "url": corp, "fails": fails}}
+	}
+	export := func(root string, included []map[string]string, modules ...map[string]any) string {
+		data, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "toolVersion": "9.9.4", "root": root,
+			"modules": modules, "includedBuilds": included})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	inc := filepath.Join(dir, "inc")
+	main := export(dir, []map[string]string{{"name": "inc", "dir": inc}},
+		map[string]any{"name": ":", "dependencies": dep, "repositories": repos, "coordinates": "g:root"},
+		map[string]any{"name": ":a", "dependencies": dep, "repositories": repos, "coordinates": "g:a", "failingRepositories": failing("headerWithoutName")})
+	nested, err := json.Marshal(map[string]string{
+		"nested-inc.json": export(inc, nil,
+			map[string]any{"name": ":", "dependencies": dep, "repositories": repos, "coordinates": "g:inc", "failingRepositories": failing("headerWithEmptyName")},
+			map[string]any{"name": ":x", "dependencies": dep, "repositories": repos, "coordinates": "g:x"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := fakeTool(t, "write", "-Djvmup.out=", main)
+	t.Setenv("JVMUP_FAKE_NESTED", string(nested))
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command, SkipBuildConfig: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := json.Marshal(p); strings.Contains(string(data), "failingRepositories") || strings.Contains(string(data), "headerWithoutName") {
+		t.Errorf("the export's report is in the model: %s", data)
+	}
+	want := map[string]string{":": "", ":a": failScope + "headerWithoutName", ":inc": failScope + "headerWithEmptyName", ":inc:x": ""}
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		if len(m.Repositories) == 1 {
+			got[m.Name] = m.Repositories[0].Scope
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("scopes %q, want %q", got, want)
 	}
 }
 
@@ -1087,6 +1193,87 @@ func TestIntegrationRefusedPerProject(t *testing.T) {
 	}
 	if len(report.Errors) != 0 {
 		t.Errorf("errors %q", report.Errors)
+	}
+}
+
+// HTTP header credentials without a name, or with an empty name next to an
+// HttpHeaderAuthentication, fail every request of the projects whose own
+// list has them: another project that declares a repository of the same
+// name and URL with its own credentials resolves through it as Gradle
+// resolves it alone (observed with Gradle 8.5 and 9.9.4 through a logging
+// server) (#175).
+func TestIntegrationRequestFailurePerProject(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	for _, k := range []string{"JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD"} {
+		t.Setenv(k, "")
+		os.Unsetenv(k)
+	}
+	repo := newAuthRepo(t)
+	url := repo.URL + "/"
+	corp := func(credentials string) string {
+		return `maven { name = 'corp'; url = uri('` + url + `'); allowInsecureProtocol = true
+    ` + credentials + ` }`
+	}
+	project := func(repos ...string) string {
+		return "plugins { id 'java' }\nrepositories {\n" + strings.Join(repos, "\n") +
+			"\n}\ndependencies { implementation 'com.example.private:lib:1.0' }\n"
+	}
+	dir := t.TempDir()
+	userHome := filepath.Join(t.TempDir(), "gradle home")
+	files := map[string]string{
+		"settings.gradle": "rootProject.name = 'failing'\ninclude 'a', 'b', 'e'\n",
+		"a/build.gradle":  project(corp("credentials(HttpHeaderCredentials) { value = 'x' }\n    authentication { header(HttpHeaderAuthentication) }")),
+		"b/build.gradle":  project(corp("credentials { username = '" + itUser + "'; password = '" + itPass + "' }")),
+		"e/build.gradle":  project(corp("credentials(HttpHeaderCredentials) { name = ''; value = 'x' }\n    authentication { header(HttpHeaderAuthentication) }")),
+	}
+	for name, content := range files {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.MkdirAll(userHome, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// No daemon is left holding the temporary user home.
+	if err := os.WriteFile(filepath.Join(userHome, "gradle.properties"), []byte("org.gradle.daemon=false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GRADLE_USER_HOME", userHome)
+	var log bytes.Buffer
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Log: &log})
+	if err != nil {
+		t.Fatalf("%v\n%s", err, log.String())
+	}
+	if exported, _ := json.Marshal(p); strings.Contains(string(exported)+log.String(), itPass) || strings.Contains(string(exported), "failingRepositories") {
+		t.Errorf("the model or log has the password or the export's extras:\n%s", exported)
+	}
+	if len(p.Warnings) != 1 || !strings.HasPrefix(p.Warnings[0], "no Gradle wrapper") {
+		t.Errorf("Gradle %s: unexpected warnings %q", p.ToolVersion, p.Warnings)
+	}
+	client := metadata.NewClient(metadata.Options{HomeDir: t.TempDir(), Tool: p.Tool, ProjectDir: p.Root, Build: p.Build})
+	report := check.Run(t.Context(), p, check.Options{MetadataClient: client})
+	got := map[string]string{}
+	for _, r := range report.Results {
+		if r.Dependency.Group == "com.example.private" {
+			got[r.Module] = r.Status + " " + r.Latest
+		}
+	}
+	for module, want := range map[string]string{":a": "unchecked ", ":b": "outdated 1.1", ":e": "unchecked "} {
+		if got[module] != want {
+			t.Errorf("%s: %q, want %q", module, got[module], want)
+		}
+	}
+	errors := strings.Join(report.Errors, "\n")
+	for _, want := range []string{failReasons["headerWithoutName"], failReasons["headerWithEmptyName"]} {
+		if !strings.Contains(errors, want) {
+			t.Errorf("errors %q, want %q", report.Errors, want)
+		}
 	}
 }
 

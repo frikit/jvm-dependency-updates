@@ -119,8 +119,9 @@ type Client struct {
 	proxyAsked sync.Map
 	// socksTransports holds a transport per SOCKS proxy (routing.transport).
 	socksTransports sync.Map
-	// basicAnswered holds the repositories of a Gradle build (by ID and
-	// URL) whose 401 the credentials held back for it answered (getOnce).
+	// basicAnswered holds the repositories (by ID and URL) whose 401 the
+	// credentials held back for them answered, for a tool that keeps the
+	// answer (getOnce).
 	basicAnswered sync.Map
 	// met holds the warnings the lookups met, once each (Warnings).
 	met sync.Map
@@ -1429,7 +1430,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// and whether or not it sends them (model.Credential's Unsent), and not
 	// for one with only those (roundTrip).
 	has := cred.sends() || cred.unsent
+	usedUserinfo := false
 	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
+		usedUserinfo = true
 		// Gradle sends the URL's user and password with the first request
 		// when its preemptive authentication is on, which the repository's
 		// own credentials say (a BasicAuthentication in its authentication
@@ -1439,6 +1442,15 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		preemptive := c.opts.Tool == "gradle" && cred.build && cred.sends() && !cred.afterBasic
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic && !preemptive
+	}
+	// Only the tool's own credentials wait: a settings.xml server's and
+	// those the build holds (Leiningen's :username and :password). jvmup's
+	// other sources, which the tool never reads (JVMUP_REPO_<ID>_*, sbt
+	// credentials files, coursier's), go with the first request, as for
+	// every tool (repoCredentials). The user and password of the URL go as
+	// wire.userinfoAfterBasic says.
+	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
+		cred.afterBasic, cred.headersFirst = true, true
 	}
 	if cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
@@ -1471,9 +1483,14 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// refused (observed with Gradle 8.5 and 9.9.4 through a logging server:
 	// a username and password, or a URL's user and password next to them,
 	// went with each request after the first 401; a URL's user and
-	// password alone waited for a 401 at each request).
-	answerKey := repoKey(repo)
-	keepsAnswer := c.opts.Tool == "gradle" && has && cred.afterBasic
+	// password alone waited for a 401 at each request). The Clojure CLI
+	// and JBang keep it for any credentials they hold back
+	// (wire.keepsAnswer).
+	var answerKey any = repoKey(repo)
+	if w.answerByHost {
+		answerKey = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + urlPort(u)
+	}
+	keepsAnswer := cred.afterBasic && (w.keepsAnswer || c.opts.Tool == "gradle" && has)
 	if _, answered := c.basicAnswered.Load(answerKey); keepsAnswer && answered {
 		cred.afterBasic = false
 	}
@@ -1482,7 +1499,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	c.noteOwnSent(w, repo, u, cred, locations)
 	held := cred.held()
 	if held {
-		resp, err = c.send(ctx, w, u, server{})
+		first := server{}
+		if cred.headersFirst {
+			first.headers = cred.headers
+		}
+		resp, err = c.send(ctx, w, u, first)
 	} else {
 		resp, err = c.send(ctx, w, u, cred)
 	}
@@ -1665,7 +1686,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 	case held && cred.afterBasic, netrcAsked:
 		// URL userinfo for Leiningen, the Clojure CLI and JBang
-		// (wire.userinfoAfterBasic) and ~/.netrc for Bazel's maven and
+		// (wire.userinfoAfterBasic), and their configured credentials
+		// (wire.configuredAfterBasic), and ~/.netrc for Bazel's maven and
 		// gradle resolvers go after a 401 that asks for Basic
 		// authentication as the tool reads it (wire.asksForBasic), in the
 		// charset it asks for when the tool follows that, to the URL that
