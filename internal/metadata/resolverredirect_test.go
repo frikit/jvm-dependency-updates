@@ -49,7 +49,7 @@ func TestResolverRedirectOptions(t *testing.T) {
 		{name: "redirectMode SAME_AUTHORITY to the same host and port", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=same_authority"},
 		{name: "redirectMode SAME_AUTHORITY to another port", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=SAME_AUTHORITY", elsewhere: true, err: "only to the repository's own host and port"},
 		{name: "redirectMode ANY", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=ANY", elsewhere: true},
-		{name: "an unknown redirectMode reads nothing", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=bogus", err: `redirectMode "bogus"`},
+		{name: "an unknown redirectMode reads nothing", version: "3.10.3", opts: "-Daether.transport.http.redirectMode=bogus", err: "with this aether.transport.http.redirectMode, which is not NONE, SAME_AUTHORITY or ANY"},
 		{name: "followRedirects false", version: "3.10.3", opts: "-Daether.transport.apache.followRedirects=FALSE", err: "Maven follows none"},
 		{name: "followRedirects yes is false", version: "3.10.3", opts: "-Daether.transport.apache.followRedirects.corp=yes -Daether.transport.apache.followRedirects=true", err: "Maven follows none"},
 		{name: "redirectMode wins over followRedirects", version: "3.10.3", opts: "-Daether.transport.apache.followRedirects=false -Daether.transport.http.redirectMode=ANY"},

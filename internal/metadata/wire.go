@@ -736,7 +736,7 @@ func resolverRedirects(v string, props map[string]string, id string) (redirectMo
 		case "ANY":
 			mode = redirectAny
 		default:
-			return mode, insecure, fmt.Errorf("not sent: Maven reads no repository with aether.transport.http.redirectMode %q, which is not NONE, SAME_AUTHORITY or ANY", m)
+			return mode, insecure, errors.New("not sent: Maven reads no repository with this aether.transport.http.redirectMode, which is not NONE, SAME_AUTHORITY or ANY")
 		}
 	}
 	return mode, insecure, nil
