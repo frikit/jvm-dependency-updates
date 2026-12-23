@@ -169,15 +169,39 @@ and 2.1.1):
   Scala 3 `new Base:`) is one as well. A `val` or `var` parameter of a
   class (`class Pinned(override val pekko: String)`) is one of its
   members, which jvmup does not follow; another parameter binds only in
-  the class's body. An inherited member binds before an import of the body
+  the class's body. A private member (`private`, `private[this]`, a
+  `private val` parameter, a private object, class or trait) is not
+  inherited: the name binds around, as it does with scalac 2.12.20 and
+  3.9.0; `private[p]` and `protected` ones are inherited, and so is a
+  name that a member which is not private overloads. An inherited
+  member binds before an import of the body
   or around it and a member of the package in another file. A definition
   of a scope around it in the same file Scala 3 refuses as ambiguous, but
   for a top-level one of a `.scala` file, where the inherited member binds
   first; Scala 2 binds the inherited member (2.12.20, sbt 1.11.7's,
   refuses both). The object's own member overrides an
-  inherited one. jvmup does not follow an abstract member, an inherited
-  object, nor a `def` whose value reads a member that the object or
-  another parent overrides (Scala calls the override). A parent jvmup
+  inherited one. An inherited object is followed: with
+  `trait Base { object Versions { ... } }`, `Deps.Versions.pekko`,
+  `import Deps.Versions._` and `Versions.pekko` in the body of `Deps`
+  have `Base`'s `Versions`, its nested objects too. A parent's name binds
+  as a term does (scalac 2.12.20 and 3.9.0): a class or trait that an
+  object or class around inherits (`object D extends Inner` in
+  `object O extends Base`, with `trait Base { trait Inner }`) or that the
+  object of a path inherits (`extends Deps.Inner`) binds first, and a
+  `type` member, also one a wildcard import brings, is not followed. `_root_` has no member of the empty
+  package: `extends _root_.Base` and `_root_.Versions.pekko` name nothing
+  there. jvmup does not follow an abstract member, nor a `def` whose
+  value reads a member that the object or another parent overrides
+  (Scala calls the override), also from an object, class or trait nested
+  in the trait that declares the member (`object Versions { val pekko = v }`
+  in `trait Base { def v = ... }` with `object Deps extends Base { override def v = ... }`;
+  also when the trait is nested in one that an object further out
+  extends and overrides). A declaration in the body of a class or trait,
+  or of an object nested in one, whose version reads a member that a
+  template of the sources extending it overrides is not followed either:
+  each object that extends it has its own value.
+  An object nested in a class or trait is followed only through the path
+  of an object that extends it. A parent jvmup
   cannot read (a library's) may bring the name: it hides an import and a
   package member around (with sbt 1 a definition around too), and a
   wildcard import of such an object counts as a library's. sbt's `AutoPlugin` brings only its own members
