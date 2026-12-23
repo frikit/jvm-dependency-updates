@@ -1458,7 +1458,8 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 // hideRJEProxyHost hides what rjeProxyProperties took from the user or
 // password of a proxy variable. A password with a / may give the port its
 // first characters, and before 2.9 the host is the user (#115). The host and
-// port as written are those after the last @. Another host is replaced by the
+// port as written are those after the last @ (a # is kept: rules_jvm_external
+// does not end them there, and #BEEF is a port). Another host is replaced by the
 // variable's whole value, so that requests fail with a message that shows
 // nothing of it (proxyDef.unusable). Another port that the JVM reads as a
 // number (jvmInteger, also hexadecimal) is marked (cutProxyPort), as
@@ -1479,7 +1480,7 @@ func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (stri
 				continue
 			}
 			authority := raw[at+1:]
-			if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+			if i := strings.IndexAny(authority, "/?"); i >= 0 {
 				authority = authority[:i]
 			}
 			host, port, _ := strings.Cut(authority, ":")

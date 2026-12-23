@@ -224,8 +224,90 @@ func (e mavenEnv) rcSetRisky(s rcSet) bool {
 }
 
 // rcAssigned finds where a line of an rc file assigns a launcher variable
-// (also export NAME=, NAME+=).
-var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)\+?=`)
+// (also export NAME=, NAME+=, NAME[0]=); rcAssignments finds ${NAME:=word} too.
+var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)(?:\[[^\]]*\])?\+?=`)
+
+// rcAssignment is a place where a line of an rc file assigns the launcher
+// variable name: text is what follows NAME=, or the word of ${NAME:=word}
+// or ${NAME=word} when operand is set, quoted when that is in double
+// quotes, open when no } ends it.
+type rcAssignment struct {
+	name, text            string
+	operand, quoted, open bool
+}
+
+// rcAssignments returns the places where line assigns a launcher variable.
+func rcAssignments(line string) []rcAssignment {
+	var out []rcAssignment
+	for _, m := range rcAssigned.FindAllStringSubmatchIndex(line, -1) {
+		out = append(out, rcAssignment{name: line[m[2]:m[3]], text: line[m[1]:]})
+	}
+	for _, m := range assignment.FindAllStringSubmatchIndex(line, -1) {
+		if name := line[m[2]:m[3]]; slices.Contains(launcherVariables, name) {
+			a := rcAssignment{name: name, text: line[m[1]:], operand: true, quoted: inDoubleQuotes(line[:m[0]])}
+			if end := braceEnd(line, m[1]); end < 0 {
+				a.open = true
+			} else {
+				a.text = line[m[1]:end]
+			}
+			out = append(out, a)
+		}
+	}
+	return out
+}
+
+// inDoubleQuotes reports whether what follows before, the start of a line, is
+// in double quotes.
+func inDoubleQuotes(before string) bool {
+	double, single := false, false
+	for i := 0; i < len(before); i++ {
+		switch c := before[i]; {
+		case single:
+			single = c != '\''
+		case c == '\\':
+			i++
+		case c == '"':
+			double = !double
+		case c == '\'':
+			single = !double
+		}
+	}
+	return double
+}
+
+// values returns the values a may give its variable, with the variables
+// lookup gives, and the names of those it reads: one, or for the word of
+// ${NAME:=word} those in and out of double quotes, where single quotes are
+// text or not: masking both does no harm. ok is false when jvmup cannot
+// evaluate it, or sh and dash read it differently (evalOperand) (#216).
+func (a rcAssignment) values(lookup func(string) string) (values, reads []string, ok bool) {
+	if !a.operand {
+		v, n, ok := shellWord(a.text, lookup)
+		return []string{v}, shellExpandedNames(a.text[:n]), ok
+	}
+	if a.open {
+		return nil, nil, false
+	}
+	for _, m := range shellReadName.FindAllStringSubmatch(a.text, -1) {
+		reads = append(reads, m[1])
+	}
+	st := newEvalState(envVars(lookup))
+	st.strict = true
+	_, status, _ := evalOperand(a.text, st, a.quoted)
+	ok = status == evalOK
+	for _, quoted := range []bool{false, true} {
+		pieces, status, _ := evalOperand(a.text, newEvalState(envVars(lookup)), quoted)
+		if status != evalOK {
+			continue
+		}
+		var b strings.Builder
+		for _, p := range pieces {
+			b.WriteString(p.text)
+		}
+		values = append(values, b.String())
+	}
+	return values, reads, ok
+}
 
 // rcOptions reads the values the rc line s, which jvmup does not read as a
 // whole (a line in a condition, say), assigns to launcher variables, each as
@@ -260,23 +342,27 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 		}
 		return e.rc.maybe[name] || e.rc.doubtful(name)
 	}
-	for _, m := range rcAssigned.FindAllStringSubmatchIndex(s.text, -1) {
-		name, rest := s.text[m[2]:m[3]], s.text[m[1]:]
-		value, n, ok := shellWord(rest, lookup)
+	for _, a := range rcAssignments(s.text) {
+		name := a.name
+		values, reads, ok := a.values(lookup)
 		if !ok {
 			risky = true
-			continue
+			if !a.operand {
+				continue
+			}
 		}
-		if slices.ContainsFunc(shellExpandedNames(rest[:n]), func(v string) bool {
+		if slices.ContainsFunc(reads, func(v string) bool {
 			return !slices.Contains(launcherVariables, v) && (doubtful(v) || s.again && e.rc.setsVariable(v, s.at[v]))
 		}) {
 			risky = true
 		}
 		evals := name == "MAVEN_ARGS" && e.evals() || (name == "MAVEN_OPTS" || name == "MAVEN_DEBUG_OPTS") && e.evalsOpts()
-		for _, d := range passwordDefines(strings.Fields(value)) {
-			defs = append(defs, d)
-			if evals && !plainWord(d[1]) || !evals && strings.ContainsAny(d[1], "*?[") {
-				risky = true
+		for _, value := range values {
+			for _, d := range passwordDefines(strings.Fields(value)) {
+				defs = append(defs, d)
+				if evals && !plainWord(d[1]) || !evals && strings.ContainsAny(d[1], "*?[") {
+					risky = true
+				}
 			}
 		}
 	}
@@ -299,9 +385,11 @@ func (e mavenEnv) rcMaskDefs(s rcSet) [][2]string {
 		names = append(names, m[1])
 	}
 	for _, lookup := range e.rc.lookups(names, s.at, e.baseValue) {
-		for _, m := range rcAssigned.FindAllStringSubmatchIndex(s.text, -1) {
-			if value, _, ok := shellWord(s.text[m[1]:], lookup); ok {
-				defs = append(defs, passwordDefines(strings.Fields(value))...)
+		for _, a := range rcAssignments(s.text) {
+			if values, _, ok := a.values(lookup); ok || a.operand {
+				for _, value := range values {
+					defs = append(defs, passwordDefines(strings.Fields(value))...)
+				}
 			}
 		}
 	}
