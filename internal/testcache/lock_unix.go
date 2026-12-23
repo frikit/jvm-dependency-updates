@@ -55,6 +55,9 @@ func claimRecord(path string) (*os.File, bool) {
 	return f, true
 }
 
+// readShared reads the entries file at path.
+func readShared(path string) ([]byte, error) { return os.ReadFile(path) }
+
 // canClaim is whether records can be claimed here: a child removes what
 // its test process registered under a claim, and a sweep runs.
 const canClaim = true
