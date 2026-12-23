@@ -15,9 +15,10 @@ import (
 
 // Maven's AuthCache and the repository's own credentials (observed with
 // Maven 3.8.8, 3.9.11 and 3.10.3 against a logging server) (#176). Maven
-// sends them after the repository's 401, and jvmup, which sends them with
-// the first request, cannot tell whether it would have asked: their answer
-// fills no cache, and on a redirect to the same host they stay. With
+// sends them after the repository's 401
+// (TestLocationUserinfoAndServerCredentials); jvmup sends JVMUP_REPO_<ID>_*,
+// which Maven does not know, with the first request, and cannot tell
+// whether the repository would have asked: their answer fills no cache, and on a redirect to the same host they stay. With
 // preemptiveAuth they go at once and put the host in the cache: on a
 // redirect to the same host a Location's userinfo takes their place, and a
 // later Location's userinfo for that host goes with the first request, for
@@ -144,8 +145,8 @@ func authCacheServer(t *testing.T, accept string) (*httptest.Server, func() []st
 // userinfo does not send that userinfo at once (observed with Maven 3.9.11
 // and 3.10.3: nothing goes with the first request there; after its 401
 // 3.10.3 sends the own credentials, 3.9.11 the Location's userinfo). jvmup
-// sends the own credentials with the first request, as it does to the
-// repository (#176).
+// sends the own credentials, here JVMUP_REPO_<ID>_*, with the first
+// request, as it does to the repository (#176).
 func TestLocationUserinfoOwnNotAskedFor(t *testing.T) {
 	clearProxyEnv(t)
 	own := basicBytes("own:ownsecret")
