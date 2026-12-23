@@ -819,6 +819,10 @@ func clearProxyEnv(t *testing.T) {
 	for _, k := range proxyEnvVars {
 		t.Setenv(k, "")
 	}
+	// The launchers' variables that Ant and Groovy read (#127).
+	for _, k := range []string{"ANT_OPTS", "JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
 }
 
 func TestClientUsesBuildProxy(t *testing.T) {

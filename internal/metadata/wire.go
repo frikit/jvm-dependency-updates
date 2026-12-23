@@ -705,6 +705,14 @@ func (w wire) basicUTF8(challenges []string, h2 bool) bool {
 	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")
 }
 
+// proxyAsksUTF8 reports whether a proxy's 407 asks for UTF-8 credentials
+// and the tool follows that (proxyChallenge): its Basic challenge, as the
+// tool reads it, has charset="UTF-8" (basicUTF8). h2 is as for
+// asksForBasic; w is forProxy's.
+func (w wire) proxyAsksUTF8(challenges []string, h2 bool) bool {
+	return w.proxyChallenge && w.basicUTF8(challenges, h2)
+}
+
 func (w wire) unsendable(name string, cred server) error {
 	return fmt.Errorf("header %s from %s has a character above U+00FF, which %s cannot send: the build fails on it too", name, cred.source, w.tool)
 }

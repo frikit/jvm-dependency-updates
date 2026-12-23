@@ -150,6 +150,30 @@ func TestRegisterSecretsIvyProxy(t *testing.T) {
 	}
 }
 
+// The answer Ivy gives a proxy from ANT_OPTS, or for Grape from
+// JAVA_OPTS, is masked in the forms it goes on the wire too, and Grape's
+// -Dhttp.auth.preference comes from JAVA_OPTS (#127).
+func TestRegisterSecretsLauncherProxy(t *testing.T) {
+	for _, tc := range []struct{ tool, env string }{{"ant", "ANT_OPTS"}, {"scripts", "JAVA_OPTS"}} {
+		t.Run(tc.tool, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			clearProxyEnv(t)
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			t.Setenv(tc.env, "-Dhttp.proxyHost=proxy.example.invalid -Dhttp.proxyPort=3128 -Dhttp.proxyUser=launcheruser -Dhttp.proxyPassword=LauncherProxyPw1 -Dhttp.auth.preference=basic")
+			opts := Options{Tool: tc.tool, HomeDir: t.TempDir(), ProjectDir: t.TempDir()}
+			RegisterSecrets(opts)
+			basic := base64.StdEncoding.EncodeToString([]byte("launcheruser:LauncherProxyPw1"))
+			if got := redact.Text("Proxy-Authorization: Basic " + basic); strings.Contains(got, basic) {
+				t.Errorf("%q", got)
+			}
+			if s, _ := readSettings(opts); s.authPref != "basic" {
+				t.Errorf("authPref %q, want basic", s.authPref)
+			}
+		})
+	}
+}
+
 // The settings that the rc files of the Maven --command names select
 // (MAVEN_ARGS=-s ...) are those whose secrets are masked (#44).
 func TestRegisterSecretsOfLauncher(t *testing.T) {

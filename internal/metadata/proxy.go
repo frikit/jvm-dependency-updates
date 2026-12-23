@@ -300,6 +300,71 @@ func jvmArgs(s string) []string {
 	return out
 }
 
+// antOptsWords splits ANT_OPTS into the words java gets: as the shell
+// splits them for bin/ant's eval, but on Windows, where ant.bat runs java
+// without eval (not checked) and a backslash is a path's separator, as
+// java splits JDK_JAVA_OPTIONS (#127).
+func antOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return jvmArgs(s)
+	}
+	return shellWords(s)
+}
+
+// shellWords splits s as a POSIX shell splits the words of a command
+// line: white space outside quotes ends a word, single quotes keep what is
+// between them, a backslash keeps the next character (in double quotes
+// only before $, `, ", \ and a newline), and a backslash before a newline
+// joins the lines. Expansions ($name, $(...), globs) stay as written.
+func shellWords(s string) []string {
+	var out []string
+	var b strings.Builder
+	in, quote, escaped := false, rune(0), false
+	for _, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+			if r == '\n' {
+				continue
+			}
+			if quote == '"' && !strings.ContainsRune("$`\"\\", r) {
+				b.WriteRune('\\')
+			}
+			b.WriteRune(r)
+			in = true
+		case quote == '\'' && r == '\'':
+			quote = 0
+		case quote == '\'':
+			b.WriteRune(r)
+		case r == '\\':
+			escaped = true
+		case quote == '"' && r == '"':
+			quote = 0
+		case quote == '"':
+			b.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, in = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if in {
+				out = append(out, b.String())
+				b.Reset()
+				in = false
+			}
+		default:
+			b.WriteRune(r)
+			in = true
+		}
+	}
+	if escaped {
+		b.WriteRune('\\')
+		in = true
+	}
+	if in {
+		out = append(out, b.String())
+	}
+	return out
+}
+
 // addJVMProperties adds the -Dname=value (and sbt's -J-Dname=value) options
 // of args to props; a later one overrides an earlier one, as in java.
 func addJVMProperties(props map[string]jvmProperty, args []string, source string) {
@@ -387,12 +452,14 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
-		// http.proxyHost) (#97). ANT_OPTS as the files the script sources
-		// first leave it (readAntrc) (#115).
+		// http.proxyHost) (#97). The script runs java through eval, so the
+		// shell's quotes and backslashes hold a word together (antOptsWords)
+		// (#127). ANT_OPTS as the files the script sources first leave it
+		// (readAntrc) (#115).
 		env("JDK_JAVA_OPTIONS")
 		antenv, _ := AntGetenv(getenv, runtime.GOOS)
 		if v := antenv("ANT_OPTS"); v != "" {
-			addJVMProperties(props, jvmArgs(v), "ANT_OPTS")
+			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
 	case "grape":
 		// Groovy Grape, in the JVM the groovy launcher (startGroovy in
@@ -1376,14 +1443,14 @@ type repoIDKey struct{}
 //
 // repoID is the ID of the repository asked (a mirror's when one stands in),
 // whose resolver settings Maven reads; ivy is whether the tool reads it
-// through Ivy (model.ClientIvy), whose JVM may have proxies of its own
+// through Ivy (Repository.ReadByIvy), whose JVM may have proxies of its own
 // (ivyProxies).
 func (s *settings) route(u *url.URL, repoID string) (route, error) {
 	return s.routeVia(u, repoID, false)
 }
 
-// routeVia is route for a repository that the tool reads through Ivy over
-// the JDK (ivy) or not; routeFor adds how Ivy answers the proxy.
+// routeVia is route for a repository that the tool reads through Ivy (ivy)
+// or not; routeFor adds how Ivy answers the proxy.
 func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
 	var r route
 	proxies := s.proxies
@@ -1458,7 +1525,7 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 // through Ivy (model.ClientIvy).
 func ivyRequest(ctx context.Context) bool {
 	repo, _ := ctx.Value(repoCtxKey{}).(model.Repository)
-	return repo.Client == model.ClientIvy
+	return repo.ReadByIvy()
 }
 
 // dial is the http.Transport DialContext function: through the SOCKS proxy
@@ -1564,7 +1631,7 @@ func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held
 // request again: Ivy gives each request a context of its own (observed
 // with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
 func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
-	r, err := s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
+	r, err := s.routeVia(u, repo.ID, repo.ReadByIvy())
 	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
 		return r, err
 	}
