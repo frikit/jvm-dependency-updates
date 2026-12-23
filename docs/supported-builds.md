@@ -380,6 +380,13 @@ as `fileOverride` are skipped.
   the tags add up instead. A list with only `m2Local` (the local cache,
   which jvmup does not check) adds no Maven Central.
 * **WORKSPACE**: `maven_install`.
+* With `--noenable_bzlmod` in the `.bazelrc` files, Bazel 7 and 8 do not
+  read `MODULE.bazel`, so jvmup reads only `WORKSPACE`, with a warning.
+  With WORKSPACE off too (`--noenable_workspace`, the default from Bazel
+  8), Bazel stops, and so does every lookup. Bazel 9 takes the option and
+  reads `MODULE.bazel` all the same; for a Bazel version jvmup cannot
+  tell, it reads `MODULE.bazel` and warns (checked with Bazel 7.3.0,
+  7.7.3, 8.9.0, 9.0.0 and 9.3.3).
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.
