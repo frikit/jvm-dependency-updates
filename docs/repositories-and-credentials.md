@@ -1133,14 +1133,22 @@ nothing:
   `BasicAuthentication`: "Credentials type of ... is not supported by
   authentication scheme ..."), or two schemes of one kind (observed with
   Gradle 8.5 and 9.9.4 through a logging server, also with user
-  information in the URL, which fails later). jvmup then checks none of
+  information in the URL, which fails later). Ivy repositories are
+  checked the same way: one with such an `authentication { }` fails the
+  resolution, and the Maven repositories next to it are not asked either
+  (observed with Gradle 8.5 and 9.9.4, the Ivy repository before, after or
+  without a Maven one). jvmup then checks none of
   the library dependencies of a project that resolves through such a
   repository: they are unchecked with the reason, for example `Gradle
   cannot resolve the dependencies of this project through repository
   corp: its authentication { } needs credentials and it has none; give it
   the credentials its authentication { } takes, or remove the
   authentication { }`; `JVMUP_REPO_<ID>_*` does not change that, as
-  Gradle would fail all the same. Its
+  Gradle would fail all the same. Only the projects whose own repository
+  list holds it count: another project that declares a repository of the
+  same name and URL without that `authentication { }` resolves through it
+  (observed with Gradle 8.5 and 9.9.4), and jvmup looks its dependencies
+  up there with that project's credentials. Its
   plugins and buildscript classpath resolve through repositories of their
   own while Gradle configures the build, where such a repository fails the
   export itself. The kind of `credentials(PasswordCredentials)` and
@@ -1158,8 +1166,13 @@ nothing:
     from another port after a redirect gets nothing. Once a 401 was
     answered, the later requests to that repository carry them at once,
     until one is refused, as Gradle shares an HTTP context between the
-    requests to a repository with credentials (Gradle keeps it within one
-    dependency resolution; jvmup, which has none, for the run). A 401
+    requests to a repository with credentials. Gradle keeps it within one
+    dependency resolution: the first request of the next configuration it
+    resolves waits for a 401 again (observed with Gradle 8.5 and 9.9.4
+    through a logging server, two configurations in one build). jvmup has
+    no resolutions and keeps it per repository name and URL for all its
+    lookups, so a repository sees fewer 401s from jvmup than from Gradle;
+    the credentials sent, and whether a lookup succeeds, are the same. A 401
     without a challenge goes unanswered, and one that asks for Digest
     authentication, which Gradle answers, is not answered by jvmup either:
     the lookup fails, and says so. Gradle answers a 401 with both a Basic
@@ -2220,6 +2233,17 @@ quote, not `Negotiate, Basic realm="x"` in one header), and only to the
 repository's own scheme, host and port; Gradle with the first request
 when the repository's `authentication { }` has a `BasicAuthentication`
 (see [credentials Gradle and sbt resolved](#credentials-gradle-and-sbt-resolved)).
+A 401 that offers Digest as well as Basic, in either order, or Digest
+first in one header, they all answer with Digest, which jvmup cannot
+send: jvmup sends nothing, and the lookup's 401 says that the repository
+asks for Digest authentication. A Digest challenge without a `nonce`,
+which they cannot answer, gets Basic (observed with Leiningen 2.13.1,
+Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging server;
+Kotlin scripts use the same maven-resolver transport, from its source).
+This holds for the user and password in the URL only: the tools wait for
+the 401 with Leiningen's `:username` and `:password` and a `settings.xml`
+server's credentials too, and answer such a 401 with Digest as well, but
+jvmup sends those with the first request, as Basic authentication.
 
 So `p%40ss` reaches the repository as `p@ss` from Gradle, Maven 3.9,
 Leiningen, the Clojure CLI and JBang, and as `p%40ss` from Maven 3.8, Mill,

@@ -85,18 +85,23 @@ func failReason(e repoCredential) (reason string, resolution, known bool) {
 	if r, ok := failReasons[e.Fails]; ok {
 		return r, false, true
 	}
-	code := e.Fails
-	if slices.Contains(e.Schemes, "header") && urlHasUserinfo(e.URL) {
-		code += "/userinfo"
-	}
-	r, ok := resolutionFails[code]
-	if !ok {
-		r, ok = resolutionFails[e.Fails]
-	}
-	if ok {
+	if r, ok := resolutionReason(e.Fails, e.Schemes, urlHasUserinfo(e.URL)); ok {
 		return "Gradle fails every resolution that uses this repository: " + r, true, true
 	}
 	return "", false, false
+}
+
+// resolutionReason is the reason (resolutionFails) of code for a
+// repository with these authentication schemes, whose URL has user
+// information or not; ok is false for a code this jvmup does not know.
+func resolutionReason(code string, schemes []string, userinfo bool) (reason string, ok bool) {
+	if slices.Contains(schemes, "header") && userinfo {
+		if r, ok := resolutionFails[code+"/userinfo"]; ok {
+			return r, true
+		}
+	}
+	r, ok := resolutionFails[code]
+	return r, ok
 }
 
 // urlHasUserinfo reports whether raw has user information.
@@ -246,9 +251,14 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	byKey := map[key]userPass{}
 	conflict := map[key]bool{}
 	for _, e := range entries {
-		fails, _, known := failReason(e)
-		if !known {
-			// A reason this jvmup does not know: the entry says nothing else.
+		fails, resolution, known := failReason(e)
+		if !known || resolution {
+			// A reason this jvmup does not know: the entry says nothing
+			// else. A refused authentication { } leaves the dependencies of
+			// the projects that resolve through the repository unchecked
+			// (markUnresolvable) and nothing else: another project may
+			// declare a repository of the same name and URL without it, and
+			// resolve through that one with its own credentials.
 			continue
 		}
 		if e.Username == "" && e.HeaderName == "" && !e.Unsent && fails == "" || e.URL == "" {
@@ -413,41 +423,42 @@ func addBuildCredentials(p *model.Project, dir string) {
 	}
 }
 
-// markUnresolvable marks unchecked the dependencies a module resolves
-// through a repository whose authentication { } Gradle refuses
-// (resolutionFails): Gradle fails each of their resolutions as a whole, so
-// jvmup looks none of them up, in the other repositories either. Those are
-// the dependencies of the module's library repositories: plugins and the
-// buildscript classpath, which have repositories of their own, resolve
-// while Gradle configures the build, and a refused repository there fails
-// the export. The repository is matched by name and URL.
-func markUnresolvable(p *model.Project, entries []repoCredential) {
-	type key struct{ id, url string }
-	refused := map[key]string{}
-	for _, e := range entries {
-		if reason, resolution, _ := failReason(e); resolution {
-			k := key{e.ID, normURL(e.URL)}
-			if _, ok := refused[k]; !ok {
-				refused[k] = "Gradle cannot resolve the dependencies of this project through repository " + e.ID + ": " +
-					strings.TrimPrefix(reason, "Gradle fails every resolution that uses this repository: ")
-			}
-		}
-	}
-	if len(refused) == 0 {
-		return
-	}
+// refusedRepository is the first repository a project resolves its
+// dependencies through whose authentication { } Gradle refuses, as the init
+// script reports it with the project (refusedRepository in the script):
+// its name, the reason (resolutionFails), the schemes of its
+// authentication { }, and whether its URL has user information.
+type refusedRepository struct {
+	Repository string   `json:"repository"`
+	Fails      string   `json:"fails"`
+	Schemes    []string `json:"schemes"`
+	Userinfo   bool     `json:"userinfo"`
+}
+
+// markUnresolvable marks unchecked the dependencies of the modules of one
+// build's export p whose repositories hold one whose authentication { }
+// Gradle refuses (extras, by module): Gradle fails each of their
+// resolutions as a whole, so jvmup looks none of them up, in the other
+// repositories either. Maven and Ivy repositories count alike (observed
+// with Gradle 8.5 and 9.9.4). Those are the dependencies of the module's
+// library repositories: plugins and the buildscript classpath, which have
+// repositories of their own, resolve while Gradle configures the build, and
+// a refused repository there fails the export. Each module counts only its
+// own list: a repository of the same name and URL in another project's list
+// without that authentication { } leaves that project alone (observed with
+// Gradle 8.5 and 9.9.4).
+func markUnresolvable(p *model.Project, extras *exportExtras) {
 	for mi := range p.Modules {
-		m := &p.Modules[mi]
-		var reason string
-		for _, r := range m.Repositories {
-			if why, ok := refused[key{r.ID, normURL(r.URL)}]; ok {
-				reason = why
-				break
-			}
-		}
-		if reason == "" {
+		if mi >= len(extras.Modules) || extras.Modules[mi].RefusedRepository == nil {
 			continue
 		}
+		r := extras.Modules[mi].RefusedRepository
+		why, ok := resolutionReason(r.Fails, r.Schemes, r.Userinfo)
+		if !ok {
+			continue
+		}
+		reason := "Gradle cannot resolve the dependencies of this project through repository " + r.Repository + ": " + why
+		m := &p.Modules[mi]
 		for di := range m.Dependencies {
 			d := &m.Dependencies[di]
 			if (d.Kind == model.KindPlugin || d.Kind == model.KindBuildDep) && len(m.PluginRepositories) > 0 {

@@ -94,7 +94,8 @@ type wire struct {
 	preemptiveAuth bool
 	// prefersDigest says that credentials held for a Basic 401 go as
 	// Digest authentication, which jvmup cannot send, when the 401 also
-	// has a Digest challenge Apache HttpClient 4.5 answers (Client.getOnce).
+	// has a Digest challenge Apache HttpClient 4.5 answers (Client.getOnce):
+	// Gradle, Leiningen, the Clojure CLI and JBang.
 	prefersDigest bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
@@ -348,6 +349,15 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// Location and its userinfo as Maven reads and sends them, within
 		// the lookup (not measured).
 		w.locationAfterBasic, w.location = true, locationHTTPClient
+		// As Gradle's, their HttpClient answers a 401 with a Basic and a
+		// Digest challenge, in either order or with Digest first in one
+		// field, with Digest, and with Basic when the Digest challenge has
+		// no nonce (observed with Leiningen 2.13.1, Clojure CLI 1.12.8.1686
+		// and JBang 0.145.0 through a logging server, for the URL's user
+		// and password and for :username and :password or a settings.xml
+		// server; Kotlin scripts, which use the same maven-resolver
+		// transport, from its source).
+		w.prefersDigest = true
 	case "ant":
 		// The Maven Resolver Ant Tasks: ISO-8859-1, and a Location and its
 		// userinfo as Maven's Apache HttpClient reads and sends them, within
@@ -441,13 +451,14 @@ func (w wire) forRepo(id string) wire {
 func (w wire) forRepository(repo model.Repository) wire {
 	w = w.forRepo(repo.ID)
 	switch repo.Client {
+	// Ivy's own choice between Basic and Digest is getOnce's.
 	case model.ClientIvy:
-		w.basic, w.challenge, w.userinfo, w.reader = latin1Bytes, true, userinfoNone, readURLConnection
+		w.basic, w.challenge, w.userinfo, w.reader, w.prefersDigest = latin1Bytes, true, userinfoNone, readURLConnection, false
 		// The JDK answers the proxy the same way (#111).
 		w.proxy, w.proxyChallenge = latin1Bytes, true
 		w.locationAfterBasic, w.location, w.locationKept = false, locationURLConnection, keptForLookup
 	case model.ClientIvyHTTPClient:
-		w.basic, w.challenge, w.userinfo, w.reader = asciiBytes, false, userinfoNone, readHTTPClient
+		w.basic, w.challenge, w.userinfo, w.reader, w.prefersDigest = asciiBytes, false, userinfoNone, readHTTPClient, false
 		w.proxy, w.proxyChallenge = asciiBytes, false
 		w.locationAfterBasic, w.location, w.locationKept = false, locationHTTPClient, keptForLookup
 	}

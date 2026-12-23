@@ -592,6 +592,32 @@ def authenticationProblem(repo) {
     null
 }
 
+// The first repository of repos, the list a project resolves its
+// dependencies through, whose authentication { } Gradle refuses
+// (authenticationProblem), as [repository: name, fails: problem, schemes:
+// …, userinfo: whether its URL has user information], or null. Gradle
+// then fails every resolution of the project's dependencies, before any
+// request to any repository of the list; Ivy repositories are checked as
+// Maven ones are (observed with Gradle 8.5 and 9.9.4 through a logging
+// server: an Ivy repository with a BasicAuthentication and no credentials,
+// before, after or without a Maven repository). Only this project's list
+// counts: another project that declares a repository of the same name and
+// URL without such an authentication { } resolves through it.
+def refusedRepository(repos) {
+    for (repo in repos) {
+        try {
+            if (!repo.metaClass.respondsTo(repo, 'getConfiguredCredentials')) continue
+            def problem = authenticationProblem(repo)
+            if (problem) {
+                return [repository: repo.name, fails: problem, schemes: authenticationSchemes(repo),
+                        userinfo: repo.url?.userInfo != null]
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+    null
+}
+
 // The HTTP header credentials of a repository, which Gradle sends when it has
 // an HttpHeaderAuthentication, as [headerName: …, headerValue: …], or null: set
 // in the build, or by credentials(HttpHeaderCredentials) from the Gradle
@@ -674,7 +700,10 @@ def maskedCredentials(repo, providers, masked) {
 // request to before it sends anything, or sends a header jvmup cannot send.
 // A username and password come with the schemes of the repository's
 // authentication { } (authenticationSchemes), which say when Gradle sends
-// them, and so does a failure of its authentication { }. The values of the
+// them, and so does a failure of its authentication { }, which jvmup does
+// not send credentials for: it takes the refusal from each project's own
+// list (refusedRepository), as another project may declare the same
+// repository without that authentication { }. The values of the
 // other credentials of every repository go to `masked`, password
 // credentials of an Ivy repository set in the build as [username: …,
 // password: …].
@@ -881,10 +910,15 @@ gradle.settingsEvaluated { settings ->
                 if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
                 first
             }
-            [name: project.path, dependencies: distinct, repositories: filters*.repo,
-             pluginRepositories: pluginRepositories,
-             // Read by jvmup to find dependencies an included build provides; not part of the model.
-             coordinates: "${project.group}:${project.name}".toString()]
+            def module = [name: project.path, dependencies: distinct, repositories: filters*.repo,
+                          pluginRepositories: pluginRepositories,
+                          // Read by jvmup to find dependencies an included build provides; not part of the model.
+                          coordinates: "${project.group}:${project.name}".toString()]
+            // Read by jvmup to leave the project's dependencies unchecked
+            // (markUnresolvable); not part of the model.
+            def refused = refusedRepository(repos)
+            if (refused) module.refusedRepository = refused
+            module
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,
