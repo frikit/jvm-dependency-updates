@@ -77,6 +77,9 @@ func samePath(f *os.File, path string) bool {
 // readShared reads the entries file at path.
 func readShared(path string) ([]byte, error) { return os.ReadFile(path) }
 
+// readDirShared reads the folder dir.
+func readDirShared(dir string) ([]fs.DirEntry, error) { return os.ReadDir(dir) }
+
 // canClaim is whether records can be claimed here: a child removes what
 // its test process registered under a claim, and a sweep runs.
 const canClaim = true

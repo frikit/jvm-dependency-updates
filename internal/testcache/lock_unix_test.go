@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // A claim is of the entries file at the path now: one replaced (handed
@@ -97,4 +98,81 @@ func TestClaimRecordRace(t *testing.T) {
 		}
 		f.Close()
 	}
+}
+
+// unreadable makes the record folder rec one that cannot be listed, though
+// what is in it can be opened, as Windows denies it while it is being
+// removed; release ends that.
+func unreadable(t *testing.T, rec string) (release func()) {
+	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("root reads every folder")
+	}
+	if err := os.Chmod(rec, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	release = func() { os.Chmod(rec, 0o700) }
+	t.Cleanup(release)
+	return release
+}
+
+// A record folder that cannot be listed for a moment, because its cleanup is
+// removing it, does not keep the paths of an ended test process, which would
+// stay with its record, handed over: the listing is tried again (#199).
+func TestSweepListingDenied(t *testing.T) {
+	saved := deniedWait
+	t.Cleanup(func() { deniedWait = saved })
+	deniedWait = time.Hour
+	base, target := ownBase(t), t.TempDir()
+	dead := writeRecord(t, filepath.Join(base, "dead"), atExitEntry{Dir: target, Pattern: "."})
+	own := writeRecord(t, filepath.Join(base, "own"), atExitEntry{Dir: t.TempDir(), Pattern: "."})
+	release := unreadable(t, own)
+	pauses := onTryPause(t, func(int) { release() })
+	sweep([]string{base}, own, time.Now().Add(2*sweepGrace))
+	if exists(target) || exists(dead) || pauses() != 1 {
+		t.Errorf("kept the path (%v) or the record (%v), after %d pauses, want 1", exists(target), exists(dead), pauses())
+	}
+}
+
+// A record that cannot be listed is not taken for one without entries, which
+// a sweep removes and a child has nothing to do for (#199).
+func TestEntriesDenied(t *testing.T) {
+	now := time.Now().Add(2 * sweepGrace)
+	for _, tc := range []struct {
+		name string
+		run  func(base string)
+	}{
+		{"sweep", func(base string) { sweep([]string{base}, "", now) }},
+		{"old folder", func(base string) {
+			moved := ownBase(t)
+			adoptLegacy(base, moved, now)
+			sweep([]string{moved}, "", now)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, target := ownBase(t), t.TempDir()
+			rec := writeRecord(t, filepath.Join(base, "rec"), atExitEntry{Dir: target, Pattern: "."})
+			release := unreadable(t, rec)
+			pauses := onTryPause(t, func(int) { time.Sleep(time.Millisecond) })
+			tc.run(base)
+			if !exists(target) || !exists(rec) || pauses() != 0 {
+				t.Errorf("removed the path (%v) or the record (%v), or tried to (%d pauses)", !exists(target), !exists(rec), pauses())
+			}
+			release()
+			tc.run(base)
+			if exists(target) || exists(rec) {
+				t.Errorf("kept the path (%v) or the record (%v) once it can be listed", exists(target), exists(rec))
+			}
+		})
+	}
+	t.Run("child", func(t *testing.T) {
+		base, target := ownBase(t), t.TempDir()
+		e := atExitEntry{Dir: target, Pattern: "."}
+		rec := writeRecord(t, filepath.Join(base, "rec"), e)
+		time.AfterFunc(50*time.Millisecond, unreadable(t, rec))
+		removeOwn([]string{base}, rec, []atExitEntry{e}, true, time.Hour)
+		if exists(target) || exists(rec) {
+			t.Errorf("kept the path (%v) or the record (%v)", exists(target), exists(rec))
+		}
+	})
 }
