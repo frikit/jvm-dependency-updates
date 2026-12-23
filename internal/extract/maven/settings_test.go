@@ -97,7 +97,7 @@ func TestMavenFlags(t *testing.T) {
 		{name: "maven.config is left to Maven", files: map[string]string{".mvn/maven.config": "-s ci.xml\n"}, env: "<unset>"},
 		{name: "MAVEN_ARGS without settings is left alone", mavenArgs: ptr("-ntp -Pci"), env: "-ntp -Pci"},
 		{name: "-s from MAVEN_ARGS", mavenArgs: ptr("-ntp -s " + fast + " -Pci"), flags: []string{"-s", fast}, env: "-ntp -Pci"},
-		{name: "-gs from MAVEN_ARGS", mavenArgs: ptr("--global-settings=" + fast), flags: []string{"-gs", fast}, env: ""},
+		{name: "-gs from MAVEN_ARGS", mavenArgs: ptr("--global-settings=" + fast), flags: []string{"-gs", fast}, env: " "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			root, command, runs := fakeMavenBuild(t, tc.files)
@@ -139,6 +139,28 @@ func TestMavenFlags(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// An rc file's default for MAVEN_ARGS does not apply when the variable is
+// set, also when it held only the settings options that jvmup takes out of
+// it: the Maven that jvmup runs would get options, and print passwords, that
+// the user's own does not have (#216).
+func TestSettingsOnlyMavenArgsStaySet(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("a shell rc file")
+	}
+	root := t.TempDir()
+	script := filepath.Join(root, "mvn")
+	writeFile(t, script, "#!/bin/sh\n: ${MAVEN_ARGS:=-Drepo.password=dummy-216}\nfor a in $MAVEN_ARGS \"$@\"; do echo \"$a\"; done\n", 0700)
+	for _, tc := range []struct{ rest, want string }{
+		{"", "-q\n-B\n-s\nci.xml\nGOAL\n"},
+		{"-Pci", "-Pci\n-q\n-B\n-s\nci.xml\nGOAL\n"},
+	} {
+		out, err := mavenCmd(t.Context(), root, script, metadata.MavenSettings{Args: []string{"-s", "ci.xml"}, MavenArgs: tc.rest}, "GOAL").Output()
+		if err != nil || string(out) != tc.want {
+			t.Errorf("MAVEN_ARGS left %q: arguments %q, %v; want %q", tc.rest, out, err, tc.want)
+		}
+	}
+}
 
 // Maven's effective settings go into Build, never into the model or the
 // log; the file is 0600 before Maven writes it.

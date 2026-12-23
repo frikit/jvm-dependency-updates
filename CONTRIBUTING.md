@@ -262,8 +262,8 @@ arguments and the working directory.
 4. The [release workflow](.github/workflows/release.yml) then runs six
    jobs:
    * **build**: takes the release notes from the CHANGELOG section (it fails
-     if there is none), runs the tests, builds macOS and Linux binaries
-     (amd64, arm64) with the version from the tag, checks one of them, and
+     if there is none), runs the tests, builds macOS, Linux and Windows
+     binaries (amd64, arm64) with the version from the tag, checks one of them, and
      publishes the GitHub release with the archives and `checksums.txt`;
    * **windows**: unpacks the windows/amd64 archive on Windows and checks
      that `jvmup.exe version` prints the version;

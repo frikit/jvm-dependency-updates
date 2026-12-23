@@ -844,8 +844,8 @@ condition, gets a warning naming the file and line (the scripts of Maven
 
 What jvmup reads and masks of such a line:
 
-* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`, or the word of
-`${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
+* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`,
+  or the word of `${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
   with the variables it reads expanded (`$P` also inside `'...'` in double
   quotes, which the shell expands) to the values they have where that line
   runs, not those a later line gives them (`PW=a`, `if ...; then
@@ -2189,8 +2189,9 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
 * coursier never sends the userinfo of a `Location`, not even after a 401
   (observed with scala-cli 1.20.0), and neither does jvmup for these tools.
 * Maven and Gradle (Apache HttpClient) send it only when a request to the
-  scheme, host and port that `Location` names went without credentials and
-  got a 401 that asks for Basic authentication: the user and password
+  scheme, host and port that `Location` names went without credentials (for
+  Maven also with the repository's own, see below) and got a 401 that asks
+  for Basic authentication: the user and password
   percent-decoded, a user alone as `user:null`, in the charset the tool
   sends Basic authentication in, a password without a user as `:password`;
   a 401 that asks for another scheme, or none, gets nothing (HttpClient

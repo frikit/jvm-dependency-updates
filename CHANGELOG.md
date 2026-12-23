@@ -521,9 +521,9 @@ change behaviour.
   `BasicAuthentication` they still go with the first request. The
   `<name>Username` and `<name>Password` Gradle properties that jvmup reads
   itself follow the same rule. The user and password in a repository URL
-  also wait for that 401, at each lookup, when the repository has no
-  credentials of its own and no `BasicAuthentication`. A 401 that also offers Digest
-  authentication, which Gradle prefers, gets nothing, and a 401 that asks
+  also wait for that 401 without a `BasicAuthentication`, at each lookup
+  when the repository has no credentials of its own. A 401 that also offers
+  Digest authentication, which Gradle prefers, gets nothing, and a 401 that asks
   for Digest authentication, or names no scheme, now says why nothing was
   sent (#147).
 - Maven and the other builds that do not resolve with coursier (Leiningen,

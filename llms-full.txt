@@ -2956,8 +2956,8 @@ condition, gets a warning naming the file and line (the scripts of Maven
 
 What jvmup reads and masks of such a line:
 
-* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`, or the word of
-`${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
+* jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`,
+  or the word of `${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
   with the variables it reads expanded (`$P` also inside `'...'` in double
   quotes, which the shell expands) to the values they have where that line
   runs, not those a later line gives them (`PW=a`, `if ...; then
@@ -4301,8 +4301,9 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
 * coursier never sends the userinfo of a `Location`, not even after a 401
   (observed with scala-cli 1.20.0), and neither does jvmup for these tools.
 * Maven and Gradle (Apache HttpClient) send it only when a request to the
-  scheme, host and port that `Location` names went without credentials and
-  got a 401 that asks for Basic authentication: the user and password
+  scheme, host and port that `Location` names went without credentials (for
+  Maven also with the repository's own, see below) and got a 401 that asks
+  for Basic authentication: the user and password
   percent-decoded, a user alone as `user:null`, in the charset the tool
   sends Basic authentication in, a password without a user as `:password`;
   a 401 that asks for another scheme, or none, gets nothing (HttpClient
@@ -9514,8 +9515,8 @@ arguments and the working directory.
 4. The [release workflow](.github/workflows/release.yml) then runs six
    jobs:
    * **build**: takes the release notes from the CHANGELOG section (it fails
-     if there is none), runs the tests, builds macOS and Linux binaries
-     (amd64, arm64) with the version from the tag, checks one of them, and
+     if there is none), runs the tests, builds macOS, Linux and Windows
+     binaries (amd64, arm64) with the version from the tag, checks one of them, and
      publishes the GitHub release with the archives and `checksums.txt`;
    * **windows**: unpacks the windows/amd64 archive on Windows and checks
      that `jvmup.exe version` prints the version;
@@ -10361,9 +10362,9 @@ change behaviour.
   `BasicAuthentication` they still go with the first request. The
   `<name>Username` and `<name>Password` Gradle properties that jvmup reads
   itself follow the same rule. The user and password in a repository URL
-  also wait for that 401, at each lookup, when the repository has no
-  credentials of its own and no `BasicAuthentication`. A 401 that also offers Digest
-  authentication, which Gradle prefers, gets nothing, and a 401 that asks
+  also wait for that 401 without a `BasicAuthentication`, at each lookup
+  when the repository has no credentials of its own. A 401 that also offers
+  Digest authentication, which Gradle prefers, gets nothing, and a 401 that asks
   for Digest authentication, or names no scheme, now says why nothing was
   sent (#147).
 - Maven and the other builds that do not resolve with coursier (Leiningen,
