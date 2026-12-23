@@ -3,9 +3,11 @@
 // tests never write to the developer's coursier cache, runs Gradle without a
 // daemon, so none is left running (#47), and has Mill's daemons stop
 // themselves after a minute without a client, so one whose test never
-// stopped it does not keep running (#55). RemoveAtExit removes what a test
-// process leaves when a go test -timeout panic or a signal skips its
-// cleanups (#60).
+// stopped it does not keep running (#55), and gives Maven a user home and
+// local repository of the process's own, so the tests never write to the
+// developer's ~/.m2 (#141). RemoveAtExit removes what a test process
+// leaves when a go test -timeout panic or a signal skips its cleanups
+// (#60).
 //
 // Integration tests run those tools against local test servers. Left to
 // their defaults, the tools would cache the servers' responses in the
@@ -147,8 +149,17 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	if slices.ContainsFunc(jvmArgs(getenv("JDK_JAVA_OPTIONS")), func(arg string) bool { return strings.HasPrefix(unquote(arg), "@") }) {
 		return nil, fmt.Errorf("testcache: JDK_JAVA_OPTIONS reads an argument file, which may choose another cache: unset it for integration tests")
 	}
+	// Maven gets a home of this process's own, downloaded afresh each run
+	// as on CI: the test servers' artifacts it keeps by coordinate would
+	// otherwise answer later runs.
+	mavenDir, releaseMaven, ok := private("jvmup-maven-")
+	if !ok {
+		return nil, fmt.Errorf("testcache: no folder for Maven's user home could be made in %s: set TMPDIR to a folder without a space", strings.Join(tempBases(), " or "))
+	}
+	pinMaven(mavenDir, getenv, setenv)
 	home, release, err := choose(root)
 	if err != nil {
+		releaseMaven()
 		return nil, err
 	}
 	setenv("COURSIER_CACHE", filepath.Join(home, "cache"))
@@ -159,7 +170,10 @@ func use(root, goos string, getenv func(string) string, setenv func(string, stri
 	setenv("COURSIER_ARCHIVE_CACHE", filepath.Join(home, "arc"))
 	strip(cacheProperties, getenv, setenv)
 	pinSbt(home, goos, getenv, setenv, lookPath)
-	return release, nil
+	return func() {
+		release()
+		releaseMaven()
+	}, nil
 }
 
 // EnvWithoutProperties drops the properties named (each "-Dname=") from the
@@ -278,20 +292,62 @@ func choose(root string) (home string, release func(), err error) {
 		}
 	}
 	// A private cache, in a folder whose path the sbt script passes whole.
+	if dir, release, ok := private("jvmup-coursier-"); ok {
+		return dir, release, nil
+	}
+	return "", nil, fmt.Errorf("testcache: the shared cache %q cannot be used (no user cache folder, a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
+}
+
+// private makes a folder of this process's own, named prefix and more, in
+// the first of tempBases without a space in its path, which the sbt and mvn
+// scripts pass whole, and returns the function that removes it; it is
+// removed also when a go test -timeout panic or a signal skips that (#60).
+func private(prefix string) (dir string, release func(), ok bool) {
 	for _, base := range tempBases() {
 		if strings.ContainsAny(base, " \t") {
 			continue
 		}
-		if dir, err := os.MkdirTemp(base, "jvmup-coursier-"); err == nil {
-			// Also when a go test -timeout panic or a signal skips the
-			// release (#60).
+		if dir, err := os.MkdirTemp(base, prefix); err == nil {
 			if err := removeAtExit(dir, "."); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 			}
-			return dir, func() { os.RemoveAll(dir) }, nil
+			return dir, func() { os.RemoveAll(dir) }, true
 		}
 	}
-	return "", nil, fmt.Errorf("testcache: the shared cache %q cannot be used (no user cache folder, a link, a space in its path, or no lock) and no private cache could be made in %s: set TMPDIR to a folder without a space", root, strings.Join(tempBases(), " or "))
+	return "", nil, false
+}
+
+// mavenProperties are the JVM properties that choose Maven's user home,
+// where it reads settings.xml and keeps its local repository, and the local
+// repository itself.
+var mavenProperties = []string{"-Duser.home=", "-Dmaven.repo.local="}
+
+// pinMaven gives Maven, wherever it runs from (mvn, ./mvnw and the Maven
+// jvmup starts), a user home of the tests' own, dir: the JVM takes
+// user.home from the system user, so pointing $HOME elsewhere does not move
+// ~/.m2, and Maven would refresh the metadata files of the developer's
+// local repository (#141). MAVEN_OPTS names it and the local repository
+// in it (a -D option of the build's .mvn/maven.config still wins),
+// MAVEN_USER_HOME the folder ./mvnw downloads Maven to. Those options go
+// from _JAVA_OPTIONS, which HotSpot applies after the command line, and
+// from MAVEN_ARGS, which Maven 3.9 and later reads after MAVEN_OPTS; and
+// MAVEN_SKIP_RC keeps the developer's ~/.mavenrc and the system mavenrc
+// files from setting them again (a test that reads an rc file unsets it).
+func pinMaven(dir string, getenv func(string) string, setenv func(string, string) error) {
+	for _, name := range []string{"_JAVA_OPTIONS", "MAVEN_ARGS"} {
+		if opts := getenv(name); opts != "" {
+			if kept := withoutProperties(opts, mavenProperties); kept != opts {
+				setenv(name, kept)
+			}
+		}
+	}
+	if getenv("MAVEN_SKIP_RC") == "" {
+		setenv("MAVEN_SKIP_RC", "1")
+	}
+	m2 := filepath.Join(dir, ".m2")
+	opts := withoutProperties(getenv("MAVEN_OPTS"), mavenProperties)
+	setenv("MAVEN_OPTS", strings.TrimSpace(opts+" -Duser.home="+dir+" -Dmaven.repo.local="+filepath.Join(m2, "repository")))
+	setenv("MAVEN_USER_HOME", m2)
 }
 
 // pinSbt puts -Dsbt.coursier.home, -Dcoursier.cache and -Dmaven.repo.local

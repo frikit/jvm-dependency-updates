@@ -195,7 +195,7 @@ func TestMavenRequirementsOfferingRepository(t *testing.T) {
 		results := []Result{{Status: "outdated", Minor: "1.2.0", Latest: "1.2.0",
 			Dependency: model.Dependency{Group: "p", Artifact: "compiler", Version: "1.0.0", Kind: model.KindPlugin}}}
 		client := &prerequisiteStub{maven: "3.9.0"}
-		mavenRequirements(t.Context(), client, "3.8.8", results, [][]*lookup{lookups}, []pomParents{parentsOf([][]*lookup{lookups}, nil)}, 0)
+		mavenRequirements(t.Context(), client, "3.8.8", results, [][]*lookup{lookups}, []pomParents{parentsOf(lookupRepos(lookups))}, 0)
 		if !maps.Equal(results[0].RequiresMaven, tc.want) || client.reads != tc.reads || !slices.Equal(client.parents, tc.parents) {
 			t.Errorf("%s: %v after %d reads (parents %v), want %v", tc.name, results[0].RequiresMaven, client.reads, client.parents, tc.want)
 		}

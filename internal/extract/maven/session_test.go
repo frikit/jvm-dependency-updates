@@ -45,13 +45,17 @@ OS name: "mac os x", version: "27.2.1", arch: "aarch64", family: "mac"
 
 func TestParseRuntime(t *testing.T) {
 	rt := parseRuntime([]byte(mvnV))
-	want := mavenRuntime{version: "3.10.3", home: "/opt/maven", javaVersion: "21.0.13.1", javaHome: "/jdk/21", osName: "mac os x", osVersion: "27.2.1", osArch: "aarch64"}
+	want := mavenRuntime{version: "3.10.3", home: "/opt/maven", javaVersion: "21.0.13.1", javaHome: "/jdk/21", javaVendor: "Eclipse Adoptium", osName: "mac os x", osVersion: "27.2.1", osArch: "aarch64"}
 	if rt == nil || *rt != want {
 		t.Errorf("got %+v", rt)
 	}
 	// Windows line ends; -q prints the version line only.
 	if rt := parseRuntime([]byte(strings.ReplaceAll(mvnV, "\n", "\r\n"))); rt == nil || rt.home != "/opt/maven" || rt.javaHome != "/jdk/21" {
 		t.Errorf("CRLF: %+v", rt)
+	}
+	// A vendor with a comma in its name.
+	if rt := parseRuntime([]byte(strings.Replace(mvnV, "Eclipse Adoptium", "Azul Systems, Inc.", 1))); rt == nil || rt.javaVendor != "Azul Systems, Inc." || rt.javaHome != "/jdk/21" {
+		t.Errorf("vendor: %+v", rt)
 	}
 	if rt := parseRuntime([]byte("Apache Maven 3.9.9\n")); rt == nil || rt.version != "3.9.9" || rt.javaVersion != "" {
 		t.Errorf("quiet: %+v", rt)
@@ -281,10 +285,12 @@ func TestSessionReadsNoSettingsWhenMavenConfigIsUnreadable(t *testing.T) {
 }
 
 // The system properties a dependency's POM may name: what mvn -v shows
-// exactly (it prints the OS in lower case, as Java does not name it), and
-// the separators of the system Maven ran on.
+// exactly (it prints the OS in lower case, as Java does not name it), the
+// specification and class versions of its Java version, and the
+// separators of the system Maven ran on.
 func TestRuntimeProperties(t *testing.T) {
 	want := model.JVMProperties{"maven.version": "3.10.3", "maven.home": "/opt/maven", "java.version": "21.0.13.1", "java.home": "/jdk/21",
+		"java.vendor": "Eclipse Adoptium", "java.specification.version": "21", "java.vm.specification.version": "21", "java.class.version": "65.0",
 		"os.name": "Mac OS X", "os.version": "27.2.1", "os.arch": "aarch64", "file.separator": "/", "path.separator": ":", "line.separator": "\n"}
 	if got := runtimeProperties(parseRuntime([]byte(mvnV)), "darwin"); !maps.Equal(got, want) {
 		t.Errorf("macOS: %v", got)
@@ -301,6 +307,14 @@ func TestRuntimeProperties(t *testing.T) {
 	}
 	if got := runtimeProperties(parseRuntime([]byte("Apache Maven 3.9.9\n")), "linux"); got["maven.version"] != "3.9.9" || got["java.version"] != "" {
 		t.Errorf("quiet: %v", got)
+	}
+	// 25-ea and 25+36 are feature 25; Java 8 and older (1.8.0_402) and a
+	// version that is not a number give no specification version.
+	for v, spec := range map[string]string{"25-ea": "25", "25+36": "25", "25.0.5.1": "25", "1.8.0_402": "", "x": "", "09": ""} {
+		rt := &mavenRuntime{javaVersion: v}
+		if got := runtimeProperties(rt, "linux"); got["java.specification.version"] != spec || spec != "" && got["java.class.version"] != map[string]string{"25": "69.0"}[spec] {
+			t.Errorf("%s: %v", v, got)
+		}
 	}
 	if got := runtimeProperties(nil, "linux"); got != nil {
 		t.Errorf("Maven did not run: %v", got)

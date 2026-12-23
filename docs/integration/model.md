@@ -155,6 +155,11 @@ dependency is looked up in the repository only when its `group` and
 from the repository, `snapshotsOnly` only versions ending in `-SNAPSHOT`; a
 snapshots-only repository is asked only for a `-SNAPSHOT` declaration or with
 `--pre-release`.
+`versioned` lists, as rules, the modules for which a rule of the build also
+names a version (Gradle's `includeVersion`, `excludeVersion` and their like),
+and `limits` names what else the filter depends on (`configurations`,
+`attributes`); the model does not express either, so no parent POM is asked
+for there where they apply (for `limits`, everywhere).
 A dependency that no repository admits is reported as unchecked.
 
 | Rule field | Required | Meaning |

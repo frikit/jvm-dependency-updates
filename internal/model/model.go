@@ -92,8 +92,10 @@ type BuildConfig struct {
 	MavenJavaVersion string
 	// MavenSystemProperties are system properties of the JVM the Maven
 	// build ran in, as far as mvn -v shows them exactly (java.version,
-	// java.home, maven.version, maven.home, os.name, os.version, os.arch)
-	// and the separators of the system it ran on; when the wrapper named
+	// java.vendor, java.home, maven.version, maven.home, os.name,
+	// os.version, os.arch), the specification and class versions that
+	// follow from java.version, and the separators of the system it ran
+	// on; when the wrapper named
 	// the version and mvn -v did not run, that version and what JAVA_HOME
 	// tells. Nil when not known. Placeholders in a dependency's POM are
 	// filled from them.
@@ -468,6 +470,14 @@ type RepositoryContent struct {
 	// repository; SnapshotsOnly only versions ending in -SNAPSHOT.
 	ReleasesOnly  bool `json:"releasesOnly,omitempty"`
 	SnapshotsOnly bool `json:"snapshotsOnly,omitempty"`
+	// Versioned are the modules for which a rule of the build also names
+	// a version (Gradle's includeVersion, excludeVersion and their like),
+	// which the model does not express. Their declarations are unchecked;
+	// a parent POM of theirs is not asked for here (Undecided).
+	Versioned []ContentRule `json:"versioned,omitempty"`
+	// Limits name what else the build's filter depends on
+	// ("configurations", "attributes"): no parent POM is asked for here.
+	Limits []string `json:"limits,omitempty"`
 }
 
 // ContentRule matches modules by group and, optionally, artifact (Gradle's

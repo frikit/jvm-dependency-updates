@@ -3,6 +3,7 @@ package check
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -229,6 +230,10 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// repository. Lookups are shared by coordinate, filters are not.
 	var contents [][]*model.RepositoryContent
 	var crossContents [][][]*model.RepositoryContent
+	// declared holds, per result, the repositories its module declares
+	// for it, content filters kept: where the parents of its POMs are
+	// looked for.
+	var declared [][]model.Repository
 	// scalaOf holds, per result, the Scala version of the build that uses
 	// its artifact and then each cross artifact.
 	var scalaOf [][]string
@@ -291,7 +296,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			lookups := func(d model.Dependency) ([]*lookup, []*model.RepositoryContent, string) {
 				var admitted []model.Repository
 				for _, repo := range repos {
-					ok, err := admits(repo.Content, d.Group, d.Artifact)
+					ok, err := repo.Content.Admits(d.Group, d.Artifact)
 					if err != nil {
 						return nil, nil, fmt.Sprintf("content filter of repository %s: %v", repoLabel(repo), err)
 					}
@@ -373,6 +378,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			crossSources = append(crossSources, cross)
 			contents = append(contents, content)
 			crossContents = append(crossContents, crossContent)
+			declared = append(declared, repos)
 			scalaOf = append(scalaOf, row.scala)
 		}
 	}
@@ -389,7 +395,7 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// parents holds, per result, where the parents of its POMs are looked for.
 	parents := make([]pomParents, len(sources))
 	for i, deps := range sources {
-		parents[i] = parentsOf(append([][]*lookup{deps}, crossSources[i]...), append([][]*model.RepositoryContent{contents[i]}, crossContents[i]...))
+		parents[i] = parentsOf(declared[i])
 		deps = served(deps, contents[i])
 		answered[i] = deps
 		switch {
@@ -587,31 +593,36 @@ func relocations(ctx context.Context, client RelocationClient, results []Result,
 	}
 }
 
-// pomParents lists the repositories a POM's parents are looked for in, as
-// Maven reads a parent from any repository of the build: those a result's
-// lookups were declared with, once each and in order, except Ivy
-// repositories and those with content filters, which are not asked for a
-// parent's coordinates they may exclude. key identifies the list.
+// pomParents lists the repositories a POM's parents are looked for in:
+// those the module declares for the result, in the build's order, content
+// filters kept, as Maven, coursier and Gradle look a parent up in every
+// repository of the build. Gradle asks one only when its content filter
+// admits the parent's coordinates, also one that excludes the dependency
+// itself (checked with Gradle 9.9.4); the metadata client applies the
+// filters. Ivy repositories are left out. key identifies the list.
 type pomParents struct {
 	key   string
 	repos []model.Repository
 }
 
-// parentsOf builds the pomParents of lookups, whose content filters are
-// filters (in step with them; a missing one is no filter).
-func parentsOf(lookups [][]*lookup, filters [][]*model.RepositoryContent) pomParents {
+// parentsOf builds the pomParents of repos, the repositories a result's
+// module declares for it.
+func parentsOf(repos []model.Repository) pomParents {
 	var p pomParents
 	var b strings.Builder
-	for i, list := range lookups {
-		for j, job := range list {
-			filtered := i < len(filters) && j < len(filters[i]) && filters[i][j] != nil
-			if filtered || job.repo.Ivy() || slices.Contains(p.repos, job.repo) {
-				continue
-			}
-			p.repos = append(p.repos, job.repo)
-			r := job.repo
-			fmt.Fprintf(&b, "%q %q %q %q %q %q %t;", r.ID, r.URL, r.Layout, r.Client, r.QueryCredentials, r.Scope, r.URLUserinfo)
+	for _, r := range repos {
+		if r.Ivy() || slices.Contains(p.repos, r) {
+			continue
 		}
+		p.repos = append(p.repos, r)
+		fmt.Fprintf(&b, "%q %q %q %q %q %q %t", r.ID, r.URL, r.Layout, r.Client, r.QueryCredentials, r.Scope, r.URLUserinfo)
+		if r.Content != nil {
+			// JSON quotes each rule's fields: two filters never share a key.
+			data, _ := json.Marshal(r.Content)
+			b.WriteString(" ")
+			b.Write(data)
+		}
+		b.WriteString(";")
 	}
 	p.key = b.String()
 	return p

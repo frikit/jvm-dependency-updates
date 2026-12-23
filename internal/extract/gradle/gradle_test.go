@@ -861,8 +861,11 @@ func TestIntegrationContent(t *testing.T) {
 		// includeModule is stored as a regular expression.
 		"releases": {Include: []model.ContentRule{{Group: "org.example", Artifact: "plain", Match: model.MatchRegex}},
 			Exclude: []model.ContentRule{android, forIde}, ReleasesOnly: true},
-		"pinned":      {Include: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}, Exclude: []model.ContentRule{android, forIde}},
-		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde}},
+		// The rules the model does not express keep parent POM lookups away.
+		"pinned": {Include: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}, Exclude: []model.ContentRule{android, forIde},
+			Versioned: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}},
+		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde},
+			Limits: []string{"configurations"}},
 		// mavenCentral() is releases-only, which changes nothing there.
 		"MavenRepo": {Exclude: []model.ContentRule{android, forIde}},
 	}
