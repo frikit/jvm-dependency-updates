@@ -1991,6 +1991,10 @@ func (s *settings) readProxies(opts Options, home string) error {
 				for client, runner := range map[string]string{model.ClientJBang: "jbang", model.ClientKotlinScript: "kotlin"} {
 					s.runnerProxies[client] = withSocket(jvmProxyProperties(runner, opts.ProjectDir, home, os.Getenv))
 				}
+				if run, _ := jbangRuntime(os.Getenv, runtime.GOOS, runtime.GOARCH); run == jbangUnknown {
+					s.warnings = append(s.warnings, "JBANG_USE_NATIVE is true, but jvmup cannot tell whether JBang runs its native binary: the jbang on PATH, if any, has neither the binary nor jbang.jar beside it (a version manager's shim, say). "+
+						"JBang's repositories take the SOCKS proxy of the JVM's options (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, JBANG_JAVA_OPTIONS, _JAVA_OPTIONS), while the native binary reads only JBANG_JAVA_OPTIONS")
+				}
 			}
 		}
 	case "leiningen":
@@ -2004,8 +2008,9 @@ func (s *settings) readProxies(opts Options, home string) error {
 		// SOCKS proxy) (#158, #173).
 		s.proxyEnv = false
 		s.proxies, s.socksForProxy, s.httpForHTTPS = nil, true, true
-		if d, ok := leiningenProxy(os.Getenv); ok {
+		if d, w, ok := leiningenProxy(os.Getenv); ok {
 			s.proxies = append(s.proxies, d)
+			s.warnings = append(s.warnings, w...)
 		} else {
 			// On Windows these name http_proxy's variable, or its https twin.
 			for _, name := range []string{"https_proxy", "HTTPS_PROXY", "HTTP_PROXY"} {

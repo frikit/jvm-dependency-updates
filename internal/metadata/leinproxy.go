@@ -1,11 +1,16 @@
 package metadata
 
 import (
+	"errors"
 	"net"
 	"net/url"
 	"regexp"
+	"regexp/syntax"
+	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // leiningenProxy is the HTTP proxy Leiningen (2.13.1) takes from
@@ -31,13 +36,15 @@ import (
 // connection of its own; leiningen.core.classpath and maven-resolver
 // 1.9.25's DefaultProxySelector and HttpTransporter) (#173).
 // ok is false when http_proxy is blank; err is set on the def when
-// Leiningen cannot use the value, as every request then fails.
-func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
+// Leiningen cannot use the value, as every request then fails. warnings
+// name the entries of hosts that go direct that jvmup cannot read
+// (leiningenNonProxy).
+func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, ok bool) {
 	v := getenv("http_proxy")
 	if strings.TrimFunc(v, javaWhitespace) == "" {
-		return proxyDef{}, false
+		return proxyDef{}, nil, false
 	}
-	match, bad := leiningenNonProxy(getenv)
+	match, bad, unread := leiningenNonProxy(getenv)
 	d = proxyDef{scheme: "http", source: "http_proxy", challenge: challengeEach, nonProxyMatch: match}
 	u, good := javaURL(v)
 	if !good {
@@ -54,7 +61,7 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 	// host (observed with no_proxy naming that host): no host bypasses
 	// that error.
 	case bad != "":
-		d.err = "Leiningen cannot read " + strconv.Quote(bad) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
+		d.err = "Leiningen cannot read " + strconv.Quote(redact.URL(bad)) + " in " + leiningenNonProxySource(getenv) + " as a regular expression, so it stops"
 		d.nonProxyMatch = nil
 	case !good:
 		d.err = "Leiningen cannot read http_proxy as a URL, so it stops"
@@ -76,7 +83,18 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 			d.proxy.User = url.UserPassword(parts[0], pass)
 		}
 	}
-	return d, true
+	if d.nonProxyMatch != nil && len(unread) > 0 {
+		var quoted []string
+		for _, e := range unread {
+			// An entry may hold a URL with credentials.
+			q := strconv.Quote(redact.URL(e))
+			quoted = append(quoted, q)
+			warnings = append(warnings, leiningenNonProxySource(getenv)+" entry "+q+
+				" uses regular expression syntax jvmup cannot read (Java's lookaround, backreferences, possessive quantifiers and the like): jvmup sends no host direct for it, while Leiningen may; a lookup through http_proxy that would send a plain http repository's credentials fails instead")
+		}
+		d.unreadNonProxy = leiningenNonProxySource(getenv) + " entry " + strings.Join(quoted, ", ")
+	}
+	return d, warnings, true
 }
 
 // leiningenNonProxy matches a repository's host against the hosts
@@ -86,10 +104,18 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, ok bool) {
 // entries, and matches each, case ignored, against the whole host as a
 // regular expression in which "." is literal and "*" any text
 // (DefaultProxySelector.NonProxyHosts in 1.9.25). Nothing is trimmed: "a,
-// b" makes " b" an entry no host matches. bad is the first entry, as
-// written, that is no regular expression, which stops Leiningen (observed
-// with an unclosed "("); Go's syntax stands in for Java's.
-func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string) {
+// b" makes " b" an entry no host matches.
+//
+// Go's syntax stands in for Java's, which has more: Leiningen reads
+// lookaround, backreferences and possessive quantifiers, and sends the
+// hosts they match direct (observed with Leiningen 2.13.1). bad is the
+// first entry, as written, that Java cannot read, which stops Leiningen
+// (observed with "(", "{x}" and "a{"): one javaRegexRejects finds, or
+// that Go finds unbalanced in its parentheses or brackets, or ending in a
+// backslash (javaRegexError). Any other entry Go cannot read is in unread,
+// as written, and matches no host: jvmup cannot tell which hosts Leiningen
+// sends direct for it (#183).
+func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string, unread []string) {
 	// Each entry as written, with the parts maven-resolver reads of it.
 	type entry struct {
 		written string
@@ -111,14 +137,29 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 			if p == "" {
 				continue
 			}
-			re, err := regexp.Compile(`(?i)^(?:` + strings.NewReplacer(".", `\.`, "*", ".*").Replace(p) + `)$`)
-			if err != nil {
+			// The entry is read alone, and matched as Go prints what it
+			// read: in a group around it "a)(b" would read, and a \Q
+			// without \E would quote the group's end.
+			expr := strings.NewReplacer(".", `\.`, "*", ".*").Replace(p)
+			parsed, err := syntax.Parse(expr, syntax.Perl|syntax.FoldCase)
+			var re *regexp.Regexp
+			if err == nil {
+				re, err = regexp.Compile(`^(?:` + parsed.String() + `)$`)
+			}
+			switch {
+			case javaRegexRejects(expr):
 				if bad == "" {
 					bad = e.written
 				}
-				continue
+			case err == nil:
+				patterns = append(patterns, re)
+			case javaRegexError(err):
+				if bad == "" {
+					bad = e.written
+				}
+			case !slices.Contains(unread, e.written):
+				unread = append(unread, e.written)
 			}
-			patterns = append(patterns, re)
 		}
 	}
 	return func(host string) bool {
@@ -128,7 +169,25 @@ func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad
 			}
 		}
 		return false
-	}, bad
+	}, bad, unread
+}
+
+// javaRegexError reports whether Go's error for a pattern is one
+// java.util.regex.Pattern gives too: an unclosed or unmatched parenthesis,
+// an unclosed bracket, or a trailing backslash. Go's other errors are
+// mixed: Java reads some of those patterns and
+// not others. Compared with JDK 21 on the patterns of
+// TestLeiningenNonProxyJavaSyntax (#183).
+func javaRegexError(err error) bool {
+	var e *syntax.Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	switch e.Code {
+	case syntax.ErrMissingParen, syntax.ErrUnexpectedParen, syntax.ErrMissingBracket, syntax.ErrTrailingBackslash:
+		return true
+	}
+	return false
 }
 
 // leiningenNonProxySource names the variable leiningenNonProxy read.

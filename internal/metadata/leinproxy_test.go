@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -53,7 +54,7 @@ func TestLeiningenProxyValue(t *testing.T) {
 		// An entry that is no regular expression stops Leiningen.
 		{value: "http://proxy.example:3128", noProxy: "(|repo.example.test", err: true},
 	} {
-		d, ok := leiningenProxy(func(name string) string {
+		d, _, ok := leiningenProxy(func(name string) string {
 			return map[string]string{"http_proxy": tc.value, "http_no_proxy": tc.noProxy}[name]
 		})
 		if !ok {
@@ -84,12 +85,12 @@ func TestLeiningenProxyValue(t *testing.T) {
 		}
 	}
 	for _, v := range []string{"", " \t", "\u2003"} {
-		if _, ok := leiningenProxy(func(string) string { return v }); ok {
+		if _, _, ok := leiningenProxy(func(string) string { return v }); ok {
 			t.Errorf("%q: want no proxy", v)
 		}
 	}
 	// A no-break space is not blank to Clojure: it is read as a host.
-	if _, ok := leiningenProxy(func(name string) string { return map[string]string{"http_proxy": "\u00a0"}[name] }); !ok {
+	if _, _, ok := leiningenProxy(func(name string) string { return map[string]string{"http_proxy": "\u00a0"}[name] }); !ok {
 		t.Error("no-break space: no proxy")
 	}
 }
@@ -119,7 +120,7 @@ func TestLeiningenNonProxy(t *testing.T) {
 		{httpNo: "repo.example", host: "repo.example.test"},
 		{host: "repo.example.test"},
 	} {
-		match, _ := leiningenNonProxy(func(name string) string {
+		match, _, _ := leiningenNonProxy(func(name string) string {
 			return map[string]string{"http_no_proxy": tc.httpNo, "no_proxy": tc.no}[name]
 		})
 		if got := match(tc.host); got != tc.direct {
@@ -310,5 +311,175 @@ func TestLeiningenStopsWhateverTheHost(t *testing.T) {
 				t.Errorf("error %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// Leiningen reads Java's regular expressions: lookaround, backreferences
+// and possessive quantifiers send the hosts they match direct (observed
+// with Leiningen 2.13.1: "(?=repo1)repo1.maven.org", "(?!repo1)…",
+// "r(e)p(o).cl\2jars.org" and "repo1.maven.or?+g" in no_proxy), and only
+// a pattern Java cannot read stops it. An entry Go cannot read is
+// unread unless Go's error is one Java gives too; which patterns JDK 21's
+// java.util.regex reads is noted by each, with maven-resolver's rewriting
+// and no_proxy's "*" applied (#183).
+func TestLeiningenNonProxyJavaSyntax(t *testing.T) {
+	const (
+		read = iota
+		stop
+		unread
+	)
+	for _, tc := range []struct {
+		entry string
+		want  int
+	}{
+		{"repo.example.test", read},
+		// Java cannot read these either: Leiningen stops.
+		{"(", stop},
+		{")", stop},
+		{"(a", stop},
+		{"a)", stop},
+		{"x(y)z)", stop},
+		// Read alone, not inside the group jvmup matches it in.
+		{"a)(b", stop},
+		{"(?:a", stop},
+		{"[", stop},
+		{"[a", stop},
+		{"[^a", stop},
+		{"[]", stop},
+		{"[^]", stop},
+		{"a[b", stop},
+		{`\`, stop},
+		{`a\`, stop},
+		// Java reads these, Go does not.
+		{"(?=repo1)repo1.maven.org", unread},
+		{"(?!repo1)repo1.maven.org", unread},
+		{"(?<=a)b", unread},
+		{"(?<!a)b", unread},
+		{"(?>ab)", unread},
+		{`r(e)p(o).cl\2jars.org`, unread},
+		{`\1`, unread},
+		{`(?<n>a)\k<n>`, unread},
+		{"repo1.maven.or?+g", unread},
+		{"a++", unread},
+		{"a{2}+", unread},
+		{`\p{Lower}`, unread},
+		{`\h`, unread},
+		{"(?u)a", unread},
+		{"x{1001}", unread},
+		// Java cannot read these either: javaRegexRejects tells.
+		{`\i`, stop},
+		{"a{2,1}", stop},
+		{"(?=a", stop},
+		{"{x}", stop},
+		{"a{", stop},
+		{"[[a]", stop},
+		{`\x4`, stop},
+		// Java reads it; so does Go, which quotes the rest.
+		{`\Qlocalhost`, read},
+		// Java cannot read these either, but jvmup cannot tell.
+		{`\p{Foo}`, unread},
+		{"(?q)a", unread},
+		{"[z-a]", unread},
+	} {
+		for _, name := range []string{"no_proxy", "http_no_proxy"} {
+			if name == "no_proxy" && strings.Contains(tc.entry, ",") {
+				continue // no_proxy splits it
+			}
+			_, bad, got := leiningenNonProxy(func(n string) string {
+				if n == name {
+					return tc.entry
+				}
+				return ""
+			})
+			switch {
+			case tc.want == stop && (bad != tc.entry || got != nil):
+				t.Errorf("%s %q: bad %q, unread %q, want it to stop Leiningen", name, tc.entry, bad, got)
+			case tc.want == unread && (bad != "" || !slices.Equal(got, []string{tc.entry})):
+				t.Errorf("%s %q: bad %q, unread %q, want it unread", name, tc.entry, bad, got)
+			case tc.want == read && (bad != "" || got != nil):
+				t.Errorf("%s %q: bad %q, unread %q, want it read", name, tc.entry, bad, got)
+			}
+		}
+	}
+}
+
+// An entry jvmup cannot read matches no host, while the others still
+// send theirs direct; one warning names each such entry, as written but
+// with any credentials in it masked, and its variable. An entry that
+// stops Leiningen fails the lookups instead, with no warning (#183).
+func TestLeiningenUnreadNonProxy(t *testing.T) {
+	env := map[string]string{"http_proxy": "http://proxy.example:3128", "no_proxy": "(?=repo)repo.example.test,other.test,(?=repo)repo.example.test,http://user:pa++word@cred.example.test:3128"}
+	getenv := func(n string) string { return env[n] }
+	d, warnings, ok := leiningenProxy(getenv)
+	if !ok || d.err != "" {
+		t.Fatalf("proxy %v, error %q", ok, d.err)
+	}
+	if d.nonProxyMatch("repo.example.test") || !d.nonProxyMatch("x.other.test") {
+		t.Error("want repo.example.test through the proxy and x.other.test direct")
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0], `no_proxy entry "(?=repo)repo.example.test"`) ||
+		!strings.Contains(warnings[1], `no_proxy entry "http://cred.example.test:3128"`) {
+		t.Errorf("warnings %q", warnings)
+	}
+	if all := strings.Join(warnings, "\n") + d.unreadNonProxy; strings.Contains(all, "pa++word") || !strings.Contains(d.unreadNonProxy, "(?=repo)") {
+		t.Errorf("warnings %q, unread %q", warnings, d.unreadNonProxy)
+	}
+	env["http_no_proxy"] = `\h|(`
+	d, warnings, _ = leiningenProxy(getenv)
+	if d.err == "" || warnings != nil {
+		t.Errorf("error %q, warnings %q, want Leiningen stopped", d.err, warnings)
+	}
+	// Credentials in an entry that stops Leiningen are masked too.
+	env["http_no_proxy"] = "http://user:pa++word@cred.example.test:3128/("
+	if d, _, _ = leiningenProxy(getenv); d.err == "" || strings.Contains(d.err, "pa++word") {
+		t.Errorf("error %q", d.err)
+	}
+}
+
+// For a host only an unread entry may send direct, a lookup goes on
+// through http_proxy without credentials, with the warning in the
+// client's warnings; one that would send a plain http repository's
+// credentials through it fails with the reason, and the proxy never sees
+// them (#183).
+func TestLeiningenUnreadNonProxyLookup(t *testing.T) {
+	clearProxyEnv(t)
+	t.Setenv("JAVA_TOOL_OPTIONS", "")
+	t.Setenv("LEIN_JVM_OPTS", "")
+	t.Setenv("http_no_proxy", "")
+	var mu sync.Mutex
+	var seen []string
+	p := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, r.URL.String()+" "+r.Header.Get("Authorization"))
+		mu.Unlock()
+		if r.Header.Get("Authorization") == "" && strings.Contains(r.URL.Path, "/private/") {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(p.Close)
+	t.Setenv("http_proxy", p.URL)
+	t.Setenv("no_proxy", "(?=repo)repo.example.invalid")
+	t.Setenv("JVMUP_REPO_CORP_USERNAME", "u")
+	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "secret-pw")
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "leiningen"})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "open", URL: "http://repo.example.invalid/public/"}, "g", "a"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: "http://repo.example.invalid/private/"}, "g", "a")
+	if err == nil || !strings.Contains(err.Error(), "jvmup cannot tell whether Leiningen sends repo.example.invalid direct or through http_proxy") {
+		t.Errorf("error %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	// Whether the first request goes without them depends on how jvmup
+	// sends these credentials; none reach the proxy.
+	if len(seen) == 0 || !strings.Contains(seen[0], "/public/") || strings.Contains(strings.Join(seen, "\n"), "Basic") {
+		t.Errorf("proxy saw %q, want the public lookup and no credentials", seen)
+	}
+	if w := strings.Join(c.Warnings(), "\n"); !strings.Contains(w, `no_proxy entry "(?=repo)repo.example.invalid" uses regular expression syntax jvmup cannot read`) {
+		t.Errorf("warnings %q", w)
 	}
 }

@@ -3000,7 +3000,10 @@ use:
     and `SBT_OPTS` (from the scripts of 1.9.6, 1.11.7 and 1.12.0, run with
     a `java` that prints its arguments). `sbt.bat` takes, after
     `JAVA_OPTS` and `.jvmopts`, only the first of `.sbtopts`, `SBT_OPTS`
-    and `conf/sbtconfig.txt` (from the 1.12.0 script; not run on Windows).
+    and `conf/sbtconfig.txt`, and of `.jvmopts` and `.sbtopts` only the
+    first word of each line, so a `.sbtopts` with only comments leaves
+    `SBT_OPTS` in use (from the scripts of 1.9.7, 1.10.0, 1.11.7, 1.12.0
+    and 2.1.3; not run on Windows).
     Then come `JAVA_TOOL_OPTIONS` and `JDK_JAVA_OPTIONS` again:
     sbt's runner (`sbt` and `sbt.bat` from 1.12.0) puts their words on
     `java`'s command line after `SBT_OPTS`, so they win over it. Runners
@@ -3087,8 +3090,25 @@ use:
     launcher does, while `jbang.ps1` passes `JBANG_JAVA_OPTIONS` to `java`
     as one argument (0.145.0), so the JVM reads it as a single option
     (from the scripts; not run on Windows). With `JBANG_USE_NATIVE=true`
-    JBang's native binary runs instead, which gets none of these options;
-    jvmup does not read that variable;
+    (exactly; `jbang.ps1` also takes `TRUE`) the `jbang` script runs
+    JBang's native binary when one sits beside it
+    (`jbang.bin-<os>-<arch>` or `jbang.bin`, `.exe` on Windows, as in the
+    platform downloads from 0.141.0), else `jbang.jar` on a JVM as above.
+    The native binary reads none of the JVM's variables, not even
+    `JAVA_TOOL_OPTIONS`: only `JBANG_JAVA_OPTIONS`, itself, split at
+    white space (space, tab, line breaks, `\v`, `\f`) with quotes kept,
+    each word that starts with `-D` (JBang 0.140.0 and later; an earlier
+    binary reads none, and scripts before 0.133.0 never run it). A
+    `-Duser.name` there does not change the SOCKS user, which stays the
+    login name. jvmup follows the `jbang` on `PATH`, symbolic links
+    resolved: with the binary beside it, jvmup reads the options as the
+    binary does (its version from `version.txt` or `jbang.jar`'s
+    manifest), and with only `jbang.jar` beside it, as the JVM does. When
+    it cannot tell, with no `jbang` on `PATH` or one with neither beside
+    it (a version manager's shim), it reads the JVM's sources, which
+    include `JBANG_JAVA_OPTIONS`, so neither proxy is lost, and warns
+    (the binary observed with JBang 0.145.0 for macOS through logging
+    SOCKS proxies; the Windows names from `jbang.cmd` and `jbang.ps1`);
   * the Clojure CLI: the same as JBang. It (1.12.8.1686, tools.deps 0.33)
     resolves with maven-resolver over Apache HttpClient through the
     `settings.xml` proxies of `~/.m2/settings.xml`, an `http` proxy for
@@ -3119,7 +3139,25 @@ use:
     the repository's host, and jvmup then fails every lookup: an
     `http_proxy` that is no URL even with `http://` in front
     (`proxy.example.com:abc`), or a host entry such as `(` that is no
-    regular expression. A proxy Leiningen cannot connect to (two `@`, a
+    regular expression. Each entry is a Java regular expression, and
+    Leiningen also reads what Go's `regexp` cannot: lookaround,
+    backreferences, possessive quantifiers (observed: `(?=repo)…`,
+    `r(e)p(o).cl\2jars.org` and `…or?+g` sent those hosts direct).
+    jvmup fails every lookup for an entry Java rejects as far as it can
+    tell without Java: parentheses or brackets that do not close (Java's
+    classes nest), a stray `)`, a trailing backslash, an escape Java
+    gives no meaning (`\i`) or that lacks what must follow it (`\x4`),
+    and a `{` that is no `{n}`, `{n,}` or `{n,m}` with n up to m (`{x}`,
+    `a{`, `a{2,1}`; observed: `{x}` and `a{` stop Leiningen with "Illegal
+    repetition"; the rest checked with JDK 21's `java.util.regex`). Any
+    other entry Go cannot read matches no host, so the hosts it may name
+    go through the proxy, and a warning quotes it, with any credentials
+    in it masked: Leiningen may send them direct, or stop if Java cannot
+    read it either (`\p{Foo}`). jvmup sends no repository credentials on
+    that guess: while such an entry is set, a lookup of a plain `http`
+    repository that would send its credentials through the proxy fails
+    and names the entry; lookups without credentials, and `https` ones,
+    whose credentials only the repository sees, go on. A proxy Leiningen cannot connect to (two `@`, a
     `file:` URL, port 0 or out of range) fails only the lookups that go
     through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
     through a logging proxy, and read in `leiningen.core.classpath` and
