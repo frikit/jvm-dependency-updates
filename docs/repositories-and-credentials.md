@@ -532,10 +532,24 @@ matches none. jvmup reads both the same way (observed
 with Maven 3.9.9 and 3.10.3, and Maven 3.9.9 under maven-wrapper 3.3.2).
 The Unix script of Maven 4.0.0-rc-4 and rc-5 runs `MAVEN_ARGS` through
 `eval`: the shell reads it as a command line, quotes and backslashes
-removed, `$NAME` and `${NAME}` replaced from the environment, and file
-name patterns expanded; jvmup does the same, keeping a word with command
-substitution as written (observed with the scripts of 4.0.0-rc-3, rc-4,
-rc-5 and rc-7 running a `java` that printed its arguments).
+removed, `$NAME` and `${NAME}` replaced, an unquoted expansion split at
+white space, and file name patterns expanded, where only an unquoted `*`,
+`?` or `[` makes one (`"$HOME"/conf/*.xml` is a pattern,
+`conf/"*".xml` and `"$P"` are not), and `[!...]` matches what the class
+does not hold, as in every unquoted `MAVEN_ARGS` above. The variables are those of the
+script's own shell: the environment, every variable the rc files set,
+also one they do not export (`CONF=/etc/maven` followed by
+`MAVEN_ARGS='-s $CONF/settings.xml'`), and the script's
+`MAVEN_PROJECTBASEDIR` and `MAVEN_HOME` (the installation that runs, or
+that of the `mvn` on `PATH`, its links followed). A password-like `-D`
+value that the `eval` gives `MAVEN_ARGS` is masked in the output. jvmup does the same, keeping a
+word with command substitution or another expansion as written. A
+`${...}` that is no shell expansion, such as Maven's
+`${session.topDirectory}` unquoted or in double quotes, makes the shell
+stop with "bad substitution" before Maven starts; jvmup warns, naming the
+`${...}` alone, and reads the argument as written (write it in single quotes, or as `\${...}`)
+(observed with the scripts of 4.0.0-rc-3, rc-4, rc-5 and rc-7 running a
+`java` that printed its arguments).
 
 #### How `.mvn/maven.config` is read
 
@@ -1260,7 +1274,11 @@ own, and jvmup sends it the same way: see
   `outer.inner.name`). An Ivy task outside targets runs as Ant reads the
   files, before any target, at its place among the other tasks outside
   targets (an imported file's run at its `<import>`): a definition after
-  it comes too late. Of the definitions that run before the first Ivy
+  it comes too late. A definition outside targets sees only the
+  properties set before it outside targets, for its attributes and for
+  `ant.reuse.loader`. A task name is Ivy's only once a definition that
+  registers it has run: a `<resources>` before Ivy's antlib in the default
+  namespace is Ant's own. Of the definitions that run before the first Ivy
   task, the last that registers that task (by its name and namespace: an
   antlib's tasks in its `uri`, a `classname`'s under its `name`) counts,
   since it replaces the tasks an earlier one defined; one in a target that
@@ -1283,7 +1301,10 @@ own, and jvmup sends it the same way: see
   the same `loaderref` in a target Ant does not run by default, whose
   class path would give Ivy the other client, gets a warning: run by name
   first (`ant other …`), it makes the loader. jvmup runs that target as
-  Ant would, its `depends` first, then the default ones, and warns only
+  Ant would, its `depends` first, then the default ones, with the loader
+  keys and `ant.reuse.loader` that the properties set in that run give
+  (also a `loaderref="${name}"` its `depends` set), also for a target
+  whose `depends` run the definition that makes the loader, and warns only
   when the client changes: not when the loader is made outside targets or
   by the target's `depends` with the same client, nor when the target's
   `if` or `unless` does not hold. When the

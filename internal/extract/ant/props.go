@@ -20,6 +20,13 @@ type props struct {
 	// place in that target's file.
 	in *node
 	at int64
+	// seq is the place of the element that defines them in the order jvmup
+	// reads the files (build.seq), plus one; 0 before the files (the
+	// environment's properties, basedir) and for those Ivy's settings set.
+	seq int
+	// read caches the property files read for a target as it runs (ran),
+	// by path.
+	read map[string][]byte
 	// ivy is set while Ivy reads its settings and ivy.xml: Ivy expands the
 	// value of a variable again (IvyPatternHelper.substituteVariables in
 	// Ivy 2.5.3), also a final one Ant set.
@@ -33,6 +40,13 @@ type propSource struct {
 	// property set in a target exists only once the target ran.
 	target *node
 	at     int64
+	// seq is props.seq: a definition outside targets sees only the
+	// properties set before it (before) (#132).
+	seq int
+	// path is the path of a <property file> in a target as written, and
+	// from the build file that holds it: Ant expands it and reads the file
+	// as the target runs (ran) (#132).
+	path, from string
 	// final marks a value Ant fixed when it set the property: it is not
 	// expanded again when used, a ${...} left in it staying as written
 	// (#115). raw is a <property> element's value as written, which ran
@@ -45,7 +59,7 @@ type propSource struct {
 }
 
 func (p *props) define(name, value string) {
-	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at})
+	p.sources = append(p.sources, propSource{name: name, value: value, target: p.in, at: p.at, seq: p.seq})
 }
 
 // defineElement defines the property of a <property name value> element,
@@ -59,25 +73,72 @@ func (p *props) define(name, value string) {
 func (p *props) defineElement(name, raw string) {
 	if p.in == nil {
 		v, _ := p.ran(nil, nil, 0).expandExact(raw)
-		p.sources = append(p.sources, propSource{name: name, value: v, final: true, raw: raw})
+		p.sources = append(p.sources, propSource{name: name, value: v, final: true, raw: raw, seq: p.seq})
 		return
 	}
 	v, _ := p.expandExact(raw)
-	p.sources = append(p.sources, propSource{name: name, value: v, target: p.in, at: p.at, raw: raw})
+	p.sources = append(p.sources, propSource{name: name, value: v, target: p.in, at: p.at, raw: raw, seq: p.seq})
 }
 
-// addAntFile adds the properties of a <property file> element. Ant expands
-// their values as it loads the file, with the properties set by then and
-// the file's own, and keeps them (Property.resolveAllProperties; observed
-// with Ant 1.10.15 and <echo>): outside targets now, in a target as it runs
-// (ran) (#115).
-func (p *props) addAntFile(path string) {
+// addAntFile adds the properties of a <property file> element, path as
+// written in the build file from. Ant expands their values as it loads the
+// file, with the properties set by then and the file's own, and keeps them
+// (Property.resolveAllProperties; observed with Ant 1.10.15 and <echo>):
+// outside targets now, in a target as it runs (ran) (#115). Outside
+// targets the path is expanded now too; in a target as it runs, with the
+// properties set by then, also by targets written later that ran first
+// (observed with Ant 1.10.15 and <echo>) (#132). As jvmup reads the files,
+// a file in a target is read when every property so far names its path,
+// else once all files are read (loadLate).
+func (p *props) addAntFile(path, from string) {
+	if p.in != nil {
+		s := propSource{target: p.in, at: p.at, seq: p.seq, path: path, from: from}
+		if v, unresolved := p.expand(path); unresolved == "" {
+			s.file = p.readFile(resolvePath(from, v))
+		}
+		p.sources = append(p.sources, s)
+		return
+	}
 	q := p.ran(nil, nil, 0)
+	path, _ = q.expand(path)
 	n := len(p.sources)
-	p.addFile(path)
-	if len(p.sources) > n && p.in == nil {
+	p.addFile(resolvePath(from, path))
+	if len(p.sources) > n {
 		freeze(q, &p.sources[n])
 	}
+}
+
+// loadLate reads the property files of targets whose path the properties
+// read so far did not name when jvmup read them, now that every property
+// is read (#132).
+func (p *props) loadLate() {
+	for i := range p.sources {
+		s := &p.sources[i]
+		if s.path == "" || s.file != nil {
+			continue
+		}
+		if v, unresolved := p.expand(s.path); unresolved == "" {
+			s.file = p.readFile(resolvePath(s.from, v))
+		}
+	}
+}
+
+// readFile reads a properties file as Ant's <property file> and Ivy's
+// <properties file> do, from an InputStream: ISO-8859-1. nil when it cannot
+// be read.
+func (p *props) readFile(path string) []byte {
+	if data, ok := p.read[path]; ok {
+		return data
+	}
+	var out []byte
+	if data, err := os.ReadFile(path); err == nil {
+		out = append([]byte{}, javaprops.Latin1(data)...)
+	}
+	if p.read == nil {
+		p.read = map[string][]byte{}
+	}
+	p.read[path] = out
+	return out
 }
 
 // freeze sets the values of the file s holds as Ant sets them after the
@@ -156,7 +217,23 @@ func (p *props) expandNow(s string) (string, string) {
 // outside targets, then those of each target in the order it ran, since
 // the first that sets a property wins (#97).
 func (p *props) ran(ran []*node, in *node, at int64) *props {
-	q := &props{}
+	return p.ranAfter(0, ran, in, at)
+}
+
+// before returns the properties set outside targets before the element
+// whose place in the order jvmup reads the files is seq (build.seq): those
+// a definition there sees, for its attributes and ant.reuse.loader
+// (observed with Ant 1.10.15: a class path naming a property set later
+// stays as written, and a definition before ant.reuse.loader is set keeps
+// its loader to itself) (#132).
+func (p *props) before(seq int) *props {
+	return p.ranAfter(seq+1, nil, nil, 0)
+}
+
+// ranAfter is ran with, when upTo is not 0, only the properties outside
+// targets whose seq is below it.
+func (p *props) ranAfter(upTo int, ran []*node, in *node, at int64) *props {
+	q := &props{read: p.read}
 	add := func(keep func(propSource) bool) {
 		for _, s := range p.sources {
 			if !keep(s) {
@@ -167,13 +244,21 @@ func (p *props) ran(ran []*node, in *node, at int64) *props {
 				s.value, _ = q.expandExact(s.raw)
 				s.final = true
 			}
+			if s.target != nil && s.path != "" {
+				// Read as the target runs, from the path that what is set
+				// by then names.
+				s.file = nil
+				if v, unresolved := q.expand(s.path); unresolved == "" {
+					s.file = p.readFile(resolvePath(s.from, v))
+				}
+			}
 			if s.target != nil && s.file != nil {
 				freeze(q, &s)
 			}
 			q.sources = append(q.sources, s)
 		}
 	}
-	add(func(s propSource) bool { return s.target == nil })
+	add(func(s propSource) bool { return s.target == nil && (upTo == 0 || s.seq < upTo) })
 	for _, t := range ran {
 		add(func(s propSource) bool { return s.target == t })
 	}
@@ -215,10 +300,8 @@ func (p *props) addFileOverride(path string, override bool) {
 }
 
 func (p *props) addFile(path string) {
-	if data, err := os.ReadFile(path); err == nil {
-		// Ant's <property file> and Ivy's <properties file> load it from an
-		// InputStream: ISO-8859-1.
-		p.sources = append(p.sources, propSource{file: []byte(javaprops.Latin1(data)), target: p.in, at: p.at})
+	if data := p.readFile(path); data != nil {
+		p.sources = append(p.sources, propSource{file: data, target: p.in, at: p.at, seq: p.seq})
 	}
 }
 

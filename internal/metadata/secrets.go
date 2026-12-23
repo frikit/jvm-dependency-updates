@@ -45,6 +45,26 @@ func RegisterSecrets(opts Options) {
 		for _, name := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_CONFIG"} {
 			redact.JVMOptions(env.getenv(name))
 		}
+		// The eval of Maven 4.0.0-rc-4 and rc-5 gives MAVEN_ARGS the values
+		// of the variables it names, also those the rc files set without
+		// exporting them: the -D options as Maven gets them (#132).
+		env.version = opts.ToolVersion
+		if env.evals() {
+			args := env.envArgValues(opts.ProjectDir)
+			for i := 0; i < len(args); i++ {
+				def, inline, ok := mavenOption(args[i], "D", "define")
+				if !ok {
+					continue
+				}
+				if !inline && i+1 < len(args) {
+					i++
+					def = args[i]
+				}
+				if k, v, found := strings.Cut(def, "="); found {
+					redact.Property(k, v)
+				}
+			}
+		}
 		// Maven reads .mvn from the base folder, which may be above the
 		// project folder (#97).
 		if base := env.baseDir(opts.ProjectDir); opts.ProjectDir != "" && base != opts.ProjectDir {

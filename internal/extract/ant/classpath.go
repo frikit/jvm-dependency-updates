@@ -100,9 +100,7 @@ func (b *build) ivyClient() string {
 			b.warn(ivy.file, ivy.n.line, "Ivy's <%s> shares the class loader %q, which the <%s> at %s:%d makes first without Ivy on its class path: Ant cannot define the Ivy tasks and the build fails",
 				ivy.n.name, key, maker.n.name, maker.file, maker.n.line)
 		}
-		if key != "" {
-			b.warnByName(pl, key, core, task)
-		}
+		b.warnByName(pl, core, task)
 	}
 	return clientOf(core, task)
 }
@@ -132,22 +130,35 @@ func clientOf(core, task []string) string {
 // command line one after the other, and compares the client: a target
 // whose if or unless does not hold, or a loader that the top level or the
 // target's depends make first with a class path that gives the same
-// client, warn nothing (#115).
-func (b *build) warnByName(pl plan, key string, core, task []string) {
+// client, warn nothing (#115). The loader keys are those of that run,
+// with the properties set as it runs, also where Ivy's definition keeps its
+// loader to itself in the default run (#132).
+func (b *build) warnByName(pl plan, core, task []string) {
 	want := clientOf(core, task)
 	ivy := pl.steps[pl.ivy]
 	ivyTargets := b.ivyTargets()
 	warned := map[*node]bool{}
+	// The targets outside the default run that hold a definition.
+	defines := map[*target]bool{}
+	for _, d := range b.taskdefs {
+		if in := b.enclosingTarget(d.n); in != nil && !slices.Contains(pl.order, in) {
+			defines[in] = true
+		}
+	}
 	for _, t := range b.targetList {
-		if slices.Contains(pl.order, t) || !slices.ContainsFunc(b.taskdefs, func(d located) bool {
-			return b.enclosingTarget(d.n) == t && b.loaderKey(d.n) == key
-		}) {
+		order := b.runOrder(t)
+		if slices.Contains(pl.order, t) || !slices.ContainsFunc(order, func(d *target) bool { return defines[d] }) {
 			continue
 		}
-		alt, ok := b.planFor(append(b.runOrder(t), pl.order...), ivyTargets)
+		alt, ok := b.planFor(append(order, pl.order...), ivyTargets)
 		if !ok || alt.steps[alt.ivy].n != ivy.n {
 			continue
 		}
+		// The loader key, and the definition that makes it, are those of
+		// that run, with the properties set as it runs, not with every
+		// property jvmup read; the definition may be in a target that t's
+		// depends run (observed with Ant 1.10.15: ant other r, a loaderref
+		// naming a property that other's depends set) (#132).
 		altKey := b.loaderKeyAt(alt.steps[alt.ivy])
 		if altKey == "" {
 			continue
