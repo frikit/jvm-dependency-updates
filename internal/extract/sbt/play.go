@@ -99,9 +99,9 @@ const (
 	// blankLiterals blanks the text of every literal, its quotes kept: the
 	// result has the offsets of keepLiterals'.
 	blankLiterals
-	// blankPlain blanks the text of every literal but an interpolated
-	// string (s"...", f"..."), whose ${...} is code; offsets as
-	// keepLiterals'.
+	// blankPlain blanks the text of every literal, but keeps the code of
+	// an interpolated string (s"...", f"..."): its $name and ${...};
+	// offsets as keepLiterals'.
 	blankPlain
 )
 
@@ -114,62 +114,182 @@ func blank(lit string) string {
 	return lit[:1] + strings.Repeat(" ", len(lit)-2) + lit[len(lit)-1:]
 }
 
+// interpolatedAt reports whether the string literal whose quote is src[i]
+// is interpolated: an identifier (s, f, raw, ...) is right before it.
+func interpolatedAt(src string, i int) bool {
+	return i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1])))
+}
+
+// charLiteralAt reports whether src[i] starts a character literal, such as
+// '"' or an escape; a symbol ('a) has no closing quote.
+func charLiteralAt(src string, i int) bool {
+	return src[i] == '\'' && i+2 < len(src) && (src[i+2] == '\'' || src[i+1] == '\\')
+}
+
+// charLiteralEnd returns the end of the character literal at src[i].
+func charLiteralEnd(src string, i int) int {
+	j := i + 2
+	if src[i+1] == '\\' {
+		j = i + 3
+		for j < len(src) && src[j] != '\'' && src[j] != '\n' {
+			j++
+		}
+	}
+	return min(j+1, len(src))
+}
+
+// stringLiteral reads the string literal whose quotes start at src[i]:
+// "..." or """...""", interpolated or not; one that is not closed ends at
+// its line ("...") or at the end of src ("""..."""). It returns the
+// literal's end and the literal as blankPlain has it: blanked as blank
+// does, but for the code of an interpolated string, its $name and the
+// inside of its ${...}, whose own literals are blanked in turn. A $$ is a
+// dollar sign, text.
+func stringLiteral(src string, i int) (int, string) {
+	interpolated := interpolatedAt(src, i)
+	triple := strings.HasPrefix(src[i:], `"""`)
+	type part struct {
+		at   int
+		code string
+	}
+	var parts []part
+	end := len(src)
+	j := i + 1
+	if triple {
+		j = i + 3
+	}
+scan:
+	for j < len(src) {
+		switch c := src[j]; {
+		case triple && strings.HasPrefix(src[j:], `"""`):
+			// A closing """ may be followed by more quotes, which belong
+			// to the string.
+			end = j + 3
+			for end < len(src) && src[end] == '"' {
+				end++
+			}
+			break scan
+		case !triple && (c == '"' || c == '\n'):
+			end = j + 1
+			break scan
+		case !triple && c == '\\':
+			j += 2
+		case interpolated && c == '$' && j+1 < len(src) && src[j+1] == '$':
+			j += 2
+		case interpolated && c == '$' && j+1 < len(src) && src[j+1] == '{':
+			k, code := interpolationCode(src, j+2)
+			parts = append(parts, part{j + 2, code})
+			j = k + 1
+		case interpolated && c == '$':
+			name, k := ident(src, j+1)
+			if name != "" {
+				parts = append(parts, part{j + 1, name})
+				j = k
+			} else {
+				j++
+			}
+		default:
+			j++
+		}
+	}
+	end = min(end, len(src))
+	out := []byte(blank(src[i:end]))
+	for _, p := range parts {
+		if p.at < end {
+			copy(out[p.at-i:], p.code[:min(len(p.code), end-p.at)])
+		}
+	}
+	return end, string(out)
+}
+
+// interpolationCode reads the code of an interpolation's ${...}, which
+// starts at src[i]. It returns the offset of the '}' that closes it
+// (len(src) when none does) and the code as blankPlain has it, at the same
+// offsets: its literals blanked (an interpolated string's code kept) and
+// its comments blanked whole. Each string inside is read once.
+func interpolationCode(src string, i int) (int, string) {
+	var b strings.Builder
+	spaces := func(n int) { b.WriteString(strings.Repeat(" ", n)) }
+	depth := 1
+	for i < len(src) {
+		switch {
+		case src[i] == '"':
+			end, code := stringLiteral(src, i)
+			if interpolatedAt(src, i) {
+				b.WriteString(code)
+			} else {
+				b.WriteString(blank(src[i:end]))
+			}
+			i = end
+			continue
+		case charLiteralAt(src, i):
+			end := charLiteralEnd(src, i)
+			b.WriteString(blank(src[i:end]))
+			i = end
+			continue
+		case strings.HasPrefix(src[i:], "//"):
+			end := strings.IndexByte(src[i:], '\n')
+			if end < 0 {
+				end = len(src) - i
+			}
+			spaces(end)
+			i += end
+			continue
+		case strings.HasPrefix(src[i:], "/*"):
+			d, j := 1, i+2
+			for j < len(src) && d > 0 {
+				switch {
+				case strings.HasPrefix(src[j:], "/*"):
+					d++
+					j += 2
+				case strings.HasPrefix(src[j:], "*/"):
+					d--
+					j += 2
+				default:
+					j++
+				}
+			}
+			spaces(j - i)
+			i = j
+			continue
+		case src[i] == '{':
+			depth++
+		case src[i] == '}':
+			if depth--; depth == 0 {
+				return i, b.String()
+			}
+		}
+		b.WriteByte(src[i])
+		i++
+	}
+	return len(src), b.String()
+}
+
 // scalaSource returns src without its comments, its literals as mode
 // says.
 func scalaSource(src string, mode int) string {
 	var b strings.Builder
-	// literal writes src[i:end], a string literal, as mode says.
-	literal := func(i, end int) {
-		interpolated := i > 0 && (src[i-1] == '_' || unicode.IsLetter(rune(src[i-1])) || unicode.IsDigit(rune(src[i-1])))
-		if mode == keepLiterals || mode == blankPlain && interpolated {
-			b.WriteString(src[i:end])
-		} else {
-			b.WriteString(blank(src[i:end]))
-		}
-	}
 	for i := 0; i < len(src); {
 		switch {
-		case strings.HasPrefix(src[i:], `"""`):
-			end := strings.Index(src[i+3:], `"""`)
-			if end < 0 {
-				literal(i, len(src))
-				return b.String()
-			}
-			end += i + 6
-			// A closing """ may be followed by more quotes, which belong
-			// to the string.
-			for end < len(src) && src[end] == '"' {
-				end++
-			}
-			literal(i, end)
-			i = end
 		case src[i] == '"':
-			j := i + 1
-			for j < len(src) && src[j] != '"' && src[j] != '\n' {
-				if src[j] == '\\' {
-					j++
-				}
-				j++
+			end, code := stringLiteral(src, i)
+			switch {
+			case mode == keepLiterals:
+				b.WriteString(src[i:end])
+			case mode == blankPlain && interpolatedAt(src, i):
+				b.WriteString(code)
+			default:
+				b.WriteString(blank(src[i:end]))
 			}
-			j = min(j+1, len(src))
-			literal(i, j)
-			i = j
-		case src[i] == '\'' && i+2 < len(src) && (src[i+2] == '\'' || src[i+1] == '\\'):
-			// A character literal such as '"' or '\''; a symbol ('a) has
-			// no closing quote.
-			j := i + 2
-			if src[i+1] == '\\' {
-				j = i + 3
-				for j < len(src) && src[j] != '\'' && src[j] != '\n' {
-					j++
-				}
-			}
+			i = end
+		case charLiteralAt(src, i):
+			j := charLiteralEnd(src, i)
 			if mode == keepLiterals {
-				b.WriteString(src[i:min(j+1, len(src))])
+				b.WriteString(src[i:j])
 			} else {
-				b.WriteString(blank(src[i:min(j+1, len(src))]))
+				b.WriteString(blank(src[i:j]))
 			}
-			i = min(j+1, len(src))
+			i = j
 		case strings.HasPrefix(src[i:], "//"):
 			j := strings.IndexByte(src[i:], '\n')
 			if j < 0 {
@@ -364,6 +484,11 @@ type playFile struct {
 	// stmts are the top-level statements of a .sbt file sbt loads for a
 	// folder.
 	stmts []playStmt
+	// scala3 is set for a build definition in Scala 3 (sbt 2), where a
+	// deeper-indented line may open a body.
+	scala3 bool
+	// objects are the paths of the objects the file defines.
+	objects map[string]bool
 }
 
 // playBlock is a body: of an object (kind 'o'), a class or trait ('t') or
@@ -400,16 +525,21 @@ var packageClause = regexp.MustCompile(`(?m)^[ \t]*package[ \t]+([A-Za-z_][A-Za-
 
 var importKeyword = regexp.MustCompile(`\bimport\b`)
 
-func newPlayFile(src playSource) playFile {
+func newPlayFile(src playSource, scala3 bool) playFile {
 	f := playFile{playSource: src, lits: scalaSource(src.text, keepLiterals), mask: scalaSource(src.text, blankLiterals),
-		code: scalaSource(src.text, blankPlain)}
+		code: scalaSource(src.text, blankPlain), scala3: scala3, objects: map[string]bool{}}
 	if src.scala {
 		for _, m := range packageClause.FindAllStringSubmatch(f.mask, -1) {
 			f.pkg = append(f.pkg, splitPath(m[1])...)
 			f.pkgs = append(f.pkgs, slices.Clone(f.pkg))
 		}
 	}
-	f.blocks = playBlocks(f.mask)
+	f.blocks = playBlocks(f.mask, scala3)
+	for b, k := range f.blocks {
+		if path, ok := f.owner(b); ok && k.kind == 'o' {
+			f.objects[strings.Join(path, ".")] = true
+		}
+	}
 	for _, m := range importKeyword.FindAllStringIndex(f.mask, -1) {
 		for _, c := range parseImport(f.mask, m[1]) {
 			c.at, c.block = m[0], f.blockAt(m[0])
@@ -578,8 +708,9 @@ func indentedEnd(s string, start, indent int) int {
 }
 
 // playBlocks returns the bodies of s, a source without the text of its
-// literals, with their parents.
-func playBlocks(s string) []playBlock {
+// literals, with their parents; with scala3 also Scala 3's indented
+// bodies.
+func playBlocks(s string, scala3 bool) []playBlock {
 	var blocks []playBlock
 	var open []int // the blocks open, -1 for a '(' or '['
 	from := 0      // where the text before the next '{' starts
@@ -612,6 +743,11 @@ func playBlocks(s string) []playBlock {
 			from = i + 1
 		}
 	}
+	if !scala3 {
+		// Scala 2 has no indented bodies: a deeper-indented line after a
+		// definition's '=' is a statement of its own.
+		return parented(blocks)
+	}
 	for _, m := range indentedTemplate.FindAllStringSubmatchIndex(s, -1) {
 		b := playBlock{start: m[1], end: indentedEnd(s, m[1], m[3]-m[2]), name: s[m[6]:m[7]], kind: 't', head: s[m[0]:m[1]]}
 		if s[m[4]:m[5]] == "object" {
@@ -626,6 +762,12 @@ func playBlocks(s string) []playBlock {
 			blocks = append(blocks, playBlock{start: m[1], end: end, kind: 'b'})
 		}
 	}
+	return parented(blocks)
+}
+
+// parented returns blocks in the order of their starts, each with its
+// parent set.
+func parented(blocks []playBlock) []playBlock {
 	slices.SortStableFunc(blocks, func(a, b playBlock) int { return cmp.Or(cmp.Compare(a.start, b.start), cmp.Compare(b.end, a.end)) })
 	var stack []int
 	for i := range blocks {
@@ -714,9 +856,11 @@ func lineIndent(s string, i int) int {
 
 // sbtStatements returns the top-level statements of s, a .sbt file without
 // the text of its literals: a line at depth 0 starts one unless it or the
-// line before continues an expression, or it is in the indented body of a
-// definition (Scala 3: def deps =, then the lines indented deeper).
-func sbtStatements(s string) [][2]int {
+// line before continues an expression, or, with scala3 (sbt 2), it is in
+// the indented body of a definition (def deps =, then the lines indented
+// deeper). sbt 1 (Scala 2) reads such a line as a statement of its own,
+// once the line after the '=' has given the value.
+func sbtStatements(s string, scala3 bool) [][2]int {
 	var out [][2]int
 	depth, start := 0, skipBlank(s, 0, true)
 	// last and prev are the last two bytes that are not blank.
@@ -737,9 +881,9 @@ func sbtStatements(s string) [][2]int {
 			j := skipBlank(s, i, true)
 			// A line that ends in .* is a Scala 3 wildcard import.
 			wildcard := last == '*' && prev == '.'
-			body = body || last == ':' || last == '=' && strings.IndexByte("=!<>:+-*/%&|^~", prev) < 0
+			body = body || scala3 && (last == ':' || last == '=' && strings.IndexByte("=!<>:+-*/%&|^~", prev) < 0)
 			if j == len(s) || strings.IndexByte(".%+-*/|&=<>:,", s[j]) >= 0 || !wildcard && last != 0 && strings.IndexByte("=,(.%+-*/|&<>:[{", last) >= 0 ||
-				body && lineIndent(s, j) > lineIndent(s, start) {
+				body && lineIndent(s, j) > lineIndent(s, start) || controlGoesOn(s[strings.LastIndexByte(s[:i], '\n')+1:i], s[j:]) {
 				continue
 			}
 			if strings.TrimSpace(s[start:i]) != "" {
@@ -756,6 +900,45 @@ func sbtStatements(s string) [][2]int {
 		out = append(out, [2]int{start, len(s)})
 	}
 	return out
+}
+
+// continuation matches a line that goes on with the expression before it:
+// else, catch, ...
+var continuation = regexp.MustCompile(`^(?:else|catch|finally|match|yield|with|extends|do|then)\b`)
+
+// openControl matches a line that ends in a keyword after which the
+// expression goes on: else, try, ...
+var openControl = regexp.MustCompile(`\b(?:else|try|do|yield|finally|then)\s*$`)
+
+// controlHead matches the start of a condition or loop: if (, while (,
+// for ( or for {, also after else or a '}'.
+var controlHead = regexp.MustCompile(`^\s*(?:\}\s*)?(?:else\s+)?(?:if|while|for)\s*[({]`)
+
+// controlGoesOn reports whether the expression of line goes on in the
+// lines after it, rest, as Scala reads them (2 and 3): rest starts with
+// else, catch, ...; or line ends in else, try, ... or is a condition or
+// loop head whose body is on the next line (if (enabled)).
+func controlGoesOn(line, rest string) bool {
+	if continuation.MatchString(rest) || openControl.MatchString(line) {
+		return true
+	}
+	m := controlHead.FindStringIndex(line)
+	if m == nil {
+		return false
+	}
+	// The head ends where its bracket closes: nothing may follow it.
+	depth := 0
+	for k := m[1] - 1; k < len(line); k++ {
+		switch line[k] {
+		case '(', '[', '{':
+			depth++
+		case ')', ']', '}':
+			if depth--; depth == 0 {
+				return strings.TrimSpace(line[k+1:]) == ""
+			}
+		}
+	}
+	return false
 }
 
 // projectDef matches a statement that defines a project: lazy val core =
@@ -777,8 +960,58 @@ var buildScope = regexp.MustCompile(`\b(?:ThisBuild|Global|Zero|inThisBuild|inSc
 // core (sbt 1).
 var scopeAxis = regexp.MustCompile(`(?:\b([A-Za-z_][A-Za-z0-9_]*)|` + "(`[^`\n]+`)" + `)\s*/|\bin\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)`)
 
-// definedName matches the name a lazy val defines: lazy val core = ...
-var definedName = regexp.MustCompile(`^lazy\s+val\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)\s*[:=]`)
+// definedName matches a lazy val, its name and the type it declares:
+// lazy val core: Project = ...
+var definedName = regexp.MustCompile(`^lazy\s+val\s+([A-Za-z_][A-Za-z0-9_]*|` + "`[^`\n]+`" + `)\s*(?::([^=]*))?=`)
+
+// projectWord matches the word project or Project in a value.
+var projectWord = regexp.MustCompile(`\b[Pp]roject\b`)
+
+// mayDefine reports whether the lazy val that text (a statement of file f
+// at offset at) defines, named as the project id, may be made by code jvmup
+// does not read: its declared type is Project, or its value names project
+// or Project, or is a call whose first argument is the id (lazy val core =
+// module("core")). Any other (lazy val core = Seq(...)) is not a project:
+// sbt takes only the vals of type Project.
+func mayDefine(f *playFile, at int, text, id string) bool {
+	m := definedName.FindStringSubmatchIndex(text)
+	if m[4] >= 0 {
+		typ := strings.TrimSpace(text[m[4]:m[5]])
+		return typ == "Project" || strings.HasSuffix(typ, ".Project")
+	}
+	if projectWord.MatchString(text[m[1]:]) {
+		return true
+	}
+	call := regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)*)\s*\(\s*"` + regexp.QuoteMeta(id) + `"`)
+	c := call.FindStringSubmatch(f.lits[at+m[1]:])
+	return c != nil && !slices.Contains(notProjects, spaces.ReplaceAllString(c[1], ""))
+}
+
+// notProjects are calls that make no project, though their first argument
+// is a project's id: collections, files, keys.
+var notProjects = []string{
+	"Seq", "List", "Vector", "Set", "Map", "Array", "Option", "Some", "Iterator",
+	"file", "url", "uri", "settingKey", "taskKey", "inputKey", "SettingKey", "TaskKey", "InputKey",
+	"scala.collection.immutable.Seq", "scala.Seq", "LocalProject", "ProjectRef", "RootProject",
+}
+
+// projectDefID returns the id of the project that text, a statement of
+// file f at offset at, defines with projectDef; "" for an id that is not a
+// literal, and false for no project definition.
+func projectDefID(f *playFile, at int, text string) (string, bool) {
+	m := projectDef.FindStringSubmatchIndex(text)
+	if m == nil {
+		return "", false
+	}
+	if m[4] >= 0 {
+		return strings.Trim(text[m[2]:m[3]], "`"), true
+	}
+	// Project("id", ...): the id is a literal.
+	if lit := projectID.FindStringSubmatch(f.lits[at+m[1]:]); lit != nil {
+		return lit[1], true
+	}
+	return "", true
+}
 
 // attribute splits each .sbt file that sbt loads for a folder into its
 // statements and sets the projects (modules, indexes of raw's) each gives
@@ -789,8 +1022,9 @@ var definedName = regexp.MustCompile(`^lazy\s+val\s+([A-Za-z_][A-Za-z0-9_]*|` + 
 //     to every project);
 //   - a val, def or import, which holds in its file only, the projects
 //     the file's statements give settings to: the folder's and those the
-//     file defines (also a lazy val named as a project, made by code jvmup
-//     does not read). It is any project's when the file has a statement
+//     file defines (also a lazy val named as a project that has no other
+//     definition, made by code jvmup does not read: mayDefine). It is any
+//     project's when the file has a statement
 //     jvmup cannot place or one (a val too) that names the build or
 //     another project's scope, or a project of the build has no
 //     definition jvmup can find (one made by code of project/, say).
@@ -806,15 +1040,22 @@ func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 	for n := range byName {
 		projects[n] = true
 	}
+	// recognized are the projects with a definition jvmup reads.
+	recognized := map[int]bool{}
 	for k := range files {
 		f := &files[k]
 		if f.folder == "" {
 			continue
 		}
-		for _, se := range sbtStatements(f.mask) {
+		for _, se := range sbtStatements(f.mask, f.scala3) {
 			f.stmts = append(f.stmts, playStmt{start: se[0], end: se[1]})
-			if m := projectDef.FindStringSubmatch(f.mask[se[0]:se[1]]); m != nil {
+			text := f.mask[se[0]:se[1]]
+			if m := projectDef.FindStringSubmatch(text); m != nil {
 				projects[strings.Trim(m[1], "`")] = true
+				id, _ := projectDefID(f, se[0], text)
+				if i, ok := byName[id]; ok {
+					recognized[i] = true
+				}
 			}
 		}
 	}
@@ -857,16 +1098,7 @@ func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 				use(nil)
 				continue
 			}
-			if m := projectDef.FindStringSubmatchIndex(text); m != nil {
-				id := strings.Trim(text[m[2]:m[3]], "`")
-				if m[4] < 0 {
-					// Project("id", ...): the id is a literal.
-					if lit := projectID.FindStringSubmatch(f.lits[s.start+m[1]:]); lit != nil {
-						id = lit[1]
-					} else {
-						id = ""
-					}
-				}
+			if id, ok := projectDefID(f, s.start, text); ok {
 				if i, ok := byName[id]; ok {
 					s.projects = []int{i}
 					defined[i] = true
@@ -885,12 +1117,13 @@ func attribute(files []playFile, raw *rawExport, modules []int, base string) {
 				// An import holds in its file only.
 				plain[k] = append(plain[k], j)
 			default:
-				// A lazy val named as a project is its definition, by code
-				// jvmup does not read (lazy val core = module("core")): the
-				// file gives that project settings, and the statement may
-				// give them to any.
+				// A lazy val named as a project that has no other definition
+				// may be its definition, by code jvmup does not read (lazy
+				// val core = module("core")): the file gives that project
+				// settings, and the statement may give them to any.
 				if m := definedName.FindStringSubmatch(text); m != nil {
-					if i, ok := byName[strings.Trim(m[1], "`")]; ok {
+					id := strings.Trim(m[1], "`")
+					if i, ok := byName[id]; ok && !recognized[i] && mayDefine(f, s.start, text, id) {
 						defined[i] = true
 						use([]int{i})
 						continue
@@ -946,6 +1179,8 @@ func expression(s string) string {
 type playSrc struct {
 	files     []playFile
 	constants map[string]string
+	// scala3 is set for a build definition in Scala 3 (isScala3).
+	scala3 bool
 	// defs are the vals and defs of the sources, indexed once; byName
 	// their indexes by name.
 	defs   []playDef
@@ -1109,6 +1344,35 @@ func (s *playSrc) isPlay(qual []string) bool {
 	return true
 }
 
+// playAt reports whether the path qual, at offset at of file f, names
+// Play's PlayVersion (isPlay, through the first n import clauses), unless
+// it is the bare name PlayVersion that a wildcard import (import
+// play.core._) brings and a library's wildcard of an inner scope may hide
+// (objectPaths).
+func (s *playSrc) playAt(f, at int, qual []string, n int) bool {
+	file := &s.files[f]
+	if u := file.unalias(at, qual, n); !s.isPlay(u) {
+		return false
+	} else if !slices.Equal(u, []string{"PlayVersion"}) {
+		return true
+	}
+	libs := s.libraries(f, at, "PlayVersion", n)
+	for _, k := range file.visible(at, n) {
+		c := file.imports[k]
+		if !c.wildcard || c.selected["PlayVersion"] || !file.inner(libs, c.block) {
+			continue
+		}
+		q := file.unalias(c.at, c.qual, k)
+		if len(q) > 0 && q[0] == "_root_" {
+			q = q[1:]
+		}
+		if slices.Equal(q, []string{"play", "core"}) {
+			return false
+		}
+	}
+	return true
+}
+
 // unalias returns qual with its first name replaced by the path that a
 // visible import of that name (among the first n clauses of the file)
 // gives it, itself unaliased: PV.x after import play.core.{PlayVersion =>
@@ -1131,19 +1395,31 @@ func (f *playFile) unalias(at int, qual []string, n int) []string {
 // object, which sbt imports by name, and a member of its autoImport. Only
 // the first n import clauses of f count. A path that names nothing of the
 // sources is left out.
+//
+// None is returned when a wildcard import of a library (libraries) may
+// hide the first name, which Scala then binds to the library's (observed
+// with sbt 1.11.7 and 2.1.1): in Scala 3 (sbt 2) a member of a package
+// that another file defines, and in both a name that a wildcard import or
+// sbt's import of an autoImport brings, from a scope around the library's.
 func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
 	file := &s.files[f]
 	var out [][]string
-	add := func(prefix []string, qual ...string) {
+	add := func(prefix []string, qual ...string) bool {
 		p := slices.Concat(prefix, qual)
-		if s.known[strings.Join(p, ".")] && !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, p) }) {
+		if !s.known[strings.Join(p, ".")] {
+			return false
+		}
+		if !slices.ContainsFunc(out, func(o []string) bool { return slices.Equal(o, p) }) {
 			out = append(out, p)
 		}
+		return true
 	}
 	if qual[0] == "_root_" {
 		add(nil, qual[1:]...)
 		return out
 	}
+	libs := s.libraries(f, at, qual[0], n)
+	shadowed := false
 	visible := file.visible(at, n)
 	named := false
 	for _, k := range visible {
@@ -1163,14 +1439,20 @@ func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
 			add(path, qual...)
 		}
 	}
-	for _, p := range file.pkgs {
-		add(p, qual...)
+	for _, p := range append(slices.Clone(file.pkgs), nil) {
+		// A member of the package that this file defines binds before any
+		// import; one that another file defines, after a wildcard (Scala
+		// 3; Scala 2.12 binds it as this file's).
+		if add(p, qual...) && s.scala3 && len(libs) > 0 && !file.objects[strings.Join(append(slices.Clone(p), qual[0]), ".")] {
+			shadowed = true
+		}
 	}
-	add(nil, qual...)
 	for _, k := range visible {
 		if c := file.imports[k]; c.wildcard && !c.selected[qual[0]] {
 			for _, p := range s.clausePaths(f, k) {
-				add(p, qual...)
+				if add(p, qual...) && file.inner(libs, c.block) {
+					shadowed = true
+				}
 			}
 		}
 	}
@@ -1181,14 +1463,62 @@ func (s *playSrc) objectPaths(f, at int, qual []string, n int) [][]string {
 				switch {
 				case !ok || !g.scala:
 				case k.parent < 0 && k.kind == 'o' && k.name == qual[0] && strings.Contains(k.head, "AutoPlugin"):
+					// Imported by name: no wildcard hides it.
 					add(path[:len(path)-1], qual...)
 				case g.autoImport(b):
-					add(path, qual...)
+					// sbt imports it with the file's own imports.
+					if add(path, qual...) && file.inner(libs, -1) {
+						shadowed = true
+					}
 				}
 			}
 		}
 	}
+	if shadowed {
+		return nil
+	}
 	return out
+}
+
+// sbtImports are the wildcard imports sbt adds to every .sbt file (sbt
+// 1.11.7 and 2.1.1, sbt.internal.BuildUtil): what they bring is not taken
+// for a library's that may hide a name of the sources, as it would in
+// every .sbt file.
+var sbtImports = [][]string{{"sbt"}, {"sbt", "Keys"}, {"Keys"}, {"sbt", "nio", "Keys"}, {"sbt", "BareBuildSyntax"}}
+
+// libraries returns the wildcard imports, among the first n clauses of file
+// f and in effect at offset at, that may bring name from a library: their
+// path names no object or package of the sources, nor Play's PlayVersion
+// (whose members jvmup knows), nor what sbt imports itself (sbtImports),
+// and they do not hide name.
+func (s *playSrc) libraries(f, at int, name string, n int) []int {
+	file := &s.files[f]
+	var out []int
+	for _, k := range file.visible(at, n) {
+		c := file.imports[k]
+		if !c.wildcard || c.selected[name] {
+			continue
+		}
+		qual := file.unalias(c.at, c.qual, k)
+		if len(qual) > 0 && qual[0] == "_root_" {
+			qual = qual[1:]
+		}
+		if s.isPlay(qual) || slices.ContainsFunc(sbtImports, func(p []string) bool { return slices.Equal(p, qual) }) || len(s.clausePaths(f, k)) > 0 {
+			continue
+		}
+		out = append(out, k)
+	}
+	return out
+}
+
+// inner reports whether one of the import clauses libs is in a scope
+// inside block b's, not b's own: Scala binds a name to what an import of
+// an inner scope brings, before an outer wildcard's.
+func (f *playFile) inner(libs []int, b int) bool {
+	return slices.ContainsFunc(libs, func(k int) bool {
+		c := f.imports[k].block
+		return c != b && f.within(c, b)
+	})
 }
 
 // clausePaths returns the paths of the sources that the path of import
@@ -1235,7 +1565,8 @@ func (s *playSrc) members(f int, paths [][]string, name string) []playCand {
 //     top-level definition of a .scala file (Scala 3).
 //
 // A name or path with several definitions resolves only when all of them
-// hold the same constant; a cycle resolves to none.
+// hold the same constant; a cycle resolves to none, and so does a name
+// that a library's wildcard import may bind instead (objectPaths).
 func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	if expr == "" || expr[0] == '"' {
 		return "", false
@@ -1248,7 +1579,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 	if len(segs) > 1 {
 		qual := segs[:len(segs)-1]
 		// Play's object, also imported or renamed.
-		if s.isPlay(file.unalias(at, qual, all)) {
+		if s.playAt(f, at, qual, all) {
 			_, ok := s.constants[name]
 			return name, ok
 		}
@@ -1274,7 +1605,7 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		c := file.imports[k]
 		if from, ok := c.names[name]; ok {
 			named = true
-			if s.isPlay(file.unalias(c.at, c.qual, k)) {
+			if s.playAt(f, c.at, c.qual, k) {
 				cands = append(cands, playCand{constant: from, def: -1})
 			} else {
 				cands = append(cands, s.members(f, s.clausePaths(f, k), from)...)
@@ -1285,17 +1616,24 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		// An import of the name from elsewhere hides the wildcards.
 		return s.agree(cands)
 	}
+	// A library's wildcard import may hide what the sources bring
+	// (objectPaths).
+	libs := s.libraries(f, at, name, all)
 	for _, k := range visible {
 		c := file.imports[k]
 		if !c.wildcard || c.selected[name] {
 			continue
 		}
-		if s.isPlay(file.unalias(c.at, c.qual, k)) {
+		n := len(cands)
+		if s.playAt(f, c.at, c.qual, k) {
 			if _, ok := s.constants[name]; ok {
 				cands = append(cands, playCand{constant: name, def: -1})
 			}
 		} else {
 			cands = append(cands, s.members(f, s.clausePaths(f, k), name)...)
+		}
+		if len(cands) > n && file.inner(libs, c.block) {
+			return "", false
 		}
 	}
 	if len(cands) > 0 {
@@ -1307,21 +1645,38 @@ func (s *playSrc) resolve(f, at int, expr string) (string, bool) {
 		if !other.scala || d.file == f || !d.member {
 			continue
 		}
-		// A top-level definition of the empty package or of the file's.
+		// A top-level definition of the empty package or of the file's,
+		// in another file; a member of an autoImport, which sbt imports
+		// with the file's own imports.
 		top := d.block < 0 && (len(d.path) == 0 || slices.ContainsFunc(file.pkgs, func(p []string) bool { return slices.Equal(p, d.path) }))
-		if top || d.block >= 0 && !file.scala && other.autoImport(d.block) {
+		auto := d.block >= 0 && !file.scala && other.autoImport(d.block)
+		if top && s.scala3 && len(libs) > 0 || auto && file.inner(libs, -1) {
+			return "", false
+		}
+		if top || auto {
 			cands = append(cands, playCand{def: i})
 		}
 	}
 	return s.agree(cands)
 }
 
+// isScala3 reports whether a build definition is Scala 3: its meta-build's
+// Scala version, else sbt's (sbt 2 builds on Scala 3). Without either it is
+// read as Scala 3.
+func isScala3(meta *rawMeta, sbtVersion string) bool {
+	if v := meta.ScalaVersion; v != "" {
+		return !strings.HasPrefix(v, "2.")
+	}
+	return !strings.HasPrefix(sbtVersion, "0.") && !strings.HasPrefix(sbtVersion, "1.")
+}
+
 // newPlaySrc reads sources, the definition of the build based in base whose
-// projects are modules (indexes of raw's), for Play's constants.
-func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, modules []int, base string) *playSrc {
-	src := &playSrc{constants: constants}
+// projects are modules (indexes of raw's) and whose meta-build is meta, for
+// Play's constants.
+func newPlaySrc(constants map[string]string, sources []playSource, raw *rawExport, meta *rawMeta, modules []int, base string) *playSrc {
+	src := &playSrc{constants: constants, scala3: isScala3(meta, raw.SbtVersion)}
 	for _, s := range sources {
-		src.files = append(src.files, newPlayFile(s))
+		src.files = append(src.files, newPlayFile(s, src.scala3))
 	}
 	attribute(src.files, raw, modules, base)
 	src.index()
@@ -1426,7 +1781,7 @@ func markPlayManaged(p *model.Project, raw *rawExport, b playBuild, modules []in
 		}
 	}
 	slices.Sort(names)
-	src := newPlaySrc(constants, sources, raw, modules, b.base)
+	src := newPlaySrc(constants, sources, raw, b.meta, modules, b.base)
 	plugin := playPlugin(b.meta)
 	owner := func(n string) string {
 		if plugin != "" {
