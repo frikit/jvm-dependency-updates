@@ -1595,6 +1595,9 @@ var schemeSeparator = regexp.MustCompile(`[ \t\n\x0B\f\r]*,[ \t\n\x0B\f\r]*`)
 func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int64) (port int64, err string) {
 	for _, name := range names {
 		p := props[name]
+		if p.value == cutProxyPort {
+			return defaultPort, "the proxy's port from -D" + name + " (" + p.source + ") is a part of a user or password with a /, ? or # in it, so jvmup sends no request through that proxy (the value is not shown)"
+		}
 		if n, ok := jvmInteger(p.value); ok && n != 0 {
 			if n < 0 || n > 65535 {
 				return n, fmt.Sprintf("-D%s=%s (%s) is out of range, so the JVM fails every request through that proxy", name, p.value, p.source)

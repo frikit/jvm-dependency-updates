@@ -52,6 +52,11 @@ func (d *proxyDef) unusable() string {
 	return ""
 }
 
+// cutProxyPort stands in place of a proxy's port that is a part of a user or
+// password (hideRJEProxyHost): whatever gives the proxy's host, no request
+// goes through a proxy with it, and no message shows it (jvmProxyPort).
+const cutProxyPort = "part of a user or password"
+
 // noProxyHost is the message for a proxy whose host, from source, is none.
 func noProxyHost(source string) string {
 	return "the proxy's host from " + source + " is not a host name, so every request through it fails (its value may hold a password, and is not shown)"

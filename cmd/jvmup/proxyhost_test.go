@@ -116,6 +116,17 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 				env: map[string]string{"SCALA_CLI_CONFIG": "scala-cli.json"}, want: "httpProxy.address "},
 			testCase{name: "environment " + u, tool: "sbt", env: map[string]string{"HTTP_PROXY": u}, want: "from HTTPS_PROXY / HTTP_PROXY"})
 	}
+	// The port of a cut variable stays when another setting gives the
+	// proxy's host (#158).
+	for _, name := range []string{"http_proxy", "HTTP_PROXY"} {
+		for _, u := range []string{"http://puser:40417/x@proxy.example:3128", "http://puser:99917171/x@proxy.example:3128", "http://puser:40417/x@", "http://puser:40417/x@:3128"} {
+			const want = "the proxy's port from -Dhttp.proxyPort ("
+			cases = append(cases,
+				testCase{name: "Bazel " + name + " and _JAVA_OPTIONS " + u, tool: "bazel", env: map[string]string{name: u, "_JAVA_OPTIONS": "-Dhttp.proxyHost=good.example.invalid"}, want: want},
+				testCase{name: "Bazel " + name + " and settings.xml " + u, tool: "bazel", env: map[string]string{name: u},
+					files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>good.example.invalid</host></proxy></proxies></settings>"}, want: want})
+		}
+	}
 	for _, h := range hosts {
 		cases = append(cases, testCase{name: "environment " + h, tool: "sbt", env: map[string]string{"HTTP_PROXY": "http://" + strings.TrimPrefix(h, "http://") + "/x@y:3128"}, want: "from HTTPS_PROXY / HTTP_PROXY"})
 	}

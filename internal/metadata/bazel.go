@@ -1459,18 +1459,26 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 // that rjeProxyProperties made of it, when that host, or its port, is a
 // part of the user or password: requests then fail with a message that
 // shows neither (proxyDef.unusable). A password with a / may give the port
-// its first digits, and before 2.9 the host is the user (#115).
+// its first digits, and before 2.9 the host is the user (#115). That port is
+// marked (cutProxyPort), as _JAVA_OPTIONS or coursier's settings.xml proxy
+// may still give another host and leave the port as it is (#158).
 func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
 	const suffix = ", through rules_jvm_external"
 	for _, scheme := range []string{"http", "https"} {
 		host, port := props[scheme+".proxyHost"], props[scheme+".proxyPort"]
-		name, ok := strings.CutSuffix(host.source, suffix)
-		if !ok {
-			continue
+		// A value with nothing after its last @ gives a port only.
+		hostName, hostRead := strings.CutSuffix(host.source, suffix)
+		portName, portRead := strings.CutSuffix(port.source, suffix)
+		name := hostName
+		if !hostRead {
+			if !portRead {
+				continue
+			}
+			name, host.value = portName, ""
 		}
 		raw, _ := lookupEnv(name)
 		n := -1
-		if port.source == host.source {
+		if portRead {
 			digits := port.value
 			if i := strings.IndexAny(digits, "/?#"); i >= 0 {
 				digits = digits[:i]
@@ -1486,8 +1494,14 @@ func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (stri
 				continue
 			}
 		}
-		if proxyURLCut(raw, host.value, n) {
+		if !proxyURLCut(raw, host.value, n) {
+			continue
+		}
+		if hostRead {
 			props[scheme+".proxyHost"] = jvmProperty{raw, host.source}
+		}
+		if portRead {
+			props[scheme+".proxyPort"] = jvmProperty{cutProxyPort, port.source}
 		}
 	}
 }
