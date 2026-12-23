@@ -108,12 +108,18 @@ func TestMavenSecurityFile(t *testing.T) {
 		version                    string
 		jvmConfig, mavenConfig     string
 		mavenOpts, mavenArgs, want string
+		jdkOpts, javaOpts          string // JDK_JAVA_OPTIONS, _JAVA_OPTIONS
 	}{
 		{name: "default", maven: true, want: def},
 		{name: "not Maven", mavenOpts: "-Dsettings.security=/x.xml", mavenArgs: "-Dsettings.security=/y.xml", want: def},
 		{name: "jvm.config", maven: true, jvmConfig: "-Xmx1g\n-Dsettings.security=${MAVEN_PROJECTBASEDIR}/sec.xml\n", want: dir + "/sec.xml"},
 		{name: "MAVEN_OPTS over jvm.config", maven: true, jvmConfig: "-Dsettings.security=/jvm.xml", mavenOpts: "-Dsettings.security=/opts.xml", want: "/opts.xml"},
 		{name: "maven.config over MAVEN_OPTS", maven: true, mavenConfig: "-Dsettings.security=/config.xml\n", mavenOpts: "-Dsettings.security=/opts.xml", want: "/config.xml"},
+		// The JVM's own variables (#142).
+		{name: "JDK_JAVA_OPTIONS", maven: true, jdkOpts: "-Dsettings.security=/jdk.xml", want: "/jdk.xml"},
+		{name: "jvm.config over JDK_JAVA_OPTIONS", maven: true, jvmConfig: "-Dsettings.security=/jvm.xml", jdkOpts: "-Dsettings.security=/jdk.xml", want: "/jvm.xml"},
+		{name: "_JAVA_OPTIONS over MAVEN_OPTS", maven: true, mavenOpts: "-Dsettings.security=/opts.xml", javaOpts: "-Dsettings.security=/java.xml", want: "/java.xml"},
+		{name: "maven.config over _JAVA_OPTIONS", maven: true, mavenConfig: "-Dsettings.security=/config.xml\n", javaOpts: "-Dsettings.security=/java.xml", want: "/config.xml"},
 		{name: "MAVEN_ARGS over maven.config", maven: true, mavenConfig: "-Dsettings.security=/config.xml", mavenArgs: "-Dsettings.security=/args.xml", want: "/args.xml"},
 		{name: "last in MAVEN_ARGS", maven: true, mavenArgs: "-Dsettings.security=/a.xml -D settings.security=/b.xml", want: "/b.xml"},
 		{name: "--define", maven: true, mavenArgs: "--define=settings.security=/c.xml -Dother=1", want: "/c.xml"},
@@ -143,7 +149,7 @@ func TestMavenSecurityFile(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			writeFiles(t, dir, map[string]string{".mvn/jvm.config": tc.jvmConfig, ".mvn/maven.config": tc.mavenConfig, "sub/pom.xml": ""})
 			env := mavenEnv{getenv: func(k string) string {
-				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs}[k]
+				return map[string]string{"MAVEN_OPTS": tc.mavenOpts, "MAVEN_ARGS": tc.mavenArgs, "JDK_JAVA_OPTIONS": tc.jdkOpts, "_JAVA_OPTIONS": tc.javaOpts}[k]
 			}, goos: "linux", version: tc.version}
 			if got := mavenSecurityFile(tc.maven, dir, home, env); got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)

@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 // -D and -P as Maven's command line takes them: -Dk=v, -D k=v, --define,
@@ -43,13 +45,17 @@ OS name: "mac os x", version: "27.2.1", arch: "aarch64", family: "mac"
 
 func TestParseRuntime(t *testing.T) {
 	rt := parseRuntime([]byte(mvnV))
-	want := mavenRuntime{version: "3.10.3", home: "/opt/maven", javaVersion: "21.0.13.1", javaHome: "/jdk/21", osName: "mac os x", osVersion: "27.2.1", osArch: "aarch64"}
+	want := mavenRuntime{version: "3.10.3", home: "/opt/maven", javaVersion: "21.0.13.1", javaHome: "/jdk/21", javaVendor: "Eclipse Adoptium", osName: "mac os x", osVersion: "27.2.1", osArch: "aarch64"}
 	if rt == nil || *rt != want {
 		t.Errorf("got %+v", rt)
 	}
 	// Windows line ends; -q prints the version line only.
 	if rt := parseRuntime([]byte(strings.ReplaceAll(mvnV, "\n", "\r\n"))); rt == nil || rt.home != "/opt/maven" || rt.javaHome != "/jdk/21" {
 		t.Errorf("CRLF: %+v", rt)
+	}
+	// A vendor with a comma in its name.
+	if rt := parseRuntime([]byte(strings.Replace(mvnV, "Eclipse Adoptium", "Azul Systems, Inc.", 1))); rt == nil || rt.javaVendor != "Azul Systems, Inc." || rt.javaHome != "/jdk/21" {
+		t.Errorf("vendor: %+v", rt)
 	}
 	if rt := parseRuntime([]byte("Apache Maven 3.9.9\n")); rt == nil || rt.version != "3.9.9" || rt.javaVersion != "" {
 		t.Errorf("quiet: %+v", rt)
@@ -76,6 +82,9 @@ func TestParseRuntime(t *testing.T) {
 func TestNewSession(t *testing.T) {
 	root := t.TempDir()
 	home := t.TempDir()
+	for _, k := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
 	writePOMs(t, root, map[string]string{
 		".mvn/maven.config": "-Drevision=1.0.0\n-Dfrom.config=c\n-Dpath=${user.home}/x\n-Pci,!slow\n",
 		".mvn/jvm.config":   "-Dfrom.jvm=j",
@@ -153,6 +162,13 @@ func TestNewSession(t *testing.T) {
 	t.Setenv("MAVEN_OPTS", "")
 	if s := newSession(root, "", env); s.localRepo != filepath.Join(home, ".m2", "repository") {
 		t.Errorf("default repo %q", s.localRepo)
+	}
+	// The JVM's own variables set system properties too, user.home among
+	// them (#142).
+	toolHome := filepath.Join(home, "tool-home")
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.home="+toolHome)
+	if s := newSession(root, "", env); s.localRepo != filepath.Join(toolHome, ".m2", "repository") {
+		t.Errorf("JAVA_TOOL_OPTIONS user.home: repo %q", s.localRepo)
 	}
 }
 
@@ -265,5 +281,81 @@ func TestSessionReadsNoSettingsWhenMavenConfigIsUnreadable(t *testing.T) {
 	}
 	if d := describeSettings(findSettings(module, home, "3.10.3", nil, "mvn")); !strings.Contains(d, "Maven stops on "+config) {
 		t.Errorf("described as %q", d)
+	}
+}
+
+// The system properties a dependency's POM may name: what mvn -v shows
+// exactly (it prints the OS in lower case, as Java does not name it), the
+// specification and class versions of its Java version, and the
+// separators of the system Maven ran on.
+func TestRuntimeProperties(t *testing.T) {
+	want := model.JVMProperties{"maven.version": "3.10.3", "maven.home": "/opt/maven", "java.version": "21.0.13.1", "java.home": "/jdk/21",
+		"java.vendor": "Eclipse Adoptium", "java.specification.version": "21", "java.vm.specification.version": "21", "java.class.version": "65.0",
+		"os.name": "Mac OS X", "os.version": "27.2.1", "os.arch": "aarch64", "file.separator": "/", "path.separator": ":", "line.separator": "\n"}
+	if got := runtimeProperties(parseRuntime([]byte(mvnV)), "darwin"); !maps.Equal(got, want) {
+		t.Errorf("macOS: %v", got)
+	}
+	linux := strings.Replace(mvnV, `OS name: "mac os x", version: "27.2.1"`, `OS name: "linux", version: "6.5.0-1025-azure"`, 1)
+	got := runtimeProperties(parseRuntime([]byte(linux)), "linux")
+	if got["os.name"] != "Linux" || got["os.version"] != "" {
+		t.Errorf("Linux: %v", got)
+	}
+	windows := strings.Replace(mvnV, `OS name: "mac os x"`, `OS name: "windows 11"`, 1)
+	got = runtimeProperties(parseRuntime([]byte(windows)), "windows")
+	if got["os.name"] != "" || got["file.separator"] != `\` || got["path.separator"] != ";" || got["line.separator"] != "\r\n" {
+		t.Errorf("Windows: %v", got)
+	}
+	if got := runtimeProperties(parseRuntime([]byte("Apache Maven 3.9.9\n")), "linux"); got["maven.version"] != "3.9.9" || got["java.version"] != "" {
+		t.Errorf("quiet: %v", got)
+	}
+	// 25-ea and 25+36 are feature 25; Java 8 and older (1.8.0_402) and a
+	// version that is not a number give no specification version.
+	for v, spec := range map[string]string{"25-ea": "25", "25+36": "25", "25.0.5.1": "25", "1.8.0_402": "", "x": "", "09": ""} {
+		rt := &mavenRuntime{javaVersion: v}
+		if got := runtimeProperties(rt, "linux"); got["java.specification.version"] != spec || spec != "" && got["java.class.version"] != map[string]string{"25": "69.0"}[spec] {
+			t.Errorf("%s: %v", v, got)
+		}
+	}
+	if got := runtimeProperties(nil, "linux"); got != nil {
+		t.Errorf("Maven did not run: %v", got)
+	}
+	if b := buildConfig(nil, parseRuntime([]byte(mvnV)), t.TempDir(), ""); b == nil || b.MavenSystemProperties["java.version"] != "21.0.13.1" {
+		t.Errorf("build config: %+v", b)
+	}
+}
+
+// java.runtime.version, java.vm.version and java.vendor.version come from
+// the release file of the JDK Maven ran in, as long as its JAVA_VERSION is
+// the one mvn -v printed (checked against java -XshowSettings:properties
+// of Temurin 21 and Liberica 25, which writes no IMPLEMENTOR_VERSION and
+// has no java.vendor.version, #155).
+func TestRuntimeReleaseProperties(t *testing.T) {
+	jdk := t.TempDir()
+	if err := os.WriteFile(filepath.Join(jdk, "release"), []byte(`IMPLEMENTOR="Eclipse Adoptium"
+IMPLEMENTOR_VERSION="Temurin-21.0.13.1+2"
+JAVA_RUNTIME_VERSION="21.0.13.1+2-LTS"
+JAVA_VERSION="21.0.13.1"
+JVM_VERSION="21.0.13.1+2-LTS"
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rt := &mavenRuntime{javaVersion: "21.0.13.1", javaHome: jdk}
+	got := runtimeProperties(rt, "linux")
+	if got["java.runtime.version"] != "21.0.13.1+2-LTS" || got["java.vm.version"] != "21.0.13.1+2-LTS" || got["java.vendor.version"] != "Temurin-21.0.13.1+2" {
+		t.Errorf("release: %v", got)
+	}
+	// Another JDK's release file, or none, gives none of them.
+	for _, rt := range []*mavenRuntime{{javaVersion: "21.0.12", javaHome: jdk}, {javaVersion: "21.0.13.1", javaHome: t.TempDir()}, {javaVersion: "21.0.13.1"}} {
+		if got := runtimeProperties(rt, "linux"); got["java.runtime.version"] != "" || got["java.vm.version"] != "" || got["java.vendor.version"] != "" {
+			t.Errorf("%+v: %v", rt, got)
+		}
+	}
+	liberica := t.TempDir()
+	if err := os.WriteFile(filepath.Join(liberica, "release"), []byte("IMPLEMENTOR=\"BellSoft\"\nJAVA_RUNTIME_VERSION=\"25.0.5.1+5-LTS\"\nJAVA_VERSION=\"25.0.5.1\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got = runtimeProperties(&mavenRuntime{javaVersion: "25.0.5.1", javaHome: liberica}, "linux")
+	if _, ok := got["java.vendor.version"]; ok || got["java.runtime.version"] != "25.0.5.1+5-LTS" || got["java.vm.version"] != "" {
+		t.Errorf("Liberica: %v", got)
 	}
 }

@@ -22,4 +22,11 @@ func TestClientWarnings(t *testing.T) {
 	if want := []string{"coursier mirror x not used"}; !reflect.DeepEqual(p.Warnings, want) {
 		t.Errorf("warnings %v", p.Warnings)
 	}
+	// One the export gave already is not repeated.
+	p = project(library("a", "1"))
+	p.Warnings = []string{"coursier mirror x not used"}
+	Run(t.Context(), p, Options{MetadataClient: src})
+	if want := []string{"coursier mirror x not used"}; !reflect.DeepEqual(p.Warnings, want) {
+		t.Errorf("warnings %v", p.Warnings)
+	}
 }

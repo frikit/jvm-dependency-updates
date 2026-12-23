@@ -278,6 +278,28 @@ type settings struct {
 	mavenWagon     map[string]string
 	mavenTransport mavenTransport
 	origins        map[string][]string
+	// pomProperties are the system properties a Maven build fills a
+	// dependency POM's placeholders from (mavenPOMProperties).
+	pomProperties map[string]string
+	// pomDefines names every -D option of a Maven build's JVM options,
+	// .mvn/maven.config and MAVEN_ARGS, pomUserDefines those of the last
+	// two (Maven's user properties), whatever their values (mavenPOMDefines).
+	pomDefines, pomUserDefines map[string]bool
+	// pomEnv names the environment variables of a Maven build that Maven
+	// before 3.10 fills an unprefixed ${version} and its like from
+	// (mavenPOMEnv).
+	pomEnv map[string]bool
+	// pomLookupEnv is the environment of a Maven build, for env.* in a
+	// dependency POM's profile activation, telling a variable set empty
+	// from one not set, maybe when an rc file may change it
+	// (mavenEnv.jvmEnv); nil on Windows, where Maven
+	// keeps the names in upper case, and for other builds.
+	pomLookupEnv func(string) (string, tri)
+	// pinPOMProperties and pinPOMDefines are pomProperties and pomDefines
+	// for Bazel's maven resolver: those of the pin's JVM
+	// (bazelSetup.pinPOMProperties).
+	pinPOMProperties map[string]string
+	pinPOMDefines    map[string]bool
 	// repositoryOrigins is true when that Maven reads a server's
 	// <repositoryOrigins> (Maven 3.10, not 4.0.0-rc-7).
 	repositoryOrigins bool
@@ -361,13 +383,20 @@ type settings struct {
 	withheld, withheldResolver string
 	// proxyEnv is true when HTTPS_PROXY or HTTP_PROXY is set: Go's
 	// environment proxy is used instead of proxies, the build tool's.
+	// Bazel and Leiningen builds read the variables their own way and
+	// clear it (bazelProxies, leiningenProxy).
 	proxyEnv bool
 	proxies  []proxyDef
 	// ivyProxies, when not nil, take the place of proxies for the
-	// repositories read through Ivy over the JDK: Groovy Grape's, whose JVM
+	// repositories read through Ivy: Groovy Grape's, whose JVM
 	// starts with JAVA_OPTS, while the scripts tool's others run elsewhere
 	// (route) (#115).
 	ivyProxies []proxyDef
+	// runnerProxies are, in a scripts build, the proxies of the JVMs of
+	// JBang and of Kotlin's script runner, by their client
+	// (model.ClientJBang, model.ClientKotlinScript), for their
+	// repositories (routeFor) (#173).
+	runnerProxies map[string][]proxyDef
 	// jvmProxies are Maven's JVM proxies, for repositories that no
 	// settings.xml proxy serves (mavenUsesJVMProxies); mavenJVM decides
 	// for which, and whether they get credentials.
@@ -463,6 +492,7 @@ func readSettings(opts Options) (s settings, err error) {
 			return s, errors.New(stop)
 		}
 		lookupEnv = s.bazel.lookupEnv
+		s.pinPOMProperties, s.pinPOMDefines = s.bazel.pinPOMProperties()
 	}
 	getenv := func(name string) string {
 		v, _ := lookupEnv(name)
@@ -663,6 +693,12 @@ func readSettings(opts Options) (s settings, err error) {
 		s.mavenWagon = mavenSystemProperties(opts.ProjectDir, mavenEnv, mavenWagonKey)
 		s.mavenTransport = mavenTransportOf(opts.ToolVersion, s.mavenResolver, s.mavenWagon)
 		s.mavenSession(opts.ProjectDir, mavenEnv)
+		s.pomProperties = mavenPOMProperties(opts, mavenEnv)
+		s.pomDefines, s.pomUserDefines = mavenPOMDefines(opts, mavenEnv)
+		s.pomEnv = mavenPOMEnv(opts, mavenEnv)
+		if mavenEnv.goos != "windows" {
+			s.pomLookupEnv = mavenEnv.jvmEnv
+		}
 		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
 		// An rc file jvmup cannot follow may set any credential scope:
@@ -1878,13 +1914,15 @@ func (s *settings) readProxies(opts Options, home string) error {
 		}
 		if opts.Tool == "gradle" {
 			// The JDK's SOCKS user is the user.name Gradle's daemon started
-			// with, which only JAVA_TOOL_OPTIONS sets: Gradle sets the
-			// exporter's value (from GRADLE_OPTS, org.gradle.jvmargs or
-			// systemProp.user.name) after the JVM started (checked with
-			// Gradle 9.9.4 and a SOCKS proxy).
+			// with, which only JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
+			// _JAVA_OPTIONS set: Gradle sets the exporter's value (from
+			// GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name)
+			// after the JVM started (checked with Gradle 9.9.4 and a SOCKS
+			// proxy) (#142).
 			delete(props, "user.name")
 			if p, ok := jvmProxyProperties("gradle", "", "", func(name string) string {
-				if name == "JAVA_TOOL_OPTIONS" {
+				switch name {
+				case "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS":
 					return os.Getenv(name)
 				}
 				return ""
@@ -1893,23 +1931,31 @@ func (s *settings) readProxies(opts Options, home string) error {
 			}
 		}
 	}
+	// What the launchers' rc files set that jvmup cannot read (#142).
+	switch opts.Tool {
+	case "ant":
+		s.warnings = append(s.warnings, readLauncherRC("ant", os.Getenv, runtime.GOOS).warnings...)
+	case "scripts":
+		s.warnings = append(s.warnings, readLauncherRC("grape", os.Getenv, runtime.GOOS).warnings...)
+	}
 	limit := jdkRedirectLimit(props)
+	if jdkAuthPrefTools[opts.Tool] {
+		s.authPref = jdkAuthPreference(props)
+	}
 	if opts.Tool == "scripts" {
 		// Only Groovy Grape's repositories are read through Ivy over the
 		// JDK, in the JVM the groovy launcher starts (#115).
 		grape := jvmProxyProperties("grape", opts.ProjectDir, home, os.Getenv)
 		limit = jdkRedirectLimit(grape)
+		s.authPref = jdkAuthPreference(grape)
 		if !s.proxyEnv {
 			// Not nil, also when JAVA_OPTS clears a proxy JAVA_TOOL_OPTIONS
 			// set: Grape then goes directly.
-			s.ivyProxies = append([]proxyDef{}, jvmProxies(grape, "")...)
+			s.ivyProxies = append([]proxyDef{}, jvmProxies(grape, opts.Tool)...)
 		}
 	}
 	s.jdkRedirects = &limit
 	tool := opts.Tool
-	if jdkAuthPrefTools[tool] {
-		s.authPref = jdkAuthPreference(props)
-	}
 	lookupEnv, getenv := os.LookupEnv, os.Getenv
 	switch tool {
 	case "pants":
@@ -1936,6 +1982,77 @@ func (s *settings) readProxies(opts Options, home string) error {
 		s.proxies = jvmProxies(props, tool)
 	}
 	s.socksForProxy = opts.Tool == "gradle"
+	switch opts.Tool {
+	case "scripts", "clojure":
+		// JBang (0.145.0, MIMA 3.0.3), Kotlin scripts (2.5.0) and the
+		// Clojure CLI (1.12.8.1686, tools.deps 0.33 over MIMA) resolve
+		// with maven-resolver over Apache HttpClient, through the
+		// settings.xml proxies, as Maven's native transport does: the
+		// credentials after the proxy's first 407, an http proxy for https
+		// repositories too. None uses the JVM's -Dhttp(s).proxyHost, from
+		// JAVA_TOOL_OPTIONS or from their launchers' JBANG_JAVA_OPTIONS
+		// and JAVA_OPTS (observed through a logging proxy) (#142, #158).
+		// Their plain sockets take the JVM's -DsocksProxyHost, as Maven's
+		// do, also to a settings.xml proxy (observed with JBang 0.145.0,
+		// Kotlin 2.5.0 and the Clojure CLI 1.12.8.1686 through a logging
+		// SOCKS proxy) (#158). Grape's repositories keep the JVM's proxies
+		// (ivyProxies).
+		// Each runner's JVM takes it from its own options too, so the
+		// repositories of JBang and of Kotlin scripts get theirs
+		// (runnerProxies); props serve a model that does not say which
+		// runner reads a repository (#173).
+		s.proxies, s.httpForHTTPS, s.socksForProxy = nil, true, true
+		if !s.proxyEnv {
+			settings := s.mavenProxies()
+			for i := range settings {
+				settings[i].challenge = challengeOnce
+			}
+			withSocket := func(props map[string]jvmProperty) []proxyDef {
+				defs := slices.Clone(settings)
+				if d, ok := jvmSocketProxy(props); ok {
+					defs = append(defs, d)
+				}
+				return defs
+			}
+			s.proxies = withSocket(props)
+			if opts.Tool == "scripts" {
+				s.runnerProxies = map[string][]proxyDef{}
+				for client, runner := range map[string]string{model.ClientJBang: "jbang", model.ClientKotlinScript: "kotlin"} {
+					s.runnerProxies[client] = withSocket(jvmProxyProperties(runner, opts.ProjectDir, home, os.Getenv))
+				}
+				if run, _ := jbangRuntime(os.Getenv, runtime.GOOS, runtime.GOARCH); run == jbangUnknown {
+					s.warnings = append(s.warnings, "JBANG_USE_NATIVE is true, but jvmup cannot tell whether JBang runs its native binary: the jbang on PATH, if any, has neither the binary nor jbang.jar beside it (a version manager's shim, say). "+
+						"JBang's repositories take the SOCKS proxy of the JVM's options (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, JBANG_JAVA_OPTIONS, _JAVA_OPTIONS), while the native binary reads only JBANG_JAVA_OPTIONS")
+				}
+			}
+		}
+	case "leiningen":
+		// Leiningen (2.13.1) takes its HTTP proxy only from http_proxy,
+		// read its own way (leiningenProxy), for http and https
+		// repositories: neither settings.xml proxies, the JVM's
+		// -Dhttp(s).proxyHost nor the other variables of jvmup's
+		// environment proxy (observed through a logging proxy) (#158,
+		// #173). Its plain sockets take the JVM's -DsocksProxyHost, as
+		// maven-resolver's do, also to that proxy (observed with a logging
+		// SOCKS proxy) (#158, #173).
+		s.proxyEnv = false
+		s.proxies, s.socksForProxy, s.httpForHTTPS = nil, true, true
+		if d, w, ok := leiningenProxy(os.Getenv); ok {
+			s.proxies = append(s.proxies, d)
+			s.warnings = append(s.warnings, w...)
+		} else {
+			// On Windows these name http_proxy's variable, or its https twin.
+			for _, name := range []string{"https_proxy", "HTTPS_PROXY", "HTTP_PROXY"} {
+				if os.Getenv(name) != "" {
+					s.proxyNotes = append(s.proxyNotes, name+" is set, but Leiningen takes its proxy only from http_proxy")
+					break
+				}
+			}
+		}
+		if d, ok := jvmSocketProxy(props); ok {
+			s.proxies = append(s.proxies, d)
+		}
+	}
 	return nil
 }
 

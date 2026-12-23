@@ -164,6 +164,10 @@ func (s *script) jbang() error {
 	if urlDeps {
 		s.addRepo(model.Repository{ID: "jitpack", URL: jbangAliases["jitpack"]})
 	}
+	// JBang's JVM reads them, with the options of its launcher (#173).
+	for i := range s.repos {
+		s.repos[i].Client = model.ClientJBang
+	}
 	return nil
 }
 
@@ -442,6 +446,11 @@ func (s *script) kotlin() error {
 	}
 	if !urlRepos {
 		s.repos = []model.Repository{model.MavenCentral}
+	}
+	// The JVM of Kotlin's script runner reads them, with the options of
+	// its launcher (#173).
+	for i := range s.repos {
+		s.repos[i].Client = model.ClientKotlinScript
 	}
 	return nil
 }

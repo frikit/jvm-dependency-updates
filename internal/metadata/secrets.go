@@ -498,7 +498,11 @@ func (s *settings) registerSecrets() {
 	for _, c := range s.build {
 		redact.Credential(c)
 	}
-	for _, p := range slices.Concat(s.proxies, s.jvmProxies, s.ivyProxies) {
+	all := slices.Concat(s.proxies, s.jvmProxies, s.ivyProxies)
+	for _, defs := range s.runnerProxies {
+		all = append(all, defs...)
+	}
+	for _, p := range all {
 		// Ivy's answer to the proxy (ivyUser) too (#111).
 		for _, u := range []*url.Userinfo{proxyUser(p), p.ivyUser} {
 			if u != nil {
@@ -607,6 +611,13 @@ func projectSecrets(dir, base string) {
 			redact.JVMOptions(string(data))
 			if f.file == ".mvn/maven.config" {
 				propertySecrets(mavenConfigArgs(path, ""))
+				// -D and --define with the value in the next argument too,
+				// as each Maven splits the file (#155).
+				for _, v := range []string{"3.8.8", "3.9.0", ""} {
+					for name, val := range defines(mavenConfigArgs(path, v)) {
+						redact.Property(name, val)
+					}
+				}
 			}
 		}
 	}

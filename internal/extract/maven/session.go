@@ -91,15 +91,16 @@ type sessionEnv struct {
 type mavenRuntime struct {
 	version, home             string
 	javaVersion, javaHome     string
+	javaVendor                string // as mvn -v prints it
 	osName, osVersion, osArch string
 }
 
 var (
 	versionLine = regexp.MustCompile(`(?m)^Apache Maven (\S+)`)
 	homeLine    = regexp.MustCompile(`(?m)^Maven home: (.+?)\r?$`)
-	javaLine    = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: .*, runtime: (.+?)\r?$`)
+	javaLine    = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: (.*), runtime: (.+?)\r?$`)
 	// Maven before 3.5 prints the Java home on a line of its own.
-	oldJavaLine  = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: [^\r\n]*\r?$`)
+	oldJavaLine  = regexp.MustCompile(`(?m)^Java version: ([^,\r\n]+), vendor: ([^\r\n]*?)\r?$`)
 	javaHomeLine = regexp.MustCompile(`(?m)^Java home: (.+?)\r?$`)
 	osLine       = regexp.MustCompile(`(?m)^OS name: "([^"]*)", version: "([^"]*)", arch: "([^"]*)"`)
 )
@@ -120,9 +121,9 @@ func parseRuntime(out []byte) *mavenRuntime {
 		rt.home = string(m[1])
 	}
 	if m := javaLine.FindSubmatch(out); m != nil {
-		rt.javaVersion, rt.javaHome = strings.TrimSpace(string(m[1])), string(m[2])
+		rt.javaVersion, rt.javaVendor, rt.javaHome = strings.TrimSpace(string(m[1])), string(m[2]), string(m[3])
 	} else if m := oldJavaLine.FindSubmatch(out); m != nil {
-		rt.javaVersion = strings.TrimSpace(string(m[1]))
+		rt.javaVersion, rt.javaVendor = strings.TrimSpace(string(m[1])), string(m[2])
 		if h := javaHomeLine.FindSubmatch(out); h != nil {
 			rt.javaHome = string(h[1])
 		}
@@ -188,7 +189,7 @@ func defaultSessionEnv(root, mavenVersion string, rt *mavenRuntime, command stri
 		}
 	}
 	env.settingsFiles = []string{files.Global, files.User}
-	env.base = metadata.MavenBaseDir(root, launcher)
+	env.base = metadata.MavenBaseDir(root, mavenVersion, launcher)
 	if files.Unreadable != "" {
 		// Maven stops on its .mvn/maven.config before it reads any
 		// settings (#179).

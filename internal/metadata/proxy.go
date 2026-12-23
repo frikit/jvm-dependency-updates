@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // proxyDef is a proxy the build tool would use for repositories of one
@@ -34,6 +36,13 @@ type proxyDef struct {
 	// jdk is true for the JVM's properties, whose patterns the JDK matches
 	// in its own way (jdkNonProxyHost); false for Maven's.
 	jdk bool
+	// nonProxyMatch, when set, decides in place of nonProxy which hosts
+	// go direct (leiningenNonProxy).
+	nonProxyMatch func(host string) bool
+	// unreadNonProxy, when set, names the hosts entries jvmup cannot
+	// read, masked: a host they may send direct may not get a plain http
+	// request with repository credentials through this proxy (#183).
+	unreadNonProxy string
 	// err, when set, is why the JVM cannot use the proxy (a port out of
 	// range): its proxy selector throws, so every request it would carry
 	// fails, and jvmup's fail too.
@@ -96,6 +105,9 @@ func (d *proxyDef) socks() bool { return strings.HasPrefix(d.proxy.Scheme, "sock
 
 // bypasses reports whether host goes direct rather than through d.
 func (d *proxyDef) bypasses(host string) bool {
+	if d.nonProxyMatch != nil {
+		return d.nonProxyMatch(host)
+	}
 	if d.jdk {
 		return jdkNonProxyHost(d.nonProxy, host)
 	}
@@ -300,6 +312,82 @@ func jvmArgs(s string) []string {
 	return out
 }
 
+// antOptsWords splits ANT_OPTS into the words java gets: as the shell
+// splits them for bin/ant's eval (#127), but on Windows, where ant.bat puts
+// it on java's command line unquoted and without eval, as the java launcher
+// splits its command line (windowsArgs; #142).
+func antOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return windowsArgs(s)
+	}
+	return shellWords(s)
+}
+
+// groovyOptsWords splits Groovy's JAVA_OPTS into the words java gets:
+// startGroovy expands it unquoted, so the shell splits it at white space
+// and keeps its quotes; on Windows startGroovy.bat puts it on java's
+// command line unquoted (windowsArgs) (#142).
+func groovyOptsWords(s, goos string) []string {
+	if goos == "windows" {
+		return windowsArgs(s)
+	}
+	return strings.Fields(s)
+}
+
+// shellWords splits s as a POSIX shell splits the words of a command
+// line: white space outside quotes ends a word, single quotes keep what is
+// between them, a backslash keeps the next character (in double quotes
+// only before $, `, ", \ and a newline), and a backslash before a newline
+// joins the lines. Expansions ($name, $(...), globs) stay as written.
+func shellWords(s string) []string {
+	var out []string
+	var b strings.Builder
+	in, quote, escaped := false, rune(0), false
+	for _, r := range s {
+		switch {
+		case escaped:
+			escaped = false
+			if r == '\n' {
+				continue
+			}
+			if quote == '"' && !strings.ContainsRune("$`\"\\", r) {
+				b.WriteRune('\\')
+			}
+			b.WriteRune(r)
+			in = true
+		case quote == '\'' && r == '\'':
+			quote = 0
+		case quote == '\'':
+			b.WriteRune(r)
+		case r == '\\':
+			escaped = true
+		case quote == '"' && r == '"':
+			quote = 0
+		case quote == '"':
+			b.WriteRune(r)
+		case r == '\'' || r == '"':
+			quote, in = r, true
+		case r == ' ' || r == '\t' || r == '\n':
+			if in {
+				out = append(out, b.String())
+				b.Reset()
+				in = false
+			}
+		default:
+			b.WriteRune(r)
+			in = true
+		}
+	}
+	if escaped {
+		b.WriteRune('\\')
+		in = true
+	}
+	if in {
+		out = append(out, b.String())
+	}
+	return out
+}
+
 // addJVMProperties adds the -Dname=value (and sbt's -J-Dname=value) options
 // of args to props; a later one overrides an earlier one, as in java.
 func addJVMProperties(props map[string]jvmProperty, args []string, source string) {
@@ -334,14 +422,17 @@ func addJVMProperties(props map[string]jvmProperty, args []string, source string
 
 // jvmProxyProperties returns the JVM system properties the build tool's JVM
 // starts with, as far as they set proxies: JAVA_TOOL_OPTIONS for every tool
-// that runs on a JVM, and the options files and variables of Ant
-// (JDK_JAVA_OPTIONS, ANT_OPTS), sbt (with its
+// that runs on a JVM, JDK_JAVA_OPTIONS and _JAVA_OPTIONS (which the JVM
+// reads after its command line, so it wins; checked with JDK 21 and 25)
+// for those that start it with the java launcher, and the options files
+// and variables of Ant (ANT_OPTS), sbt (with its
 // global sbtopts), Mill, scala-cli, Gradle (with org.gradle.jvmargs and
 // systemProp.* properties) and rules_jvm_external's coursier
 // (JDK_JAVA_OPTIONS and COURSIER_OPTS). Pants runs coursier's native
 // launcher with an empty environment, and bleep is a native image that does
 // not read JAVA_TOOL_OPTIONS (bleep 1.0.0-RC2 sources): neither has any here; Pants
-// 2.34's [coursier].jvm_options come from the extractor.
+// 2.34's [coursier].jvm_options come from the extractor. JBang's native
+// binary reads only JBANG_JAVA_OPTIONS.
 // Maven is not here: it uses settings.xml proxies (and mavenJVMProperties
 // for SOCKS). When jvmup runs Gradle or sbt, the properties of its JVM
 // replace these (buildProxyProperties).
@@ -375,10 +466,22 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			path(filepath.Join(projectDir, name), name)
 		}
 	}
-	// Native images (bleep, scala-cli's launcher) do not read
-	// JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
-	// property in it is ignored, in JAVA_OPTS read).
-	if tool != "pants" && tool != "bleep" && tool != "scala-cli" {
+	// Ant's and Groovy's launchers run rc files first, which may set the
+	// JVM's variables too (launcherEnv; #142).
+	if tool == "ant" || tool == "grape" {
+		getenv = launcherEnv(tool, getenv, runtime.GOOS)
+	}
+	// Native images (bleep, scala-cli's launcher, JBang's native binary) do
+	// not read JAVA_TOOL_OPTIONS (checked with scala-cli 1.19.0: a coursier
+	// property in it is ignored, in JAVA_OPTS read; JBang below).
+	jbang, jbangVersion := jbangJVM, ""
+	if tool == "jbang" {
+		jbang, jbangVersion = jbangRuntime(getenv, runtime.GOOS, runtime.GOARCH)
+	}
+	// When jvmup cannot tell whether JBang runs natively, the JVM's
+	// sources, which include JBANG_JAVA_OPTIONS, are read (settings warns).
+	native := jbang == jbangNative
+	if tool != "pants" && tool != "bleep" && tool != "scala-cli" && !native {
 		env("JAVA_TOOL_OPTIONS")
 	}
 	switch tool {
@@ -387,13 +490,15 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// line, after the java launcher's JDK_JAVA_OPTIONS: ANT_OPTS wins,
 		// then JDK_JAVA_OPTIONS, then JAVA_TOOL_OPTIONS (observed with Ant
 		// 1.10.15 and Ivy 2.5.3 on JDK 21: http.maxRedirects and
-		// http.proxyHost) (#97). ANT_OPTS as the files the script sources
-		// first leave it (readAntrc) (#115).
+		// http.proxyHost) (#97). The script runs java through eval, so the
+		// shell's quotes and backslashes hold a word together (antOptsWords)
+		// (#127). ANT_OPTS as the files the script sources first leave it
+		// (readLauncherRC) (#115).
 		env("JDK_JAVA_OPTIONS")
-		antenv, _ := AntGetenv(getenv, runtime.GOOS)
-		if v := antenv("ANT_OPTS"); v != "" {
-			addJVMProperties(props, jvmArgs(v), "ANT_OPTS")
+		if v := getenv("ANT_OPTS"); v != "" {
+			addJVMProperties(props, antOptsWords(v, runtime.GOOS), "ANT_OPTS")
 		}
+		env("_JAVA_OPTIONS")
 	case "grape":
 		// Groovy Grape, in the JVM the groovy launcher (startGroovy in
 		// Groovy 6.0.1) starts with JAVA_OPTS on its command line, unquoted
@@ -403,25 +508,77 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// http.maxRedirects and http.proxyHost in JAVA_OPTS, JAVA_OPTS in
 		// ~/.groovy/startup winning) (#115).
 		env("JDK_JAVA_OPTIONS")
-		groovy, _ := GroovyGetenv(getenv, runtime.GOOS)
-		addJVMProperties(props, strings.Fields(groovy("JAVA_OPTS")), "JAVA_OPTS")
+		addJVMProperties(props, groovyOptsWords(getenv("JAVA_OPTS"), runtime.GOOS), "JAVA_OPTS")
+		env("_JAVA_OPTIONS")
 	case "bazel":
 		// coursier.bzl runs java -jar with COURSIER_OPTS split at spaces,
-		// after the java launcher's JDK_JAVA_OPTIONS.
+		// after the java launcher's JDK_JAVA_OPTIONS; the JVM reads
+		// _JAVA_OPTIONS after its command line. Bazel's client keeps all
+		// three in the environment it passes on, while its own server
+		// ignores them (blaze.cc in 8.4.2; observed with Bazel 8.4.2 and
+		// rules_jvm_external 6.7 through a logging proxy) (#158, #173).
 		env("JDK_JAVA_OPTIONS")
 		addJVMProperties(props, strings.Split(getenv("COURSIER_OPTS"), " "), "COURSIER_OPTS")
+		env("_JAVA_OPTIONS")
 	case "sbt":
-		// sbt.bat uses conf/sbtconfig.txt only without SBT_OPTS and .sbtopts.
-		_, err := os.Stat(filepath.Join(projectDir, ".sbtopts"))
-		if runtime.GOOS != "windows" || getenv("SBT_OPTS") == "" && (projectDir == "" || err != nil) {
+		// The java launcher puts JDK_JAVA_OPTIONS before the options sbt's
+		// runner passes, and the JVM reads _JAVA_OPTIONS after them (#142).
+		env("JDK_JAVA_OPTIONS")
+		// The runner puts JAVA_OPTS with .jvmopts appended first, then the
+		// -D options of .sbtopts and of the global sbtopts file, which it
+		// reads in that order, then SBT_OPTS (from the scripts of 1.9.6,
+		// 1.11.7 and 1.12.0, run with a java that prints its arguments).
+		// sbt.bat (1.12.0) puts JAVA_OPTS and .jvmopts, then the first of
+		// .sbtopts, SBT_OPTS and conf/sbtconfig.txt, then
+		// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS (below), and reads only
+		// the first word of each line of .jvmopts and .sbtopts
+		// (sbtBatWords), so a .sbtopts without one leaves SBT_OPTS in use
+		// (from the scripts of 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3;
+		// not run on Windows) (#158, #183).
+		env("JAVA_OPTS")
+		batFile := func(name string) bool {
+			data, err := os.ReadFile(filepath.Join(projectDir, name))
+			if projectDir == "" || err != nil {
+				return false
+			}
+			words := sbtBatWords(data)
+			addJVMProperties(props, words, name)
+			return len(words) > 0
+		}
+		if runtime.GOOS == "windows" {
+			batFile(".jvmopts")
+		} else {
+			file(".jvmopts")
+		}
+		global := func() {
 			for _, f := range globalSbtopts(home, getenv, runtime.GOOS) {
 				path(f, f)
 			}
 		}
-		file(".jvmopts")
-		file(".sbtopts")
-		env("JAVA_OPTS")
-		env("SBT_OPTS")
+		switch {
+		case runtime.GOOS != "windows":
+			file(".sbtopts")
+			global()
+			env("SBT_OPTS")
+		case batFile(".sbtopts"):
+		case getenv("SBT_OPTS") != "":
+			env("SBT_OPTS")
+		default:
+			global()
+		}
+		// The runner then puts the words of JAVA_TOOL_OPTIONS (sbt and
+		// sbt.bat from 1.9.7) and JDK_JAVA_OPTIONS (from 1.12.0) on java's
+		// command line again, after SBT_OPTS, so they win over it (from
+		// the scripts of 1.9.6, 1.9.7, 1.11.7 and 1.12.0) (#142, #158).
+		// Without the runner's version jvmup takes the latest.
+		runner := sbtRunnerVersion(runtime.GOOS)
+		if runner == "" || version.Compare(runner, "1.9.7") >= 0 {
+			env("JAVA_TOOL_OPTIONS")
+		}
+		if runner == "" || version.Compare(runner, "1.12.0") >= 0 {
+			env("JDK_JAVA_OPTIONS")
+		}
+		env("_JAVA_OPTIONS")
 	case "mill":
 		// Mill's launcher (1.0.6, 1.4.1) starts the JVM that resolves with
 		// JDK_JAVA_OPTIONS set to JDK_JAVA_OPTIONS and JAVA_OPTS joined, and
@@ -454,6 +611,9 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 				}
 			}
 		}
+		// The JVM that resolves reads _JAVA_OPTIONS itself, after its
+		// command line (#142).
+		env("_JAVA_OPTIONS")
 	case "scala-cli":
 		// The options scala-cli's native launcher applies to itself, also
 		// for mirrors (coursierEnv), as ScalaCli.loadJavaProperties
@@ -488,12 +648,75 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		for _, name := range []string{"JAVA_OPTS", "JDK_JAVA_OPTIONS"} {
 			set(strings.Fields(getenv(name)), name)
 		}
+	case "leiningen", "clojure":
+		// The JVM that resolves, for its SOCKS proxy: the lein script puts
+		// LEIN_JVM_OPTS on its command line unquoted (2.13.1), the clojure
+		// script CLJ_JVM_OPTS (1.12.8.1686), after JDK_JAVA_OPTIONS; the
+		// JVM reads _JAVA_OPTIONS last (#158).
+		env("JDK_JAVA_OPTIONS")
+		own := "LEIN_JVM_OPTS"
+		if tool == "clojure" {
+			own = "CLJ_JVM_OPTS"
+		}
+		addJVMProperties(props, strings.Fields(getenv(own)), own)
+		env("_JAVA_OPTIONS")
+	case "scripts":
+		// The JVMs of a scripts build's runners, for the repositories no
+		// runner is known for (a model without model.ClientJBang or
+		// model.ClientKotlinScript): the variables every java launcher
+		// reads.
+		env("JDK_JAVA_OPTIONS")
+		env("_JAVA_OPTIONS")
+	case "jbang", "kotlin":
+		if native {
+			// JBang's native binary (JBANG_USE_NATIVE=true with the binary
+			// installed, readJBangRuntime) runs without a java launcher: of
+			// all the JVM's variables it reads only JBANG_JAVA_OPTIONS,
+			// itself, once it starts (jbangNativeOptions). A -Duser.name
+			// set that way comes too late for the SOCKS user, which stays
+			// the login name. Observed with JBang 0.145.0's binary for
+			// macOS through logging SOCKS proxies: JAVA_TOOL_OPTIONS,
+			// JDK_JAVA_OPTIONS and _JAVA_OPTIONS were not used, a word in
+			// quotes was skipped and \v split words (#183).
+			if jbangVersion == "" || version.Compare(jbangVersion, "0.140.0") >= 0 {
+				addJVMProperties(props, jbangNativeOptions(getenv("JBANG_JAVA_OPTIONS")), "JBANG_JAVA_OPTIONS")
+			}
+			delete(props, "user.name")
+			break
+		}
+		// The JVM of JBang or of Kotlin's script runner, for its SOCKS
+		// proxy: the jbang script puts JBANG_JAVA_OPTIONS on java's command
+		// line unquoted, kotlinc (which the kotlin and kotlinr scripts run)
+		// JAVA_OPTS, both split at white space with their quotes kept,
+		// after JDK_JAVA_OPTIONS; the JVM reads _JAVA_OPTIONS last. On
+		// Windows jbang.cmd and kotlinc.bat put them on java's command line
+		// unquoted (windowsArgs), while jbang.ps1 passes JBANG_JAVA_OPTIONS
+		// as one argument. Observed with JBang 0.145.0 and Kotlin 2.5.0
+		// through a logging SOCKS proxy; the Windows scripts read only
+		// (#173).
+		env("JDK_JAVA_OPTIONS")
+		own := "JBANG_JAVA_OPTIONS"
+		if tool == "kotlin" {
+			own = "JAVA_OPTS"
+		}
+		addJVMProperties(props, groovyOptsWords(getenv(own), runtime.GOOS), own)
+		env("_JAVA_OPTIONS")
 	case "gradle":
 		// Gradle's daemon takes -Duser.name from org.gradle.jvmargs as a
 		// system property it sets, not a JVM option, so the JDK's SOCKS user
 		// stays the login name (checked with Gradle 9.9.4 and a SOCKS4
-		// proxy); only JAVA_TOOL_OPTIONS reaches every JVM it starts.
-		name, hasName := props["user.name"]
+		// proxy); only JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
+		// _JAVA_OPTIONS reach every JVM it starts. The JVM reads
+		// _JAVA_OPTIONS after JAVA_OPTS and GRADLE_OPTS, while Gradle sets
+		// org.gradle.jvmargs and systemProp.* once it runs, over all of
+		// them (checked with Gradle 9.9.4, with and without a forked
+		// daemon) (#142).
+		env("JDK_JAVA_OPTIONS")
+		start := map[string]jvmProperty{}
+		for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+			addJVMProperties(start, jvmArgs(getenv(name)), name)
+		}
+		name, hasName := start["user.name"]
 		defer func() {
 			delete(props, "user.name")
 			if hasName {
@@ -502,6 +725,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		}()
 		env("JAVA_OPTS")
 		env("GRADLE_OPTS")
+		env("_JAVA_OPTIONS")
 		userHome := getenv("GRADLE_USER_HOME")
 		if userHome == "" && home != "" {
 			userHome = filepath.Join(home, ".gradle")
@@ -545,10 +769,12 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS (which the java launcher of JDK 9
 // and later puts before its command line; not when env says Maven runs
 // on Java 8, javaReadsJDKOptions), then .mvn/jvm.config and MAVEN_OPTS in
-// the order the launcher puts them (addMavenJVMOptions), a later one
-// winning (observed with Maven 3.10.3 on JDK 21, through
-// -Daether.transport.http.retryHandler.count in each); the .mvn folder is
-// the one Maven reads (mavenEnv.baseDir). Maven then sets the
+// the order the launcher puts them (addMavenJVMOptions), then
+// _JAVA_OPTIONS, which the JVM reads after its command line (checked with
+// Maven 3.10.3 through a logging proxy) (#142), a later one winning
+// (observed with Maven 3.10.3 on JDK 21, through
+// -Daether.transport.http.retryHandler.count in the others); the .mvn
+// folder is the one Maven reads (mavenEnv.baseDir). Maven then sets the
 // -D options of .mvn/maven.config and MAVEN_ARGS (and its command line) as
 // system properties before it resolves anything, so the JDK's proxy
 // settings (netPropertyKeys) and the resolver's transport settings
@@ -556,12 +782,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 // 3.10.3 and 4.0.0-rc-7 through a logging proxy); its user.name stays the
 // one the JVM started with.
 func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
-	props := map[string]jvmProperty{}
-	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
-	if javaReadsJDKOptions(env.java) {
-		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
-	}
-	env.addMavenJVMOptions(props, dir, true)
+	props := mavenStartProperties(dir, env)
 	config := mavenConfigFile(dir, env)
 	args := env.envArgValues(dir)
 	_, from := env.envArgs(dir)
@@ -576,11 +797,24 @@ func mavenJVMProperties(dir string, env mavenEnv) map[string]jvmProperty {
 	return props
 }
 
+// mavenStartProperties are the -D options Maven's JVM starts with, a later
+// one winning: JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, .mvn/jvm.config,
+// MAVEN_OPTS, then _JAVA_OPTIONS (mavenJVMProperties) (#142).
+func mavenStartProperties(dir string, env mavenEnv) map[string]jvmProperty {
+	props := map[string]jvmProperty{}
+	addJVMProperties(props, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "JAVA_TOOL_OPTIONS")
+	if javaReadsJDKOptions(env.java) {
+		addJVMProperties(props, jvmArgs(env.getenv("JDK_JAVA_OPTIONS")), "JDK_JAVA_OPTIONS")
+	}
+	env.addMavenJVMOptions(props, dir)
+	addJVMProperties(props, jvmArgs(env.getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
+	return props
+}
+
 // mavenResolverProperties returns the configuration properties of
 // maven-resolver that change how Maven sends credentials (aether.* and
 // maven.resolver.transport), as Maven puts them in its session: the system
-// properties of its JVM (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
-// .mvn/jvm.config, MAVEN_OPTS),
+// properties of its JVM (mavenStartProperties),
 // then the -D options of .mvn/maven.config and MAVEN_ARGS, which win.
 // Properties of the requested settings.xml profiles, which come below
 // these, are added by the caller (resolverProfileProperties). -D options
@@ -921,6 +1155,22 @@ func pinnedMillVersion(dir string) string {
 	return ""
 }
 
+// sbtBatWords are the options sbt.bat takes from .jvmopts or .sbtopts:
+// it reads them with a bare for /F, which takes the first word of each
+// line (words end at spaces and tabs) and skips lines whose word starts
+// with ";", and it skips a word that starts with "#" (from the scripts of
+// 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3; not run on Windows) (#183).
+func sbtBatWords(data []byte) []string {
+	var words []string
+	for _, line := range strings.Split(string(data), "\n") {
+		fields := strings.FieldsFunc(strings.TrimSuffix(line, "\r"), func(r rune) bool { return r == ' ' || r == '\t' })
+		if len(fields) > 0 && !strings.HasPrefix(fields[0], ";") && !strings.HasPrefix(fields[0], "#") {
+			words = append(words, fields[0])
+		}
+	}
+	return words
+}
+
 // sbtComment is a comment after an option in an sbt options file.
 var sbtComment = regexp.MustCompile(`[ \t]+#.*`)
 
@@ -930,6 +1180,66 @@ var etcSbtopts = []string{"/etc/sbt/sbtopts", "/opt/homebrew/etc/sbtopts", "/usr
 
 // lookPath finds a command on PATH; tests replace it.
 var lookPath = exec.LookPath
+
+// SbtSystemProperties returns the -D system properties the JVM that sbt's
+// runner starts in projectDir has, as far as jvmup can see them, in the
+// runner's order (jvmProxyProperties), for the values a build reads
+// before jvmup's plugin runs.
+func SbtSystemProperties(projectDir, home string) map[string]string {
+	props := map[string]string{}
+	for k, p := range jvmProxyProperties("sbt", projectDir, home, os.Getenv) {
+		props[k] = p.value
+	}
+	return props
+}
+
+// sbtRunnerVersion is the version of sbt's runner script on PATH (sbt.bat
+// on Windows), "" when jvmup cannot tell; tests replace it.
+var sbtRunnerVersion = readSbtRunnerVersion
+
+var (
+	// sbtRunnerVersionLine is the line of a released runner script that
+	// names its version: declare init_sbt_version=1.12.0 in sbt, set
+	// init_sbt_version=1.12.0 in sbt.bat (a script from sbt's sources says
+	// _to_be_replaced).
+	sbtRunnerVersionLine = regexp.MustCompile(`(?mi)^[ \t]*(?:declare[ \t]+|set[ \t]+)?init_sbt_version=([0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.\-]*)`)
+	// sbtRunnerExec is the line of a wrapper that runs another script,
+	// as Homebrew's bin/sbt runs libexec/bin/sbt.
+	sbtRunnerExec = regexp.MustCompile(`(?m)\bexec[ \t]+"([^"$]+)"`)
+)
+
+// readSbtRunnerVersion reads the version of the runner script that sbt on
+// PATH (sbt.bat on Windows) is, from its init_sbt_version line, following
+// one wrapper that execs another script by its absolute path. The runner's
+// version, not the build's sbt.version, decides which variables it puts
+// on java's command line (#158).
+func readSbtRunnerVersion(goos string) string {
+	name := "sbt"
+	if goos == "windows" {
+		name = "sbt.bat"
+	}
+	p, err := lookPath(name)
+	if err != nil {
+		return ""
+	}
+	for range 2 {
+		f, err := os.Open(p)
+		if err != nil {
+			return ""
+		}
+		data, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+		f.Close()
+		if m := sbtRunnerVersionLine.FindSubmatch(data); m != nil {
+			return string(m[1])
+		}
+		m := sbtRunnerExec.FindSubmatch(data)
+		if m == nil || !filepath.IsAbs(string(m[1])) {
+			return ""
+		}
+		p = string(m[1])
+	}
+	return ""
+}
 
 // globalSbtopts returns the global options files the sbt launcher reads
 // before the project's .sbtopts. The launcher script (of sbt 1.13 and 2.1) reads
@@ -1054,11 +1364,17 @@ func jvmProxies(props map[string]jvmProperty, tool string) []proxyDef {
 			d = build("http", from, []string{scheme + ".proxyPort", "proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props[from].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props[from].value, d.proxy.Port())
+				}
 			}
 		case set("proxyHost"):
 			d = build("http", "proxyHost", []string{"proxyPort", scheme + ".proxyPort"}, defaultPort)
 			if coursierProxyTools[tool] {
 				d.proxy.User, d.challenge = coursierProxyAuth(props, props["proxyHost"].value, d.proxy.Port()), challengeJVM
+				if d.proxy.User == nil {
+					d.noAuth = coursierProxyNoAuth(props, props["proxyHost"].value, d.proxy.Port())
+				}
 			}
 		case set("socksProxyHost") && tool != "gradle":
 			d = build(version, "socksProxyHost", []string{"socksProxyPort"}, 1080)
@@ -1279,6 +1595,9 @@ var schemeSeparator = regexp.MustCompile(`[ \t\n\x0B\f\r]*,[ \t\n\x0B\f\r]*`)
 func jvmProxyPort(props map[string]jvmProperty, names []string, defaultPort int64) (port int64, err string) {
 	for _, name := range names {
 		p := props[name]
+		if p.value == cutProxyPort {
+			return defaultPort, "the proxy's port from -D" + name + " (" + p.source + ") is a part of a user or password with a /, ? or # in it, so jvmup sends no request through that proxy (the value is not shown)"
+		}
 		if n, ok := jvmInteger(p.value); ok && n != 0 {
 			if n < 0 || n > 65535 {
 				return n, fmt.Sprintf("-D%s=%s (%s) is out of range, so the JVM fails every request through that proxy", name, p.value, p.source)
@@ -1375,27 +1694,31 @@ type repoIDKey struct{}
 // an HTTP proxy without SOCKS (checked with sbt 1.13 and a plain JVM).
 //
 // repoID is the ID of the repository asked (a mirror's when one stands in),
-// whose resolver settings Maven reads; ivy is whether the tool reads it
-// through Ivy (model.ClientIvy), whose JVM may have proxies of its own
-// (ivyProxies).
+// whose resolver settings Maven reads.
 func (s *settings) route(u *url.URL, repoID string) (route, error) {
-	return s.routeVia(u, repoID, false)
+	return s.routeVia(u, model.Repository{ID: repoID})
 }
 
-// routeVia is route for a repository that the tool reads through Ivy over
-// the JDK (ivy) or not; routeFor adds how Ivy answers the proxy.
-func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) {
+// routeVia is route for repository repo, whose reader's JVM may have
+// proxies of its own; routeFor adds how Ivy answers the proxy. With Ivy's
+// (ivyProxies), the JDK's client reads the repository, not the tool's other
+// one: an http proxy does not serve https repositories, and the connection
+// to the proxy goes without SOCKS (#142). In a scripts build JBang's and
+// Kotlin's runners have theirs too (runnerProxies) (#173).
+func (s *settings) routeVia(u *url.URL, repo model.Repository) (route, error) {
 	var r route
-	proxies := s.proxies
-	if ivy && s.ivyProxies != nil {
+	proxies, own := s.proxies, repo.ReadByIvy() && s.ivyProxies != nil
+	if own {
 		proxies = s.ivyProxies
+	} else if p, ok := s.runnerProxies[scriptRunner(repo)]; ok && s.tool == "scripts" {
+		proxies = p
 	}
-	d := proxyFor(proxies, u, s.httpForHTTPS)
+	d := proxyFor(proxies, u, s.httpForHTTPS && !own)
 	switch {
 	case d != nil && s.mavenJVM != nil:
-		d = s.mavenJVM.settingsProxy(d, u, repoID)
+		d = s.mavenJVM.settingsProxy(d, u, repo.ID)
 	case d == nil && s.mavenJVM != nil:
-		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repoID)
+		d = s.mavenJVM.jvmProxy(s.jvmProxies, u, repo.ID)
 	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
@@ -1410,7 +1733,7 @@ func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) 
 		return route{socks: d}, nil
 	case d != nil:
 		r.http = d
-		if !s.socksForProxy {
+		if !s.socksForProxy || own {
 			return r, nil
 		}
 		host = d.proxy.Hostname()
@@ -1439,8 +1762,11 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	r, ok := req.Context().Value(routeKey{}).(route)
 	if !ok {
 		var err error
-		id, _ := req.Context().Value(repoIDKey{}).(string)
-		if r, err = s.routeVia(req.URL, id, ivyRequest(req.Context())); err != nil {
+		repo, ok := req.Context().Value(repoCtxKey{}).(model.Repository)
+		if !ok {
+			repo.ID, _ = req.Context().Value(repoIDKey{}).(string)
+		}
+		if r, err = s.routeFor(req.URL, repo); err != nil {
 			return nil, err
 		}
 	}
@@ -1452,13 +1778,6 @@ func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 		return &p, nil
 	}
 	return nil, nil
-}
-
-// ivyRequest reports whether the request of ctx is for a repository read
-// through Ivy (model.ClientIvy).
-func ivyRequest(ctx context.Context) bool {
-	repo, _ := ctx.Value(repoCtxKey{}).(model.Repository)
-	return repo.Client == model.ClientIvy
 }
 
 // dial is the http.Transport DialContext function: through the SOCKS proxy
@@ -1564,7 +1883,7 @@ func (s *settings) withholdsProxyAuthFor(u *url.URL, repo model.Repository, held
 // request again: Ivy gives each request a context of its own (observed
 // with Ivy 2.6.0 and HttpClient 4.5.14 through a logging proxy) (#111).
 func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
-	r, err := s.routeVia(u, repo.ID, repo.Client == model.ClientIvy)
+	r, err := s.routeVia(u, repo)
 	if err != nil || r.http == nil || !ivyProxyTools[s.tool] || !repo.ReadByIvy() {
 		return r, err
 	}
@@ -1580,6 +1899,19 @@ func (s *settings) routeFor(u *url.URL, repo model.Repository) (route, error) {
 	}
 	r.http = &d
 	return r, nil
+}
+
+// scriptRunner names the script runner whose JVM reads repo in a scripts
+// build: model.ClientJBang, model.ClientKotlinScript, model.ClientIvy for
+// Groovy Grape; "" when the model does not say.
+func scriptRunner(repo model.Repository) string {
+	switch {
+	case repo.ReadByIvy():
+		return model.ClientIvy
+	case repo.Client == model.ClientJBang, repo.Client == model.ClientKotlinScript:
+		return repo.Client
+	}
+	return ""
 }
 
 // ivyProxyAnswer is how Ivy over Apache HttpClient answers the HTTP proxy

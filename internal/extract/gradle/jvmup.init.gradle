@@ -84,7 +84,8 @@ gradle.beforeSettings { settings ->
 // others) is write-only. Read the rules from a copy of each repository's
 // descriptor, so the build's own one is not locked. Rules the model cannot
 // express (versions, configurations, attributes) are kept apart in `limits`
-// and `versioned`; `failed` marks a descriptor that could not be read.
+// and `versioned`, and go to the model's content under those names;
+// `failed` marks a descriptor that could not be read.
 def repositoryContent(repo) {
     def result = [limits: [], versioned: []]
     try {
@@ -115,6 +116,11 @@ def repositoryContent(repo) {
         content.each { side, rules -> rules.sort { a, b -> a.group <=> b.group ?: a.artifact <=> b.artifact ?: a.match <=> b.match } }
         if (descriptor.includedConfigurations || descriptor.excludedConfigurations) result.limits << 'configurations'
         if (descriptor.requiredAttributes) result.limits << 'attributes'
+        // jvmup asks no repository for a parent POM where these decide.
+        if (result.versioned) {
+            content.versioned = result.versioned.unique(false).sort(false) { a, b -> a.group <=> b.group ?: a.artifact <=> b.artifact ?: a.match <=> b.match }
+        }
+        if (result.limits) content.limits = result.limits
         if (descriptor.class.name.endsWith('MavenRepositoryContentDescriptor')) {
             // Gradle makes mavenCentral() releases-only; Maven Central has no snapshots.
             def central = repo.url.toString() ==~ 'https?://(repo1\\.maven\\.org|repo\\.maven\\.apache\\.org)/maven2/?'

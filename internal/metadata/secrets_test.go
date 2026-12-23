@@ -150,6 +150,30 @@ func TestRegisterSecretsIvyProxy(t *testing.T) {
 	}
 }
 
+// The answer Ivy gives a proxy from ANT_OPTS, or for Grape from
+// JAVA_OPTS, is masked in the forms it goes on the wire too, and Grape's
+// -Dhttp.auth.preference comes from JAVA_OPTS (#127).
+func TestRegisterSecretsLauncherProxy(t *testing.T) {
+	for _, tc := range []struct{ tool, env string }{{"ant", "ANT_OPTS"}, {"scripts", "JAVA_OPTS"}} {
+		t.Run(tc.tool, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			clearProxyEnv(t)
+			t.Setenv("JAVA_TOOL_OPTIONS", "")
+			t.Setenv(tc.env, "-Dhttp.proxyHost=proxy.example.invalid -Dhttp.proxyPort=3128 -Dhttp.proxyUser=launcheruser -Dhttp.proxyPassword=LauncherProxyPw1 -Dhttp.auth.preference=basic")
+			opts := Options{Tool: tc.tool, HomeDir: t.TempDir(), ProjectDir: t.TempDir()}
+			RegisterSecrets(opts)
+			basic := base64.StdEncoding.EncodeToString([]byte("launcheruser:LauncherProxyPw1"))
+			if got := redact.Text("Proxy-Authorization: Basic " + basic); strings.Contains(got, basic) {
+				t.Errorf("%q", got)
+			}
+			if s, _ := readSettings(opts); s.authPref != "basic" {
+				t.Errorf("authPref %q, want basic", s.authPref)
+			}
+		})
+	}
+}
+
 // The settings that the rc files of the Maven --command names select
 // (MAVEN_ARGS=-s ...) are those whose secrets are masked (#44).
 func TestRegisterSecretsOfLauncher(t *testing.T) {
@@ -223,6 +247,46 @@ func TestRegisterSecretsOfBaseFolder(t *testing.T) {
 	RegisterSecrets(Options{Tool: "maven", ToolVersion: "3.9.9", HomeDir: home, ProjectDir: filepath.Join(root, "mod")})
 	if got := redact.Text("ParentPw1 ParentPw2"); got != "*** ***" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// In a module of a reactor the password-like -D options of the root's
+// .mvn/jvm.config and .mvn/maven.config, which Maven reads, are masked too
+// (#155).
+func TestRegisterReactorRootSecrets(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	isolateMaven(t)
+	t.Setenv("MAVEN_SKIP_RC", "1")
+	t.Setenv("MAVEN_BASEDIR", "")
+	home, root := t.TempDir(), t.TempDir()
+	writeFiles(t, root, map[string]string{
+		".mvn/jvm.config":   "-Dhttp.proxyPassword=rootJvmPw1",
+		".mvn/maven.config": "-Dhttps.proxyPassword=rootCfgPw1\n",
+		"module/pom.xml":    "<project/>",
+	})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("rootJvmPw1 rootCfgPw1"); got != "*** ***" {
+		t.Errorf("%q", got)
+	}
+
+	// Maven 4 ignores MAVEN_BASEDIR: the reactor root's files are scanned,
+	// also before the version is known. A value with a space is one
+	// argument from Maven 3.9, and --define takes the next line.
+	other := t.TempDir()
+	writeFiles(t, other, map[string]string{".mvn/maven.config": "-Dcorp.password=otherPw1\n"})
+	t.Setenv("MAVEN_BASEDIR", other)
+	writeFiles(t, root, map[string]string{".mvn/maven.config": "-Dcorp.password=first second\n--define\nnexus.token=tokenPw1\n"})
+	for _, v := range []string{"4.0.0-rc-7", ""} {
+		redact.ForgetSecrets()
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(root, "module"), Tool: "maven", ToolVersion: v})
+		want := "*** *** otherPw1"
+		if v == "" {
+			want = "*** *** ***" // MAVEN_BASEDIR's too, for Maven 3
+		}
+		if got := redact.Text("first second tokenPw1 otherPw1"); got != want {
+			t.Errorf("%q: %q", v, got)
+		}
 	}
 }
 

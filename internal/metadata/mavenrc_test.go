@@ -152,6 +152,89 @@ func TestReadMavenrc(t *testing.T) {
 	}
 }
 
+// The environment Maven's JVM starts with tells a variable set empty from
+// one not set: an rc file's variable reaches it when the file exports it or
+// the environment already has it (checked with Maven 3.9.16 and
+// ~/.mavenrc, #168). On Windows set NAME= removes the variable. When a
+// file whose effect jvmup cannot tell names the variable, or may set any
+// variable, the answer is maybe.
+func TestMavenrcLookup(t *testing.T) {
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	type result struct {
+		value string
+		state tri
+	}
+	for _, tc := range []struct {
+		name, goos, system, user, bat string
+		env                           map[string]string
+		want                          result // of version
+	}{
+		{name: "not set", want: result{"", no}},
+		{name: "set empty", env: map[string]string{"version": ""}, want: result{"", yes}},
+		{name: "export version=", user: "export version=\n", want: result{"", yes}},
+		{name: "export of several", user: "export A=1 version=\n", want: result{"", yes}},
+		{name: "version= alone", user: "version=\n", want: result{"", no}},
+		{name: "export ends at ;", user: "export A=1; version=\n", want: result{"", no}},
+		{name: "version= over the environment", user: "version=\n", env: map[string]string{"version": "1"}, want: result{"", yes}},
+		{name: "assigned then exported", user: "version=2; export version\n", want: result{"2", yes}},
+		{name: "exported, never assigned", user: "export version\n", want: result{"", no}},
+		{name: "MAVEN_SKIP_RC", user: "export version=\n", env: map[string]string{"MAVEN_SKIP_RC": "1"}, want: result{"", no}},
+		{name: "exported then unset", user: "export version=\nunset version\n", want: result{"", maybe}},
+		{name: "exported in a condition", user: "if [ -n \"$X\" ]; then export version=; fi\n", want: result{"", maybe}},
+		{name: "set -a", user: "set -a\nversion=\n", want: result{"", maybe}},
+		{name: "eval", user: "eval \"$X\"\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
+		{name: "an unknown file that does not name it", user: "if [ -n \"$X\" ]; then MAVEN_OPTS=-Da=1; fi\n", env: map[string]string{"version": "1"}, want: result{"1", yes}},
+		// The files run in one shell: a function an earlier one defines
+		// runs when a later one calls it (checked with Maven 3.9.16, #178).
+		{name: "a function of the system file called in ~/.mavenrc", system: "setver() {\n  export version=\n}\n", user: "setver\n", want: result{"", maybe}},
+		{name: "a called function that may set any variable", system: "f() {\n  eval \"$X\"\n}\n", user: "f\n", env: map[string]string{"version": "1"}, want: result{"", maybe}},
+		{name: "through a function of another file", system: "setver() {\n  export version=\n}\nf() {\n  setver\n}\n", user: "f\n", want: result{"", maybe}},
+		{name: "a function not called", system: "setver() {\n  export version=\n}\n", user: "OTHER=1\n", want: result{"", no}},
+		{name: "a function called after an assignment", system: "setver() {\n  export version=\n}\n", user: "FOO=1 setver\n", want: result{"", maybe}},
+		{name: "an unknown file that names no function", system: "setver() {\n  export version=\n}\n", user: "if [ -n \"$X\" ]; then OTHER=setverx; fi\n", want: result{"", no}},
+		{name: "a function called, then redefined", system: "setver() {\n  export version=\n}\n", user: "setver\nsetver() {\n  OTHER=1\n}\n", want: result{"", maybe}},
+		{name: "batch set", goos: "windows", bat: "set version=3\r\n", want: result{"3", yes}},
+		{name: "batch set empty removes it", goos: "windows", bat: "set version=\r\n", env: map[string]string{"version": "1"}, want: result{"", no}},
+		{name: "batch set in a condition", goos: "windows", bat: "if defined X set VERSION=1\r\n", want: result{"", maybe}},
+		{name: "batch call", goos: "windows", bat: "call other.bat\r\n", want: result{"", maybe}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home, sys := t.TempDir(), t.TempDir()
+			files := map[string]string{}
+			if tc.user != "" {
+				files[".mavenrc"] = tc.user
+			}
+			if tc.bat != "" {
+				files["mavenrc_pre.bat"] = tc.bat
+			}
+			writeFiles(t, home, files)
+			writeFiles(t, sys, map[string]string{"mavenrc": tc.system})
+			mavenrcSystemFiles = func(string) []string { return []string{filepath.Join(sys, "mavenrc")} }
+			vars := map[string]string{"HOME": home, "USERPROFILE": home}
+			for k, v := range tc.env {
+				vars[k] = v
+			}
+			goos := tc.goos
+			if goos == "" {
+				goos = "linux"
+			}
+			v, state := mavenrcLookupOf(lookupEnv(vars), goos, "")("version")
+			if got := (result{v, state}); got != tc.want {
+				t.Errorf("version: %+v, want %+v", got, tc.want)
+			}
+			if strings.HasPrefix(tc.name, "an unknown file") && readMavenrcOf(env(vars), goos, "").unknown == "" {
+				t.Error("the file is not unknown")
+			}
+		})
+	}
+	// Without the lookup, as in tests, an empty value is not set.
+	e := mavenEnv{getenv: env(map[string]string{"version": ""})}
+	if _, state := e.jvmEnv("version"); state != no {
+		t.Error("jvmEnv without lookup: set")
+	}
+}
+
 // A proxy set in ~/.mavenrc carries the lookups of a Maven build, as it
 // carries Maven's (#44).
 func TestMavenrcProxy(t *testing.T) {
@@ -312,7 +395,7 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 		t.Errorf("bin/mvn's rc files: %+v", rc)
 	}
 	rc := mavenrc{config: true}
-	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG, MAVEN_DEBUG_OPTS or JAVA_HOME") {
+	if rc.warn("f", 3); len(rc.warnings) != 1 || !strings.Contains(rc.warnings[0], "sets MAVEN_OPTS, MAVEN_CONFIG, MAVEN_DEBUG_OPTS, JAVA_HOME or MAVEN_BASEDIR") {
 		t.Errorf("warnings %q", rc.warnings)
 	}
 }
@@ -350,4 +433,23 @@ func TestJARWrapperRCAndCommand(t *testing.T) {
 			}
 		}
 	})
+}
+
+// MAVEN_BASEDIR set in ~/.mavenrc names the folder whose .mvn Maven 3
+// reads, over the process environment's (#155).
+func TestMavenrcBaseDir(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc is read on Unix")
+	}
+	old := mavenrcSystemFiles
+	t.Cleanup(func() { mavenrcSystemFiles = old })
+	mavenrcSystemFiles = func(string) []string { return nil }
+	dir, home, fromRC, fromEnv := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir()
+	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_BASEDIR=" + fromRC + "\n"})
+	base := func(k string) string { return map[string]string{"HOME": home, "MAVEN_BASEDIR": fromEnv}[k] }
+	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
+	env.version = "3.9.16"
+	if got := env.baseDir(dir); got != fromRC {
+		t.Errorf("got %q, want %q", got, fromRC)
+	}
 }

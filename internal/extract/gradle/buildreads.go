@@ -93,7 +93,8 @@ var includeBuildRead = regexp.MustCompile(`\bincludeBuild\s*\(?\s*(?:file\s*\(\s
 // each build (its own, as Gradle reads them) and of the Gradle user home,
 // the systemProp. entries of the main build's and the user home's, from
 // ORG_GRADLE_PROJECT_<name>, and from the -D options of GRADLE_OPTS,
-// JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and org.gradle.jvmargs.
+// JAVA_OPTS, JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS,
+// org.gradle.jvmargs and _JAVA_OPTIONS.
 // A value that holds no secret, such as a version number, is left out
 // (extract.MaskValues).
 func maskBuildReads(root string, builds ...string) {
@@ -209,14 +210,19 @@ func maskBuildReads(root string, builds ...string) {
 	// gradle.properties, the user home's winning, as in Gradle.
 	rootValues := propertyFile(filepath.Join(root, "gradle.properties"))
 	maps.Copy(rootValues, homeValues)
+	// The JVM's options, _JAVA_OPTIONS after its command line; then what
+	// Gradle sets once it runs, over them: org.gradle.jvmargs and
+	// systemProp.* (checked with Gradle 9.9.4) (#142, #158).
 	sysProps, _ := extract.LauncherProperties(os.LookupEnv)
+	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS")} {
+		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
+	}
+	extract.AddJavaOptions(sysProps, os.LookupEnv)
+	extract.SystemProperties(sysProps, extract.JVMOptions(rootValues["org.gradle.jvmargs"]))
 	for k, v := range rootValues {
 		if name, ok := strings.CutPrefix(k, "systemProp."); ok {
 			sysProps[name] = v
 		}
-	}
-	for _, opts := range []string{os.Getenv("JAVA_OPTS"), os.Getenv("GRADLE_OPTS"), rootValues["org.gradle.jvmargs"]} {
-		extract.SystemProperties(sysProps, extract.JVMOptions(opts))
 	}
 	extract.MaskReadValues(env, props, sysProps)
 	// -Dorg.gradle.project.<name> in GRADLE_OPTS and the like sets the

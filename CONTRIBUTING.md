@@ -64,8 +64,10 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   scala-cli would cache the local test servers' responses in coursier's
   cache (the JVM takes `user.home` from the system user, not `$HOME`), so
   the packages that run them call `testcache.Run` in their `TestMain`. It
-  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache` and
-  sbt's Maven local repository (`-Dmaven.repo.local`) last in `SBT_OPTS`
+  sets `COURSIER_CACHE` and `COURSIER_ARCHIVE_CACHE`, and `-Dsbt.coursier.home`, `-Dcoursier.cache`,
+  sbt's Maven local repository (`-Dmaven.repo.local`) and its boot, Ivy and
+  global folders (`-Dsbt.boot.directory`, `-Dsbt.ivy.home`,
+  `-Dsbt.global.base`, so that sbt takes no lock in `~/.sbt` or `~/.ivy2`) last in `SBT_OPTS`
   (which win over an sbtopts file), to `jvmup-integration-tests/coursier`
   in your user cache folder
   (`~/Library/Caches` on macOS, `~/.cache` on Linux), and leaves those
@@ -80,7 +82,12 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   cannot be locked, each test process uses a private cache in the temp
   folder instead, removed at the end; if that cannot be made either (a temp
   folder with a space: set `TMPDIR`), the integration tests stop rather than
-  use your cache. A `COURSIER_CACHE` you set is replaced for the run. Tests that run Maven
+  use your cache. A `COURSIER_CACHE` you set is replaced for the run.
+  Maven gets a user home of each test process's own in the temp folder,
+  removed at the end: `-Duser.home` and `-Dmaven.repo.local` last in
+  `MAVEN_OPTS` (yours are left out) and `MAVEN_USER_HOME` for `./mvnw`, so
+  Maven reads no `~/.m2/settings.xml` of yours and downloads its plugins
+  afresh each run, as on CI, without touching `~/.m2`. Tests that run Maven
   against a test repository give it a local repository of their own (a
   `mvnw` in the build passes it to your Maven on its command line), and the
   tests that run Mill (jvmup itself starts no Mill daemon; tests that run

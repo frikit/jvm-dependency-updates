@@ -204,7 +204,7 @@ func (b *bazelSetup) archiveNetrcStop() string {
 
 // bazelEnvNames are the variables of the repository rule that jvmup reads.
 var bazelEnvNames = []string{"HOME", "USERPROFILE", "NETRC", "http_proxy", "HTTP_PROXY", "https_proxy", "HTTPS_PROXY", "no_proxy", "NO_PROXY",
-	"COURSIER_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS",
+	"COURSIER_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "COURSIER_MIRRORS",
 	"COURSIER_EXTRA_MIRRORS", "COURSIER_MAVEN_SETTINGS", "CS_MAVEN_HOME", "MAVEN_HOME", "SCALA_CLI_CONFIG", "XDG_CONFIG_HOME",
 	"XDG_DATA_HOME", "APPDATA", "LOCALAPPDATA"}
 
@@ -1455,39 +1455,41 @@ func rjeProxyProperties(props map[string]jvmProperty, lookupEnv func(string) (st
 	return nil
 }
 
-// hideRJEProxyHost puts the variable's whole value in place of a proxy host
-// that rjeProxyProperties made of it, when that host, or its port, is a
-// part of the user or password: requests then fail with a message that
-// shows neither (proxyDef.unusable). A password with a / may give the port
-// its first digits, and before 2.9 the host is the user (#115).
+// hideRJEProxyHost hides what rjeProxyProperties took from the user or
+// password of a proxy variable. A password with a / may give the port its
+// first characters, and before 2.9 the host is the user (#115). The host and
+// port as written are those after the last @. Another host is replaced by the
+// variable's whole value, so that requests fail with a message that shows
+// nothing of it (proxyDef.unusable). Another port that the JVM reads as a
+// number (jvmInteger, also hexadecimal) is marked (cutProxyPort), as
+// _JAVA_OPTIONS or coursier's settings.xml proxy may still give another host
+// and leave the port as it is (#158); no other port is used or shown.
 func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (string, bool)) {
 	const suffix = ", through rules_jvm_external"
 	for _, scheme := range []string{"http", "https"} {
-		host, port := props[scheme+".proxyHost"], props[scheme+".proxyPort"]
-		name, ok := strings.CutSuffix(host.source, suffix)
-		if !ok {
-			continue
-		}
-		raw, _ := lookupEnv(name)
-		n := -1
-		if port.source == host.source {
-			digits := port.value
-			if i := strings.IndexAny(digits, "/?#"); i >= 0 {
-				digits = digits[:i]
-			}
-			if p, err := strconv.Atoi(digits); err == nil {
-				n = p
-			}
-		}
-		if n == -1 {
-			// A port that is no number is not used: only the host counts.
-			after, _, _ := strings.Cut(raw[strings.LastIndexByte(raw, '@')+1:], ":")
-			if !strings.Contains(raw, "@") || after == host.value {
+		for _, key := range []string{scheme + ".proxyHost", scheme + ".proxyPort"} {
+			p := props[key]
+			name, ok := strings.CutSuffix(p.source, suffix)
+			if !ok {
 				continue
 			}
-		}
-		if proxyURLCut(raw, host.value, n) {
-			props[scheme+".proxyHost"] = jvmProperty{raw, host.source}
+			raw, _ := lookupEnv(name)
+			at := strings.LastIndexByte(raw, '@')
+			if at < 0 {
+				continue
+			}
+			authority := raw[at+1:]
+			if i := strings.IndexAny(authority, "/?#"); i >= 0 {
+				authority = authority[:i]
+			}
+			host, port, _ := strings.Cut(authority, ":")
+			if key == scheme+".proxyHost" {
+				if p.value != host {
+					props[key] = jvmProperty{raw, p.source}
+				}
+			} else if _, number := jvmInteger(p.value); number && p.value != port {
+				props[key] = jvmProperty{cutProxyPort, p.source}
+			}
 		}
 	}
 }
@@ -1496,10 +1498,10 @@ func hideRJEProxyHost(props map[string]jvmProperty, lookupEnv func(string) (stri
 // resolver finds them:
 //
 //   - coursier (the default): coursier.jar run with java -jar, with
-//     JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, COURSIER_OPTS and the options
+//     JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS, COURSIER_OPTS, the options
 //     rules_jvm_external makes of the proxy variables
-//     (rjeProxyProperties), all from the repository rule's environment
-//     (newBazelSetup); then coursier's proxy setup, from
+//     (rjeProxyProperties) and _JAVA_OPTIONS, which the JVM reads last,
+//     all from the repository rule's environment (newBazelSetup); then coursier's proxy setup, from
 //     rules_jvm_external 5.0, whose coursier 2.1 has it. coursier 2.0
 //     (before 5.0) reads no settings.xml proxy and no scala-cli
 //     configuration, and still answers the proxy with -Dhttp.proxyUser,
@@ -1555,6 +1557,11 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 		return err
 	}
 	hideRJEProxyHost(props, b.lookupEnv)
+	// The JVM reads _JAVA_OPTIONS after the command line, where those
+	// options are (#158).
+	if v := b.coursierGetenv("_JAVA_OPTIONS"); v != "" {
+		addJVMProperties(props, jvmArgs(v), "_JAVA_OPTIONS")
+	}
 	if javaHome := b.coursierJavaHome(); javaHome != "" {
 		addNetProperties(props, javaHome)
 	}
@@ -1756,23 +1763,46 @@ func bazelWhichPath(path, program, goos string) string {
 }
 
 // pinProperties are the Java properties of the JVM that
-// bazel run @maven//:pin starts for the maven and gradle resolvers:
-// JAVA_TOOL_OPTIONS and JDK_JAVA_OPTIONS of the shell that runs it, then
-// (from rules_jvm_external 6.8) the JDK_JAVA_OPTIONS of the repository
-// rule, which it puts on the java command line. The pin script passes
-// that value unquoted to --jvm_flags, so only its first word is a JVM
-// option (a second one stops the pin). Checked with 7.2 through a logging
-// proxy, for both resolvers.
+// bazel run @maven//:pin starts for the maven and gradle resolvers, a
+// later one winning:
+//
+//   - JAVA_TOOL_OPTIONS of the shell that runs it, which the JVM reads
+//     first;
+//   - JDK_JAVA_OPTIONS of that shell, which the java launcher puts before
+//     the command line;
+//   - JVM_FLAGS of that shell, which the java_binary launcher puts first
+//     on the command line, split on white space with quotes kept as they
+//     are (java_stub_template.txt of rules_java 8.14.0 and of Bazel
+//     6.5.0, unquoted ${JVM_FLAGS}; Bazel 8.4.2's Windows launcher splits
+//     it on spaces);
+//   - from rules_jvm_external 6.8, the JDK_JAVA_OPTIONS of the
+//     repository rule, which the pin script puts after them with
+//     --jvm_flags. It passes that value unquoted, so only its first word
+//     is a JVM option (a second one stops the pin). Checked with 7.2
+//     through a logging proxy, for both resolvers;
+//   - _JAVA_OPTIONS of the shell, which the JVM applies after the command
+//     line.
+//
+// The order of the variables and the command line is the JVM's (checked
+// with JDK 21 and 25), and Bazel's client passes _JAVA_OPTIONS on as it
+// passes the other two (blaze.cc in 8.4.2) (#158); JVM_FLAGS and
+// _JAVA_OPTIONS were read in the sources, not run in a pin (#178).
+// JVM_FLAGS lands on the same command line as the repository rule's
+// JDK_JAVA_OPTIONS, which reached the gradle resolver's Gradle too (it runs
+// Gradle through the Tooling API, GradleProject of 7.3). The resolver
+// target's own jvm_flags (none in rules_jvm_external 7.3) are not read.
 func (b *bazelSetup) pinProperties() map[string]jvmProperty {
 	props := map[string]jvmProperty{}
 	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
 		addJVMProperties(props, jvmArgs(os.Getenv(name)), name)
 	}
+	addJVMProperties(props, strings.Fields(os.Getenv("JVM_FLAGS")), "JVM_FLAGS")
 	if !b.before("6.8") {
 		if first := strings.Fields(b.getenv("JDK_JAVA_OPTIONS")); len(first) > 0 {
 			addJVMProperties(props, first[:1], "JDK_JAVA_OPTIONS of the repository rule")
 		}
 	}
+	addJVMProperties(props, jvmArgs(os.Getenv("_JAVA_OPTIONS")), "_JAVA_OPTIONS")
 	return props
 }
 

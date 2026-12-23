@@ -69,6 +69,11 @@ type mavenEnv struct {
 	// base is the process environment under getenv's rc files, nil when
 	// getenv is not read through them (tests).
 	base func(string) string
+	// lookup is the environment Maven's JVM starts with, telling a
+	// variable set empty from one not set, maybe when an rc file may
+	// change it in a way jvmup cannot tell (mavenrcLookupOf); nil in
+	// tests, where getenv stands for it (jvmEnv).
+	lookup func(string) (string, tri)
 	// config is true when a JAR-based Maven wrapper (wrapperMain) runs the
 	// build: its mvnw starts MavenWrapperMain with MAVEN_CONFIG and its own
 	// arguments, so MAVEN_CONFIG is on Maven's command line whatever the
@@ -92,6 +97,18 @@ type mavenEnv struct {
 	// variables they may set in a way jvmup does not read
 	// (mavenrc.doubtful); nil when getenv is not read through them.
 	rc *mavenrc
+}
+
+// jvmEnv is the environment variable name of Maven's JVM and whether it
+// is set (yes, no, or maybe when an rc file may change it): Maven makes one
+// exported empty a property too (checked with Maven 3.8.8 to 4.0.0-rc-7,
+// #168). Without lookup, a variable getenv gives empty is taken as not set.
+func (e mavenEnv) jvmEnv(name string) (string, tri) {
+	if e.lookup != nil {
+		return e.lookup(name)
+	}
+	v := e.getenv(name)
+	return v, triOf(v != "")
 }
 
 // envArgs returns the arguments Maven's launcher puts on Maven's command
@@ -453,7 +470,7 @@ func (e mavenEnv) mavenOptsArgs(dir string) []string {
 
 // addMavenJVMOptions adds to props the -D options .mvn/jvm.config,
 // MAVEN_OPTS and MAVEN_DEBUG_OPTS give the JVM of the Maven that runs the
-// build in dir, named by their source when named is set, in the order its
+// build in dir, named by their source, in the order its
 // launcher puts them on java's command line, so that the later wins, as in
 // java (-Dp=a -Dp=b gives b): the mvn script of Maven 3 puts
 // .mvn/jvm.config first (MAVEN_OPTS="<jvm.config> $MAVEN_OPTS" in 3.10.3),
@@ -465,18 +482,12 @@ func (e mavenEnv) mavenOptsArgs(dir string) []string {
 // rc-7, and maven-wrapper 3.3.2's mvnw and mvnw.cmd), read as MAVEN_OPTS is
 // (#177). The scripts of rc-4 to rc-7 give all three as their eval does
 // (evalScript), which also cuts the lines of .mvn/jvm.config at #.
-func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, named bool) {
-	source := func(s string) string {
-		if named {
-			return s
-		}
-		return ""
-	}
+func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string) {
 	if e.evalsOpts() {
 		m := e.evalScript("", dir)
-		addJVMProperties(props, m.opts.jvmWords(), source("MAVEN_OPTS"))
-		addJVMProperties(props, m.config.jvmWords(), source(fromJVMConfig))
-		addJVMProperties(props, m.debug.jvmWords(), source("MAVEN_DEBUG_OPTS"))
+		addJVMProperties(props, m.opts.jvmWords(), "MAVEN_OPTS")
+		addJVMProperties(props, m.config.jvmWords(), fromJVMConfig)
+		addJVMProperties(props, m.debug.jvmWords(), "MAVEN_DEBUG_OPTS")
 		return
 	}
 	maven4 := !e.config && e.version != "" && version.Compare(e.version, "4.0.0-alpha-1") >= 0
@@ -492,19 +503,19 @@ func (e mavenEnv) addMavenJVMOptions(props map[string]jvmProperty, dir string, n
 			// scripts of Maven 3.8.8, 3.9.9 and 3.10.3 and maven-wrapper
 			// 3.3.2's mvnw, and observed with 3.9.9's under sh and dash
 			// running a java that printed its arguments) (#188).
-			addJVMProperties(props, strings.Fields(text), source(fromJVMConfig))
+			addJVMProperties(props, strings.Fields(text), fromJVMConfig)
 		default:
-			addJVMProperties(props, jvmArgs(text), source(fromJVMConfig))
+			addJVMProperties(props, jvmArgs(text), fromJVMConfig)
 		}
 	}
 	if !maven4 {
 		config()
 	}
-	addJVMProperties(props, e.mavenOptsArgs(dir), source("MAVEN_OPTS"))
+	addJVMProperties(props, e.mavenOptsArgs(dir), "MAVEN_OPTS")
 	if maven4 {
 		config()
 	}
-	addJVMProperties(props, jvmArgs(e.shellValue("MAVEN_DEBUG_OPTS")), source("MAVEN_DEBUG_OPTS"))
+	addJVMProperties(props, jvmArgs(e.shellValue("MAVEN_DEBUG_OPTS")), "MAVEN_DEBUG_OPTS")
 }
 
 // evalDefine is a -D option the eval of the mvn script gives Maven's JVM
@@ -879,7 +890,13 @@ func mavenLauncher(dir string, l MavenLauncher, e mavenEnv) string {
 		home, _ = os.UserHomeDir()
 	}
 	env := e
-	env.getenv = e.base
+	env.getenv, env.lookup = e.base, nil
+	if e.lookupEnv != nil {
+		env.lookup = func(name string) (string, tri) {
+			v, set := e.lookupEnv(name)
+			return v, triOf(set)
+		}
+	}
 	if conf := wrapperGlobalSettings(wrapper, home, env); conf != "" {
 		if mvn := filepath.Join(filepath.Dir(filepath.Dir(conf)), "bin", "mvn"); isFile(mvn) {
 			return mvn
@@ -905,6 +922,9 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	if e.base != nil {
 		launcher := mavenLauncher(dir, l, e)
 		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
+		if e.lookupEnv != nil {
+			e.lookup = mavenrcLookupOf(e.lookupEnv, e.goos, launcher)
+		}
 		if e.goos == "windows" || e.config {
 			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2), and
 			// mvn.cmd and mvnw.cmd call the batch files: the lines jvmup
@@ -942,7 +962,8 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 
 // defaultMavenEnv is the environment of the Maven that runs: its rc files
 // (readMavenrc) over the process environment.
-var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv}
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv,
+	lookup: mavenrcLookupOf(os.LookupEnv, runtime.GOOS, "")}
 
 // mavenHomeOf is the Maven installation of the build that opts describe,
 // "" when not known.
@@ -1007,17 +1028,20 @@ func javaReadsJDKOptions(javaVersion string) bool {
 // mavenBaseOf is the folder whose .mvn the Maven that runs the build opts
 // describe reads (MavenBaseDir).
 func mavenBaseOf(opts Options) string {
-	return MavenBaseDir(opts.ProjectDir, launcherOf(opts))
+	return MavenBaseDir(opts.ProjectDir, opts.ToolVersion, launcherOf(opts))
 }
 
 // MavenBaseDir is the folder whose .mvn (maven.config, jvm.config,
-// extensions.xml) the Maven that runs the build in dir reads, run as l
-// says (mavenEnv.baseDir), "" without dir.
-func MavenBaseDir(dir string, l MavenLauncher) string {
+// extensions.xml) the Maven of version mavenVersion ("" if not known) that
+// runs the build in dir reads, run as l says (mavenEnv.baseDir), "" without
+// dir.
+func MavenBaseDir(dir, mavenVersion string, l MavenLauncher) string {
 	if dir == "" {
 		return ""
 	}
-	return defaultMavenEnv.forBuild(dir, l).baseDir(dir)
+	env := defaultMavenEnv.forBuild(dir, l)
+	env.version = mavenVersion
+	return env.baseDir(dir)
 }
 
 // MavenSettings says which settings files Maven uses for a build and how
@@ -1210,9 +1234,8 @@ func mavenSettingsFiles(maven bool, dir, home string, env mavenEnv) mavenFiles {
 // mavenSecurityFile returns the settings-security.xml that holds Maven's
 // master password: the settings.security system property, else
 // ~/.m2/settings-security.xml. For a Maven build the property is read from
-// -D options in .mvn/jvm.config and MAVEN_OPTS (in the order the launcher
-// puts them, addMavenJVMOptions), .mvn/maven.config and MAVEN_ARGS (from
-// Maven 3.9), a later source winning and, within one, the last option
+// -D options in the JVM's options (mavenStartProperties), .mvn/maven.config
+// and MAVEN_ARGS (from Maven 3.9), a later source winning and, within one, the last option
 // (checked with Maven 3.10.3). Maven 3.9.2 and later expand
 // ${...} in the value of the -D options of .mvn/maven.config and MAVEN_ARGS
 // as in a settings path (mavenInterpolator), not in a JVM option's
@@ -1226,9 +1249,7 @@ func mavenSecurityFile(maven bool, dir, home string, env mavenEnv) string {
 	if !maven {
 		return file
 	}
-	jvm := map[string]jvmProperty{}
-	env.addMavenJVMOptions(jvm, dir, false)
-	p, ok := jvm["settings.security"]
+	p, ok := mavenStartProperties(dir, env)["settings.security"]
 	property := p.value
 	config, args := mavenConfigFile(dir, env), env.envArgValues(dir)
 	if v, set := defineOption(slices.Concat(config, args), "settings.security"); set {
@@ -1488,9 +1509,12 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 // below the wrapper gets the wrapper's (find_maven_basedir in the mvn
 // scripts of Maven 3.9.9 and 3.10.3 and in maven-wrapper 3.3.2's mvnw and
 // mvnw.cmd; observed with Maven 3.9.9, also under that wrapper from a
-// module) (#97).
+// module) (#97). Maven 4's own mvn ignores MAVEN_BASEDIR, and mvn.cmd and
+// mvnw.cmd take any .mvn entry, also a file (checked with Maven 3.8.8,
+// 3.9.16, 3.10.3 and 4.0.0-rc-7 run in a module; the Windows scripts read
+// only) (#155).
 func (e mavenEnv) baseDir(dir string) string {
-	if e.getenv != nil {
+	if major, _ := mavenMajorMinor(e.version); e.getenv != nil && (e.config || e.version == "" || major < 4) {
 		if v := e.getenv("MAVEN_BASEDIR"); v != "" {
 			if !filepath.IsAbs(v) && dir != "" {
 				v = filepath.Join(dir, v)
@@ -1505,7 +1529,7 @@ func (e mavenEnv) baseDir(dir string) string {
 			start = filepath.Join(dir, start)
 		}
 	}
-	if d := mvnFolder(start); d != "" {
+	if d := mvnEntry(start, e.goos == "windows"); d != "" {
 		return d
 	}
 	return start
@@ -1513,12 +1537,15 @@ func (e mavenEnv) baseDir(dir string) string {
 
 // mvnFolder is the nearest folder at or above dir that has a .mvn folder,
 // "" if none.
-func mvnFolder(dir string) string {
+func mvnFolder(dir string) string { return mvnEntry(dir, false) }
+
+// mvnEntry is mvnFolder; with files, a .mvn of any kind counts.
+func mvnEntry(dir string, files bool) string {
 	if dir == "" {
 		return ""
 	}
 	for d := filepath.Clean(dir); ; {
-		if fi, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && fi.IsDir() {
+		if fi, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && (files || fi.IsDir()) {
 			return d
 		}
 		parent := filepath.Dir(d)
@@ -1579,7 +1606,7 @@ func (e mavenEnv) unreadableConfig(dir string) string {
 // folder (with none Maven stops, and jvmup leaves it as written); then the
 // -D options of .mvn/maven.config and the command line (config and cli,
 // the later winning, themselves expanded); then Maven's system properties:
-// those of its JVM (JAVA_TOOL_OPTIONS, .mvn/jvm.config, MAVEN_OPTS),
+// those of its JVM (mavenStartProperties),
 // maven.multiModuleProjectDirectory (baseDir), user.home and user.dir;
 // then env.* for the environment variables, upper-cased on Windows. A name
 // none of them has stays as written (observed with Maven 3.9.9: env.*, -D
@@ -1597,8 +1624,9 @@ func mavenInterpolator(dir, home string, env mavenEnv, config, cli []string) (ex
 	// The JVM's own, which -D options replace; the launcher's last.
 	system["user.home"] = jvmProperty{value: home}
 	system["user.dir"] = jvmProperty{value: dir}
-	addJVMProperties(system, jvmArgs(env.getenv("JAVA_TOOL_OPTIONS")), "")
-	env.addMavenJVMOptions(system, dir, false)
+	for name, p := range mavenStartProperties(dir, env) {
+		system[name] = p
+	}
 	system["maven.multiModuleProjectDirectory"] = jvmProperty{value: env.baseDir(dir)}
 	user := defines(append(append([]string(nil), config...), cli...))
 	top := topDirectory(dir, cli)
@@ -2023,13 +2051,13 @@ func isFile(p string) bool {
 
 // MavenInvocation is what Maven reads for a build besides the POM files
 // and the settings files: the options of .mvn/maven.config and MAVEN_ARGS,
-// and the JVM system properties of .mvn/jvm.config and MAVEN_OPTS.
+// and the JVM system properties (mavenStartProperties).
 type MavenInvocation struct {
 	// Config are the options of .mvn/maven.config; Args those of
 	// MAVEN_ARGS, which come after them on Maven's command line.
 	Config, Args []string
-	// JVMProperties are the -D options of .mvn/jvm.config and MAVEN_OPTS,
-	// a later one winning.
+	// JVMProperties are the -D options Maven's JVM starts with
+	// (mavenStartProperties), a later one winning.
 	JVMProperties map[string]string
 }
 
@@ -2048,10 +2076,8 @@ func readMavenInvocation(dir string, env mavenEnv) MavenInvocation {
 	var inv MavenInvocation
 	inv.Config = mavenConfigFile(dir, env)
 	inv.Args = env.envArgValues(dir)
-	jvm := map[string]jvmProperty{}
-	env.addMavenJVMOptions(jvm, dir, false)
 	inv.JVMProperties = map[string]string{}
-	for k, v := range jvm {
+	for k, v := range mavenStartProperties(dir, env) {
 		inv.JVMProperties[k] = v.value
 	}
 	return inv

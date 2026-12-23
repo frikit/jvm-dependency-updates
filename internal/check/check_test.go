@@ -536,9 +536,13 @@ type relocatingSource struct {
 	requested []string
 }
 
-func (s *relocatingSource) Relocation(_ context.Context, r model.Repository, g, a, v string) (*metadata.Relocation, error) {
+func (s *relocatingSource) Relocation(_ context.Context, r model.Repository, g, a, v string, parents ...model.Repository) (*metadata.Relocation, error) {
 	s.mu.Lock()
-	s.requested = append(s.requested, r.ID+" "+g+":"+a+":"+v)
+	line := r.ID + " " + g + ":" + a + ":" + v + " parents"
+	for _, p := range parents {
+		line += " " + p.ID
+	}
+	s.requested = append(s.requested, line)
 	s.mu.Unlock()
 	switch {
 	case a == "broken":
@@ -579,9 +583,39 @@ func TestRelocationOfLatest(t *testing.T) {
 		}
 	}
 	slices.Sort(client.requested)
-	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final", "two org.hibernate:hibernate-core:7.4.17.Final"}) {
+	if !reflect.DeepEqual(client.requested, []string{"two g:broken:7.4.17.Final parents one two", "two org.hibernate:hibernate-core:7.4.17.Final parents one two"}) {
 		t.Fatal(client.requested)
 	}
+}
+
+// Gradle looks a parent POM up in every repository of the module whose
+// content filter admits the parent, also one that excludes the dependency
+// (#141): the client gets them all, in order, filters kept.
+func TestRelocationParentsKeepContentFilters(t *testing.T) {
+	deps := model.Repository{ID: "deps", URL: "https://deps.invalid", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "org.hibernate"}}}}
+	parents := model.Repository{ID: "parents", URL: "https://parents.invalid", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "org.hibernate.parents"}}}}
+	client := &parentsSource{source: source(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
+		return []string{"5.6.15.Final", "7.4.17.Final"}, nil
+	})}
+	p := project(model.Dependency{Group: "org.hibernate", Artifact: "hibernate-core", Version: "5.6.15.Final"})
+	p.Modules[0].Repositories = []model.Repository{parents, deps}
+	Run(t.Context(), p, Options{MetadataClient: client})
+	if !reflect.DeepEqual(client.parents, []model.Repository{parents, deps}) || client.repo.Content != nil {
+		t.Fatalf("repository %+v, parents %+v", client.repo, client.parents)
+	}
+}
+
+type parentsSource struct {
+	source
+	repo    model.Repository
+	parents []model.Repository
+}
+
+func (s *parentsSource) Relocation(_ context.Context, r model.Repository, _, _, _ string, parents ...model.Repository) (*metadata.Relocation, error) {
+	s.repo, s.parents = r, parents
+	return nil, nil
 }
 
 func TestFailedRepositories(t *testing.T) {
@@ -722,4 +756,49 @@ func TestModuleStop(t *testing.T) {
 	if p.Modules[0].Dependencies[0].UncheckedReason != "" {
 		t.Errorf("the project changed")
 	}
+}
+
+// A parent is looked for in the repositories the module declares for the
+// result, in order, content filters kept, but not in an Ivy repository.
+// Repositories that differ only in how their credentials are declared, or
+// in their content filters, are different lists.
+func TestParentsOf(t *testing.T) {
+	plain := model.Repository{ID: "plain", URL: "https://plain.invalid/"}
+	filtered := model.Repository{ID: "filtered", URL: "https://filtered.invalid/", Content: &model.RepositoryContent{
+		Include: []model.ContentRule{{Group: "g"}}}}
+	ivy := model.Repository{ID: "ivy", URL: "https://ivy.invalid/", Layout: model.LayoutIvy}
+	other := model.Repository{ID: "other", URL: "https://other.invalid/"}
+	p := parentsOf([]model.Repository{filtered, plain, ivy, plain, other})
+	if !reflect.DeepEqual(p.repos, []model.Repository{filtered, plain, other}) {
+		t.Errorf("got %+v", p.repos)
+	}
+	withUserinfo := plain
+	withUserinfo.URLUserinfo = true
+	withQuery := plain
+	withQuery.QueryCredentials = "token"
+	withFilter := plain
+	withFilter.Content = &model.RepositoryContent{ReleasesOnly: true}
+	otherFilter := plain
+	otherFilter.Content = &model.RepositoryContent{SnapshotsOnly: true}
+	// Rules that would read alike written out without quotes.
+	regex := plain
+	regex.Content = &model.RepositoryContent{Include: []model.ContentRule{{Group: "g|x Artifact:.*", Artifact: "a", Match: model.MatchRegex}}}
+	otherRegex := plain
+	otherRegex.Content = &model.RepositoryContent{Include: []model.ContentRule{{Group: "g|x", Artifact: ".* Artifact:a", Match: model.MatchRegex}}}
+	keys := map[string]bool{}
+	for _, r := range []model.Repository{plain, withUserinfo, withQuery, withFilter, otherFilter, regex, otherRegex} {
+		keys[parentsOf([]model.Repository{r}).key] = true
+	}
+	if len(keys) != 7 {
+		t.Errorf("keys %v", keys)
+	}
+}
+
+// lookupRepos are the repositories of lookups, in order.
+func lookupRepos(lookups []*lookup) []model.Repository {
+	var repos []model.Repository
+	for _, l := range lookups {
+		repos = append(repos, l.repo)
+	}
+	return repos
 }

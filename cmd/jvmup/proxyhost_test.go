@@ -43,7 +43,7 @@ func checkModel(t *testing.T, tool, client, repoURL string) map[string]string {
 // A proxy's host that holds a user and password, or a part of them, is never
 // shown, whatever sets it: the lookups fail with a message that names the
 // setting. The parts of the credentials here all hold Zq9, 99917171 or
-// 40417 (#115).
+// 40417 (#115, #142, #158, #173, #183).
 func TestProxyCredentialsNotShown(t *testing.T) {
 	hosts := []string{
 		"puser:Zq9secret@proxy.example",
@@ -66,6 +66,13 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 		{"ant", "ivy", "ANT_OPTS"}, {"ant", "ivy", "JDK_JAVA_OPTIONS"}, {"ant", "ivy-httpclient", "ANT_OPTS"},
 		{"scripts", "ivy", "JAVA_OPTS"}, {"scripts", "ivy", "JDK_JAVA_OPTIONS"},
 		{"bazel", "", "COURSIER_OPTS"},
+		// JDK_JAVA_OPTIONS for sbt and Gradle, and _JAVA_OPTIONS (#142, #158).
+		{"sbt", "", "JDK_JAVA_OPTIONS"}, {"sbt", "", "_JAVA_OPTIONS"},
+		{"gradle", "", "JDK_JAVA_OPTIONS"}, {"gradle", "", "_JAVA_OPTIONS"},
+		{"mill", "", "_JAVA_OPTIONS"},
+		{"ant", "ivy", "_JAVA_OPTIONS"}, {"ant", "ivy-httpclient", "_JAVA_OPTIONS"},
+		{"scripts", "ivy", "_JAVA_OPTIONS"},
+		{"bazel", "", "_JAVA_OPTIONS"},
 	} {
 		for _, h := range hosts {
 			cases = append(cases, testCase{name: v.tool + " " + v.client + " " + v.variable + " " + h, tool: v.tool, client: v.client,
@@ -85,6 +92,9 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 			testCase{name: "~/.antrc " + h, tool: "ant", client: "ivy", files: map[string]string{".antrc": "ANT_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (ANT_OPTS"},
 			testCase{name: "~/.ant/ant.conf " + h, tool: "ant", client: "ivy", files: map[string]string{".ant/ant.conf": "ANT_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (ANT_OPTS"},
 			testCase{name: "~/.groovy/startup " + h, tool: "scripts", client: "ivy", files: map[string]string{".groovy/startup": "JAVA_OPTS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (JAVA_OPTS"},
+			testCase{name: "Leiningen SOCKS " + h, tool: "leiningen", env: map[string]string{"LEIN_JVM_OPTS": "-DsocksProxyHost=" + h}, want: "the proxy's host from -DsocksProxyHost (LEIN_JVM_OPTS)"},
+			testCase{name: "~/.antrc, _JAVA_OPTIONS " + h, tool: "ant", client: "ivy", files: map[string]string{".antrc": "export _JAVA_OPTIONS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (_JAVA_OPTIONS"},
+			testCase{name: "~/.groovy/startup, _JAVA_OPTIONS " + h, tool: "scripts", client: "ivy", files: map[string]string{".groovy/startup": "export _JAVA_OPTIONS='-Dhttp.proxyHost=" + h + "'\n"}, want: "the proxy's host from -Dhttp.proxyHost (_JAVA_OPTIONS"},
 			testCase{name: "settings.xml " + h, tool: "maven", files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + h + "</host><port>3128</port></proxy></proxies></settings>"},
 				want: "the proxy's host from settings.xml proxy corp"},
 			testCase{name: "coursier's settings.xml " + h, tool: "mill", files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>" + h + "</host><port>3128</port></proxy></proxies></settings>"},
@@ -100,13 +110,40 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 		"Zq9Secret17/x:y@proxy.example:3128", "Zq9Secret17//x:y@proxy.example:3128",
 	} {
 		cases = append(cases,
+			testCase{name: "Leiningen http_proxy " + u, tool: "leiningen", env: map[string]string{"http_proxy": u}, want: "http_proxy's host is not a host name, or"},
 			testCase{name: "Bazel http_proxy " + u, tool: "bazel", env: map[string]string{"http_proxy": u}},
 			testCase{name: "scala-cli httpProxy.address " + u, tool: "scala-cli", files: map[string]string{"scala-cli.json": `{"httpProxy": {"address": "` + u + `"}}`},
 				env: map[string]string{"SCALA_CLI_CONFIG": "scala-cli.json"}, want: "httpProxy.address "},
 			testCase{name: "environment " + u, tool: "sbt", env: map[string]string{"HTTP_PROXY": u}, want: "from HTTPS_PROXY / HTTP_PROXY"})
 	}
+	// The port of a cut variable stays when another setting gives the
+	// proxy's host (#158).
+	for _, name := range []string{"http_proxy", "HTTP_PROXY"} {
+		for _, u := range []string{"http://puser:40417/x@proxy.example:3128", "http://puser:99917171/x@proxy.example:3128", "http://puser:40417/x@", "http://puser:40417/x@:3128",
+			// Hexadecimal, as the JVM reads it too: 48879 is 0xBEEF.
+			"http://puser:0xBEEF/x@proxy.example:3128", "http://puser:#BEEF/x@proxy.example:3128", "http://puser:#c0ffee1/x@proxy.example:3128", "http://puser:-0x1F5/x@proxy.example:3128", "http://puser:+40417/x@proxy.example:3128"} {
+			const want = "the proxy's port from -Dhttp.proxyPort ("
+			cases = append(cases,
+				testCase{name: "Bazel " + name + " alone " + u, tool: "bazel", env: map[string]string{name: u}},
+				testCase{name: "Bazel " + name + " and _JAVA_OPTIONS " + u, tool: "bazel", env: map[string]string{name: u, "_JAVA_OPTIONS": "-Dhttp.proxyHost=good.example.invalid"}, want: want},
+				testCase{name: "Bazel " + name + " and settings.xml " + u, tool: "bazel", env: map[string]string{name: u},
+					files: map[string]string{".m2/settings.xml": "<settings><proxies><proxy><id>corp</id><host>good.example.invalid</host></proxy></proxies></settings>"}, want: want})
+		}
+	}
 	for _, h := range hosts {
 		cases = append(cases, testCase{name: "environment " + h, tool: "sbt", env: map[string]string{"HTTP_PROXY": "http://" + strings.TrimPrefix(h, "http://") + "/x@y:3128"}, want: "from HTTPS_PROXY / HTTP_PROXY"})
+	}
+	// The entries of the hosts that go direct which stop Leiningen, or
+	// which jvmup cannot read.
+	for _, e := range []string{
+		"puser:pa(Zq9word@proxy.example:3128", "nuser:Zq9pa++word@h++", "nuser:Zq9pw@h(?<=x)", `nuser:Zq9(a)\1@h`,
+		"http:/user:Zq9pw@host(", "//user:Zq9pw@host(", "http://user:Zq9pw@host(", "Zq9token@host(", "h(?token=Zq9secret",
+		"localhost,user:Zq9pw@h(?<=x)", "user:pa(Zq9,w0rd@h", "user:pa(Zq9|w0rd@h", "user:pa,Zq9++,rd@h", "localhost|user:Zq9pw(@h",
+		"user%3AZq9pw%40h(",
+	} {
+		for _, name := range []string{"no_proxy", "http_no_proxy"} {
+			cases = append(cases, testCase{name: "Leiningen " + name + " " + e, tool: "leiningen", env: map[string]string{"http_proxy": "http://127.0.0.1:1", name: e}, want: name})
+		}
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -138,7 +175,7 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 			for format, out := range checkModel(t, tc.tool, tc.client, "http://repo.example.invalid/m2") {
 				// The temporary folder has the test's name.
 				out = strings.ReplaceAll(out, filepath.Base(filepath.Dir(home)), "home")
-				for _, secret := range []string{"Zq9", "99917171", "40417"} {
+				for _, secret := range []string{"Zq9", "99917171", "40417", "48879", "BEEF", "c0ffee1", "0x1F5"} {
 					if strings.Contains(out, secret) {
 						t.Errorf("%s shows %s:\n%s", format, secret, out)
 					}

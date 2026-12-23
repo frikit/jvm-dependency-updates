@@ -77,7 +77,8 @@ func TestUse(t *testing.T) {
 	if env["COURSIER_ARCHIVE_CACHE"] != filepath.Join(home, "arc") {
 		t.Errorf("COURSIER_ARCHIVE_CACHE %q", env["COURSIER_ARCHIVE_CACHE"])
 	}
-	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache+" -Dmaven.repo.local="+filepath.Join(home, "m2") ||
+	sbtPins := " -Dsbt.boot.directory=" + filepath.Join(home, "sbt-boot") + " -Dsbt.ivy.home=" + filepath.Join(home, "ivy2") + " -Dsbt.global.base=" + filepath.Join(home, "sbt-global")
+	if env["COURSIER_CACHE"] != cache || env["SBT_OPTS"] != "-Xmx1g -Dsbt.coursier.home="+home+" -Dcoursier.cache="+cache+" -Dmaven.repo.local="+filepath.Join(home, "m2")+sbtPins ||
 		env["GRADLE_OPTS"] != "-Dorg.gradle.daemon=false" || env["MILL_SERVER_TIMEOUT_MILLIS"] != "60000" {
 		t.Fatalf("env %v", env)
 	}
@@ -106,6 +107,32 @@ func TestUse(t *testing.T) {
 		if exists(filepath.Join(cache, filepath.FromSlash(p))) == prunes {
 			t.Errorf("%s: kept %v on %s", p, !prunes, runtime.GOOS)
 		}
+	}
+}
+
+// Maven gets a user home and local repository of the process's own, in
+// MAVEN_OPTS over the developer's, and ./mvnw a MAVEN_USER_HOME there; the
+// folder is removed at the end (#141).
+func TestUsePinsMaven(t *testing.T) {
+	root := plainDir(t)
+	env := map[string]string{"MAVEN_OPTS": `-Xmx1g -Duser.home=/home/dev "-Dmaven.repo.local=/home/dev/repo"`, "MAVEN_USER_HOME": "/home/dev/.m2",
+		"_JAVA_OPTIONS": "-Xss2m -Duser.home=/home/dev", "MAVEN_ARGS": "-B -Dmaven.repo.local=/home/dev/.m2/repository -Dx=1"}
+	get, set := fakeEnv(env)
+	done := ok(use(root, runtime.GOOS, get, set, noSbt))
+	m2 := env["MAVEN_USER_HOME"]
+	dir := filepath.Dir(m2)
+	if filepath.Base(m2) != ".m2" || !strings.HasPrefix(filepath.Base(dir), "jvmup-maven-") || !exists(dir) ||
+		env["MAVEN_OPTS"] != "-Xmx1g -Duser.home="+dir+" -Dmaven.repo.local="+filepath.Join(m2, "repository") {
+		t.Fatalf("env %v", env)
+	}
+	// _JAVA_OPTIONS and MAVEN_ARGS would win over MAVEN_OPTS, ~/.mavenrc
+	// would set them again.
+	if env["_JAVA_OPTIONS"] != "-Xss2m" || env["MAVEN_ARGS"] != "-B -Dx=1" || env["MAVEN_SKIP_RC"] != "1" {
+		t.Errorf("env %v", env)
+	}
+	done()
+	if exists(dir) {
+		t.Errorf("%s left behind", dir)
 	}
 }
 
@@ -248,6 +275,14 @@ func TestPrivateCache(t *testing.T) {
 			}
 			return root
 		},
+		"Ivy home link": func(t *testing.T) string {
+			root := plainDir(t)
+			mkdirs(t, filepath.Join(root, "coursier"))
+			if err := os.Symlink(mine, filepath.Join(root, "coursier", "ivy2")); err != nil {
+				t.Skip("no symbolic links:", err)
+			}
+			return root
+		},
 		"link": func(t *testing.T) string {
 			root := plainDir(t)
 			mkdirs(t, filepath.Join(root, "coursier", "cache"))
@@ -347,7 +382,8 @@ func TestPinSbtWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	look := func(name string) (string, error) { return filepath.Join(sbtHome, "bin", name), nil }
-	pin := " -Dsbt.coursier.home=/h -Dcoursier.cache=" + filepath.Join("/h", "cache") + " -Dmaven.repo.local=" + filepath.Join("/h", "m2")
+	pin := " -Dsbt.coursier.home=/h -Dcoursier.cache=" + filepath.Join("/h", "cache") + " -Dmaven.repo.local=" + filepath.Join("/h", "m2") +
+		" -Dsbt.boot.directory=" + filepath.Join("/h", "sbt-boot") + " -Dsbt.ivy.home=" + filepath.Join("/h", "ivy2") + " -Dsbt.global.base=" + filepath.Join("/h", "sbt-global")
 	otherHome := t.TempDir()
 	mkdirs(t, filepath.Join(otherHome, "conf"))
 	if err := os.WriteFile(filepath.Join(otherHome, "conf", "sbtconfig.txt"), []byte("-Dfrom=sbt_home\n"), 0o644); err != nil {
@@ -359,6 +395,8 @@ func TestPinSbtWindows(t *testing.T) {
 		{"windows", "-Dx=1", "", "-Dx=1" + pin},
 		{"linux", "", "", pin[1:]},
 		{"linux", "-Dsbt.coursier.home=/mine -Xmx1g", "", "-Xmx1g" + pin},
+		// The developer's own boot, Ivy and global folders go (#155).
+		{"linux", "-Dsbt.boot.directory=/mine/boot -Dsbt.ivy.home=/mine/ivy -Xmx1g -Dsbt.global.base=/mine/g", "", "-Xmx1g" + pin},
 	} {
 		env := map[string]string{"SBT_OPTS": tc.opts, "SBT_HOME": tc.sbtHome}
 		get, set := fakeEnv(env)

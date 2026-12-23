@@ -90,6 +90,16 @@ type BuildConfig struct {
 	// as mvn -v said it (java.version: "1.8.0_402", "21.0.5"), "" when
 	// not known. Java 8 ignores JDK_JAVA_OPTIONS.
 	MavenJavaVersion string
+	// MavenSystemProperties are system properties of the JVM the Maven
+	// build ran in, as far as mvn -v shows them exactly (java.version,
+	// java.vendor, java.home, maven.version, maven.home, os.name,
+	// os.version, os.arch), the specification and class versions that
+	// follow from java.version, and the separators of the system it ran
+	// on; when the wrapper named
+	// the version and mvn -v did not run, that version and what JAVA_HOME
+	// tells. Nil when not known. Placeholders in a dependency's POM are
+	// filled from them.
+	MavenSystemProperties JVMProperties
 	// RulesJVMExternal is the rules_jvm_external version a Bazel build
 	// names in MODULE.bazel or WORKSPACE, "" when it is not known. It
 	// decides the proxies and mirrors of the lookups. BazelResolvers names,
@@ -432,6 +442,14 @@ const (
 	// the credentials keyed to it with this client (Credential.Client),
 	// on the first request, and coursier's own; not the build's others.
 	ClientScalafmtDynamic = "scalafmt-dynamic"
+	// ClientJBang and ClientKotlinScript mark, in a scripts build, the
+	// repositories that JBang and Kotlin's script runner read. Both read
+	// them as the tool's usual client does (maven-resolver over Apache
+	// HttpClient), but in JVMs of their own, which their launchers start
+	// with options of their own (JBANG_JAVA_OPTIONS, kotlinc's
+	// JAVA_OPTS) that may name a SOCKS proxy.
+	ClientJBang        = "jbang"
+	ClientKotlinScript = "kotlin-script"
 )
 
 // ReadByIvy reports whether the build tool reads the repository through
@@ -452,6 +470,14 @@ type RepositoryContent struct {
 	// repository; SnapshotsOnly only versions ending in -SNAPSHOT.
 	ReleasesOnly  bool `json:"releasesOnly,omitempty"`
 	SnapshotsOnly bool `json:"snapshotsOnly,omitempty"`
+	// Versioned are the modules for which a rule of the build also names
+	// a version (Gradle's includeVersion, excludeVersion and their like),
+	// which the model does not express. Their declarations are unchecked;
+	// a parent POM of theirs is not asked for here (Undecided).
+	Versioned []ContentRule `json:"versioned,omitempty"`
+	// Limits name what else the build's filter depends on
+	// ("configurations", "attributes"): no parent POM is asked for here.
+	Limits []string `json:"limits,omitempty"`
 }
 
 // ContentRule matches modules by group and, optionally, artifact (Gradle's

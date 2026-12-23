@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // The static reader is the fallback for a build Maven cannot load, for
@@ -67,12 +68,65 @@ type buildCtx struct {
 	dir      string // the project's directory; "" for a repository POM
 	external bool
 	// user are the user properties profile activation sees: the active
-	// settings profiles' properties, -D, and the project's packaging.
+	// settings profiles' properties, -D, and the project's packaging with
+	// Maven 3.9 and later (packagingProperty).
 	user properties
 	// settings are the active settings.xml profiles, which Maven adds to
 	// the project's own POM.
 	settings []settingsProfile
 	key      string
+	// packaging is the project's packaging; undecidedPackaging is it too
+	// when the Maven version is not known and -D sets no packaging
+	// (packagingProperty).
+	packaging, undecidedPackaging string
+}
+
+// packagingUse is how a Maven version gives profile activation a
+// project's packaging as a user property when -D sets none.
+type packagingUse int
+
+const (
+	// noPackaging: none (Maven 3.8).
+	noPackaging packagingUse = iota
+	// packagingOverSettings: the packaging, over a packaging property of
+	// an active settings.xml profile (Maven 3.9 and 3.10).
+	packagingOverSettings
+	// packagingUnderSettings: the packaging when no active settings.xml
+	// profile sets one (Maven 4).
+	packagingUnderSettings
+)
+
+// packagingProperty reports how the Maven that runs the build, of version
+// mavenVersion, makes a project's packaging a user property when -D sets
+// none: for profile activation (activation), also in the parents' and the
+// settings.xml profiles, and for ${packaging} (interpolation, Maven 3.9 and
+// 3.10), where it then wins over a property of that name (checked with
+// Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and 4.0.0-rc-7, #178). known
+// is false when the version is not known.
+func packagingProperty(mavenVersion string) (activation packagingUse, interpolation, known bool) {
+	if mavenVersion == "" {
+		return noPackaging, false, false
+	}
+	if version.Compare(mavenVersion, "3.9.0") < 0 {
+		return noPackaging, false, true
+	}
+	major, _, _ := strings.Cut(mavenVersion, ".")
+	if version.Compare(major, "4") >= 0 {
+		return packagingUnderSettings, false, true
+	}
+	return packagingOverSettings, true, true
+}
+
+// packagingUser returns user, the user properties profile activation sees
+// with the active settings.xml profiles' properties, as the Maven version
+// that uses the packaging as use adds packaging to them, unless -D sets
+// one (set).
+func packagingUser(user properties, packaging string, use packagingUse, set bool) properties {
+	_, fromSettings := user["packaging"]
+	if set || use == noPackaging || use == packagingUnderSettings && fromSettings {
+		return user
+	}
+	return layer(user, properties{"packaging": packaging})
 }
 
 // staticPOM is one POM file read without Maven, in one build context, with
@@ -229,17 +283,23 @@ func (r *staticReader) project(path string) (*staticPOM, error) {
 		return nil, err
 	}
 	dir := filepath.Dir(path)
-	// Maven adds the packaging to the user properties when they lack it.
-	user := layer(properties{"packaging": raw.packaging}, r.s.user)
+	// Maven 3.9 and later add the packaging to the user properties when
+	// they lack it (packagingProperty).
+	_, set := r.s.user["packaging"]
+	use, _, known := packagingProperty(r.s.mavenVersion)
+	user, undecided := packagingUser(r.s.user, raw.packaging, use, set), ""
+	if !known && !set {
+		undecided = raw.packaging
+	}
 	ids := make([]string, len(r.s.settingsProfiles))
 	acts := make([]*activation, len(r.s.settingsProfiles))
 	for i, p := range r.s.settingsProfiles {
 		ids[i], acts[i] = p.ID, p.Activation
 	}
-	ac := activationContext{s: r.s, user: user, dir: dir}
+	ac := activationContext{s: r.s, user: user, dir: dir, undecidedPackaging: undecided}
 	active, unevaluated := ac.selectProfiles(ids, acts, false)
 	r.unevaluated(unevaluated, ids, "settings.xml")
-	ctx := buildCtx{dir: dir, key: dir + "\x00" + raw.packaging}
+	ctx := buildCtx{dir: dir, key: dir + "\x00" + raw.packaging, packaging: raw.packaging, undecidedPackaging: undecided}
 	settingsProps := properties{}
 	for _, i := range active {
 		p := r.s.settingsProfiles[i]
@@ -248,7 +308,7 @@ func (r *staticReader) project(path string) (*staticPOM, error) {
 			settingsProps[e.XMLName.Local] = e.Value
 		}
 	}
-	ctx.user = layer(settingsProps, user)
+	ctx.user = packagingUser(layer(settingsProps, r.s.user), raw.packaging, use, set)
 	return r.build(path, ctx, true)
 }
 
@@ -327,7 +387,7 @@ func (r *staticReader) build(path string, ctx buildCtx, top bool) (*staticPOM, e
 	for _, prop := range raw.pom.Properties.Entries {
 		own[prop.XMLName.Local] = strings.TrimSpace(prop.Value)
 	}
-	ac := activationContext{s: r.s, user: ctx.user, dir: ctx.dir, project: own, external: ctx.external}
+	ac := activationContext{s: r.s, user: ctx.user, dir: ctx.dir, project: own, external: ctx.external, undecidedPackaging: ctx.undecidedPackaging}
 	var ids []string
 	var acts []*activation
 	var index []int
@@ -464,7 +524,24 @@ func (r *staticReader) interpolation(p *staticPOM, ctx buildCtx) properties {
 		}
 		user, system, env = safe(user), safe(system), nil
 	}
+	// Maven 3.9 and 3.10 take the project's packaging over the
+	// properties when -D sets none (packagingProperty); with the version
+	// not known, a value of another source that differs leaves
+	// ${packaging} unresolved.
+	undecided := false
+	if _, set := user["packaging"]; !set && !ctx.external && ctx.packaging != "" {
+		switch _, interpolation, known := packagingProperty(r.s.mavenVersion); {
+		case interpolation:
+			user = layer(properties{"packaging": ctx.packaging}, user)
+		case !known:
+			v, ok := layer(env, system, p.rawProps)["packaging"]
+			undecided = ok && v != ctx.packaging
+		}
+	}
 	values := layer(env, system, p.rawProps, user)
+	if undecided {
+		delete(values, "packaging")
+	}
 	raw := p.raw
 	for k, v := range map[string]string{
 		"project.groupId": first(raw.Group, raw.Parent.Group), "project.artifactId": raw.Artifact,

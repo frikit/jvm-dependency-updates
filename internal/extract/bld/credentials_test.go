@@ -105,6 +105,17 @@ func TestCredentials(t *testing.T) {
 			corpURL: "https://opts.example.com/maven",
 		},
 		{
+			// The JVM reads _JAVA_OPTIONS after its command line (#158).
+			name: "system properties win: bld.javaOptions < _JAVA_OPTIONS",
+			files: map[string]string{
+				"local.properties":               "bld.repo.corp=https://local.example.com/maven\nbld.repo.corp.username=local\nbld.repo.corp.password=s3cret-l\n",
+				"lib/bld/bld-wrapper.properties": `bld.javaOptions=-Dbld.repo.corp.password=s3cret-j -Dbld.repo.corp=https://opts.example.com/maven` + "\n",
+			},
+			env:     map[string]string{"_JAVA_OPTIONS": "-Dbld.repo.corp.password=s3cret-late -Dbld.repo.corp=https://late.example.com/maven"},
+			want:    []string{"corp late.example.com local:s3cret-late"},
+			corpURL: "https://late.example.com/maven",
+		},
+		{
 			name:    "a username alone is not sent",
 			files:   map[string]string{"local.properties": "bld.repo.corp=https://corp.example.com/maven\nbld.repo.corp.username=frank\nbld.repo.corp.password=\n"},
 			corpURL: "https://corp.example.com/maven",

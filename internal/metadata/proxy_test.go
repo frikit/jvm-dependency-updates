@@ -7,9 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -117,7 +119,21 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("sbt", "https.proxyPort"); p.value != "1111" {
 		t.Errorf("sbt .sbtopts: %v", p)
 	}
+	// sbt.bat takes SBT_OPTS only when .sbtopts gives no option ("if not
+	// defined _SBT_OPTS if defined SBT_OPTS"), so that .jvmopts' host stays
+	// next to this .sbtopts; without the file SBT_OPTS wins there too (from
+	// the scripts of 1.9.7, 1.12.0 and 2.1.3) (#158).
 	env["SBT_OPTS"] = "-Dhttps.proxyHost=sbtopts.example"
+	want := jvmProperty{"sbtopts.example", "SBT_OPTS"}
+	if runtime.GOOS == "windows" {
+		want = jvmProperty{"jvmopts.example", ".jvmopts"}
+	}
+	if p := get("sbt", "https.proxyHost"); p != want {
+		t.Errorf("SBT_OPTS with .sbtopts: %v, want %v", p, want)
+	}
+	if err := os.Remove(filepath.Join(dir, ".sbtopts")); err != nil {
+		t.Fatal(err)
+	}
 	if p := get("sbt", "https.proxyHost"); p.value != "sbtopts.example" || p.source != "SBT_OPTS" {
 		t.Errorf("SBT_OPTS wins: %v", p)
 	}
@@ -158,7 +174,9 @@ func TestJVMProxyProperties(t *testing.T) {
 	if p := get("bazel", "https.proxyHost"); p.value != "tool.example" || p.source != "JAVA_TOOL_OPTIONS" {
 		t.Errorf("JAVA_TOOL_OPTIONS: %v", p)
 	}
-	if p := jvmProxyProperties("sbt", "", "", getenv)["https.proxyHost"]; p.value != "sbtopts.example" {
+	// sbt's runner puts JAVA_TOOL_OPTIONS on java's command line after
+	// SBT_OPTS (#142).
+	if p := jvmProxyProperties("sbt", "", "", getenv)["https.proxyHost"]; p.value != "tool.example" || p.source != "JAVA_TOOL_OPTIONS" {
 		t.Errorf("no project dir: %v", p)
 	}
 	// Pants runs coursier's native launcher with an empty environment;
@@ -217,6 +235,91 @@ func TestAntJVMProperties(t *testing.T) {
 	}
 	if got := jdkRedirectLimit(props); got != 25 {
 		t.Errorf("redirect limit %d", got)
+	}
+}
+
+// The java launcher puts JDK_JAVA_OPTIONS between JAVA_TOOL_OPTIONS and its
+// command line, and the JVM reads _JAVA_OPTIONS after the command line, so
+// it wins (checked with JDK 21 and 25); Gradle sets org.gradle.jvmargs and
+// systemProp.* once it runs, over all of them, and Maven .mvn/maven.config
+// and MAVEN_ARGS (checked with Gradle 9.9.4 and Maven 3.10.3 through a
+// logging proxy) (#142).
+func TestJavaLauncherVariables(t *testing.T) {
+	dir, home := t.TempDir(), t.TempDir()
+	env := map[string]string{}
+	getenv := func(k string) string { return env[k] }
+	get := func(tool, key string) jvmProperty { return jvmProxyProperties(tool, dir, home, getenv)[key] }
+	tools := []string{"sbt", "gradle", "mill", "ant", "grape"}
+	env["JAVA_TOOL_OPTIONS"] = "-Dhttps.proxyHost=tool.example"
+	env["JDK_JAVA_OPTIONS"] = "-Dhttps.proxyHost=jdk.example -Dhttps.proxyPort=1"
+	for _, tool := range append(tools, "maven", "scripts") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		if got.value != "jdk.example" || got.source != "JDK_JAVA_OPTIONS" {
+			t.Errorf("%s: JDK_JAVA_OPTIONS over JAVA_TOOL_OPTIONS: %v", tool, got)
+		}
+	}
+	// The tools' own options win over JDK_JAVA_OPTIONS, but for sbt,
+	// whose runner (from 1.12.0) puts JAVA_TOOL_OPTIONS and
+	// JDK_JAVA_OPTIONS on java's command line again after SBT_OPTS (from
+	// the scripts) ...
+	own := map[string]string{"sbt": "SBT_OPTS", "gradle": "GRADLE_OPTS", "mill": "JAVA_OPTS", "ant": "ANT_OPTS", "grape": "JAVA_OPTS", "maven": "MAVEN_OPTS"}
+	for _, v := range own {
+		env[v] = "-Dhttps.proxyHost=own.example"
+	}
+	for _, tool := range append(tools, "maven") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		want := "own.example"
+		if tool == "sbt" {
+			want = "jdk.example"
+		}
+		if got.value != want {
+			t.Errorf("%s: %s and JDK_JAVA_OPTIONS: %v, want %s", tool, own[tool], got, want)
+		}
+	}
+	// ... and _JAVA_OPTIONS over them.
+	env["_JAVA_OPTIONS"] = "-Dhttps.proxyHost=late.example"
+	for _, tool := range append(tools, "maven", "scripts") {
+		got := get(tool, "https.proxyHost")
+		if tool == "maven" {
+			got = mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]
+		}
+		if got.value != "late.example" || got.source != "_JAVA_OPTIONS" {
+			t.Errorf("%s: _JAVA_OPTIONS last: %v", tool, got)
+		}
+	}
+	// Native images read none of them.
+	for _, tool := range []string{"scala-cli", "pants", "bleep"} {
+		if p := get(tool, "https.proxyHost"); p.source == "_JAVA_OPTIONS" {
+			t.Errorf("%s: %v", tool, p)
+		}
+	}
+	// Gradle's org.gradle.jvmargs and systemProp.* win over _JAVA_OPTIONS.
+	writeFiles(t, dir, map[string]string{"gradle.properties": "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=2\nsystemProp.https.proxyPort=3\n"})
+	if p := get("gradle", "https.proxyHost"); p.value != "jvmargs.example" {
+		t.Errorf("gradle org.gradle.jvmargs: %v", p)
+	}
+	if p := get("gradle", "https.proxyPort"); p.value != "3" {
+		t.Errorf("gradle systemProp: %v", p)
+	}
+	// Maven's .mvn/maven.config wins over _JAVA_OPTIONS.
+	writeFiles(t, dir, map[string]string{".mvn/maven.config": "-Dhttps.proxyHost=config.example\n"})
+	if p := mavenJVMProperties(dir, mavenEnv{getenv: getenv})["https.proxyHost"]; p.value != "config.example" {
+		t.Errorf("maven .mvn/maven.config: %v", p)
+	}
+	// Gradle's daemon starts with the user.name of the variables every
+	// java launcher reads, not with GRADLE_OPTS'.
+	env["GRADLE_OPTS"] = "-Duser.name=opts"
+	for _, v := range []string{"JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		env[v] += " -Duser.name=" + v
+		if p := get("gradle", "user.name"); p.value != v || p.source != v {
+			t.Errorf("gradle user.name from %s: %v", v, p)
+		}
 	}
 }
 
@@ -356,8 +459,9 @@ func TestGlobalSbtopts(t *testing.T) {
 	env["SBT_HOME"] = sbtHome
 	check("linux", dist)
 
-	// The file is read first, a # comment after white space dropped; the
-	// project's files win over it.
+	// The file is read, a # comment after white space dropped. The runner
+	// reads .sbtopts before it, so the global file wins over .sbtopts, but
+	// sbt.bat reads conf/sbtconfig.txt only without .sbtopts (#158).
 	dir := t.TempDir()
 	props := jvmProxyProperties("sbt", dir, home, getenv)
 	wantHost, wantFile := "dist.example", dist
@@ -368,8 +472,11 @@ func TestGlobalSbtopts(t *testing.T) {
 		t.Errorf("global sbtopts: %v", p)
 	}
 	writeFiles(t, dir, map[string]string{".sbtopts": "-Dhttps.proxyHost=project.example\t# here\n"})
-	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != "project.example" {
-		t.Errorf(".sbtopts wins: %v", p)
+	if runtime.GOOS == "windows" {
+		wantHost = "project.example"
+	}
+	if p := jvmProxyProperties("sbt", dir, home, getenv)["https.proxyHost"]; p.value != wantHost {
+		t.Errorf("with .sbtopts: %v, want %s", p, wantHost)
 	}
 }
 
@@ -654,8 +761,8 @@ func TestBuildProxyProperties(t *testing.T) {
 	}
 }
 
-// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS only and
-// sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
+// Gradle's daemon starts with the user.name of JAVA_TOOL_OPTIONS,
+// JDK_JAVA_OPTIONS and _JAVA_OPTIONS only and sets the one of GRADLE_OPTS, org.gradle.jvmargs or systemProp.user.name
 // later, so the exporter's value is not the JDK's SOCKS user (checked with
 // Gradle 9.9.4 and a SOCKS proxy).
 func TestGradleExportedUserName(t *testing.T) {
@@ -689,6 +796,16 @@ func TestGradleExportedUserName(t *testing.T) {
 	build.ProxyProperties["user.name"] = "tool"
 	if got := user(); got != "tool" {
 		t.Errorf("same value: %s", got)
+	}
+	// JDK_JAVA_OPTIONS and _JAVA_OPTIONS reach the daemon's JVM too, the
+	// latter last (#142).
+	t.Setenv("JDK_JAVA_OPTIONS", "-Duser.name=jdk")
+	if got := user(); got != "jdk" {
+		t.Errorf("JDK_JAVA_OPTIONS: %s", got)
+	}
+	t.Setenv("_JAVA_OPTIONS", "-Duser.name=late")
+	if got := user(); got != "late" {
+		t.Errorf("_JAVA_OPTIONS: %s", got)
 	}
 }
 
@@ -819,6 +936,13 @@ func clearProxyEnv(t *testing.T) {
 	for _, k := range proxyEnvVars {
 		t.Setenv(k, "")
 	}
+	// The launchers' variables that Ant and Groovy read (#127), and the one
+	// every JVM reads last (#142).
+	for _, k := range []string{"ANT_OPTS", "JAVA_OPTS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS"} {
+		t.Setenv(k, "")
+	}
+	// JBang's native binary reads only JBANG_JAVA_OPTIONS (#183).
+	t.Setenv("JBANG_USE_NATIVE", "")
 }
 
 func TestClientUsesBuildProxy(t *testing.T) {
@@ -1349,5 +1473,156 @@ func TestScalaCliJVMPropertiesAsLoaded(t *testing.T) {
 		if got[key] != want {
 			t.Errorf("%s: %v, want %v", key, got[key], want)
 		}
+	}
+}
+
+// The runner's version comes from the init_sbt_version line of the sbt
+// (sbt.bat) on PATH, through one wrapper that execs another script, as
+// Homebrew's bin/sbt does (#158).
+func TestReadSbtRunnerVersion(t *testing.T) {
+	saved := lookPath
+	t.Cleanup(func() { lookPath = saved })
+	dir := t.TempDir()
+	real := filepath.Join(dir, "libexec", "sbt")
+	writeFiles(t, dir, map[string]string{
+		"released/sbt":     "#!/usr/bin/env bash\n\ndeclare init_sbt_version=1.11.7\n",
+		"released/sbt.bat": "@REM sbt launcher script\r\nset init_sbt_version=1.12.0\r\n",
+		"libexec/sbt":      "#!/usr/bin/env bash\ndeclare init_sbt_version=1.9.6\n",
+		"wrapper/sbt":      "#!/bin/bash\nJAVA_HOME=\"${JAVA_HOME:-/opt/jdk}\" exec \"" + filepath.ToSlash(real) + "\"  \"$@\"\n",
+		"loop/sbt":         "#!/bin/bash\nexec \"" + filepath.ToSlash(filepath.Join(dir, "loop", "sbt")) + "\" \"$@\"\n",
+		"relative/sbt":     "#!/bin/bash\nexec \"libexec/sbt\" \"$@\"\n",
+		"source/sbt":       "declare init_sbt_version=_to_be_replaced\n",
+	})
+	for _, tc := range []struct{ folder, goos, want string }{
+		{"released", "linux", "1.11.7"},
+		{"released", "windows", "1.12.0"},
+		{"wrapper", "darwin", "1.9.6"},
+		{"loop", "linux", ""},
+		{"relative", "linux", ""},
+		{"source", "linux", ""},
+		{"missing", "linux", ""},
+	} {
+		lookPath = func(name string) (string, error) {
+			p := filepath.Join(dir, tc.folder, name)
+			if _, err := os.Stat(p); err != nil {
+				return "", err
+			}
+			return p, nil
+		}
+		if got := readSbtRunnerVersion(tc.goos); got != tc.want {
+			t.Errorf("%s on %s: %q, want %q", tc.folder, tc.goos, got, tc.want)
+		}
+	}
+}
+
+// sbt's runner puts JAVA_TOOL_OPTIONS on java's command line again after
+// SBT_OPTS from 1.9.7, and JDK_JAVA_OPTIONS from 1.12.0 (from the scripts
+// of 1.9.6, 1.9.7, 1.11.7 and 1.12.0); _JAVA_OPTIONS wins over all (#158).
+func TestSbtRunnerOrder(t *testing.T) {
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=tool.example -Dhttp.proxyHost=tool.example",
+		"JDK_JAVA_OPTIONS":  "-Dhttps.proxyHost=jdk.example -Dhttp.proxyHost=jdk.example -Dhttp.proxyPort=1",
+		"SBT_OPTS":          "-Dhttps.proxyHost=opts.example -Dhttp.proxyHost=opts.example -Dhttp.proxyPort=2",
+		"_JAVA_OPTIONS":     "-Dhttp.proxyPort=3",
+	}
+	getenv := func(k string) string { return env[k] }
+	for _, tc := range []struct{ runner, https, http, port string }{
+		{"", "jdk.example", "jdk.example", "3"},
+		{"2.1.3", "jdk.example", "jdk.example", "3"},
+		{"1.12.0", "jdk.example", "jdk.example", "3"},
+		{"1.11.7", "tool.example", "tool.example", "3"},
+		{"1.9.7", "tool.example", "tool.example", "3"},
+		{"1.9.6", "opts.example", "opts.example", "3"},
+	} {
+		sbtRunnerVersion = func(string) string { return tc.runner }
+		props := jvmProxyProperties("sbt", t.TempDir(), t.TempDir(), getenv)
+		if got := []string{props["https.proxyHost"].value, props["http.proxyHost"].value, props["http.proxyPort"].value}; !slices.Equal(got, []string{tc.https, tc.http, tc.port}) {
+			t.Errorf("runner %q: %q, want %q", tc.runner, got, []string{tc.https, tc.http, tc.port})
+		}
+	}
+}
+
+// Leiningen's and the Clojure CLI's JVMs take their SOCKS proxy from the
+// java launcher's variables and their scripts' own (#158).
+func TestClojureJVMProperties(t *testing.T) {
+	env := map[string]string{
+		"JAVA_TOOL_OPTIONS": "-DsocksProxyHost=tool.example -DsocksProxyPort=1",
+		"JDK_JAVA_OPTIONS":  "-DsocksProxyHost=jdk.example",
+		"LEIN_JVM_OPTS":     "-Xmx1g  -DsocksProxyHost=lein.example",
+		"CLJ_JVM_OPTS":      "-DsocksProxyHost=clj.example",
+	}
+	getenv := func(k string) string { return env[k] }
+	for tool, want := range map[string]string{"leiningen": "lein.example", "clojure": "clj.example"} {
+		props := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)
+		if p := props["socksProxyHost"]; p.value != want || props["socksProxyPort"].value != "1" {
+			t.Errorf("%s: %v %v, want %s", tool, p, props["socksProxyPort"], want)
+		}
+	}
+	env["_JAVA_OPTIONS"] = "-DsocksProxyHost=late.example"
+	for _, tool := range []string{"leiningen", "clojure"} {
+		if p := jvmProxyProperties(tool, t.TempDir(), t.TempDir(), getenv)["socksProxyHost"]; p.value != "late.example" || p.source != "_JAVA_OPTIONS" {
+			t.Errorf("%s: _JAVA_OPTIONS wins: %v", tool, p)
+		}
+	}
+}
+
+// sbt's runner puts JAVA_OPTS first, with .jvmopts appended, then
+// .sbtopts and SBT_OPTS (from the scripts of 1.9.6, 1.11.7 and 1.12.0);
+// sbt.bat reads SBT_OPTS only without .sbtopts (#158).
+func TestSbtOptionsOrder(t *testing.T) {
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	sbtRunnerVersion = func(string) string { return "" }
+	env := map[string]string{"JAVA_OPTS": "-Da=javaopts -Db=javaopts -Dc=javaopts"}
+	getenv := func(k string) string { return env[k] }
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".jvmopts": "-Db=jvmopts -Dc=jvmopts\n"})
+	props := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)
+	if got := props["a"].value + " " + props["b"].value; got != "javaopts jvmopts" {
+		t.Errorf(".jvmopts over JAVA_OPTS: %q", got)
+	}
+	writeFiles(t, dir, map[string]string{".sbtopts": "-J-Dc=sbtopts\n"})
+	env["SBT_OPTS"] = "-Dc=sbtoptsenv"
+	want := "sbtoptsenv"
+	if runtime.GOOS == "windows" {
+		want = "sbtopts"
+	}
+	if got := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)["c"].value; got != want {
+		t.Errorf("SBT_OPTS and .sbtopts: %q, want %q", got, want)
+	}
+}
+
+// sbt.bat takes the first word of each line of .jvmopts and .sbtopts, as
+// its bare for /F does, skipping ";" and "#" lines (from the scripts of
+// 1.9.7, 1.10.0, 1.11.7, 1.12.0 and 2.1.3; not run on Windows) (#183).
+func TestSbtBatWords(t *testing.T) {
+	data := "-Da=1 -Db=2\r\n\t -Dc=3\t-Dd=4\n\n   \n#-De=5\n  # -Df=6\n;-Dg=7\n-Dh=8 # x\n-J-Di=9"
+	want := []string{"-Da=1", "-Dc=3", "-Dh=8", "-J-Di=9"}
+	if got := sbtBatWords([]byte(data)); !slices.Equal(got, want) {
+		t.Errorf("words %q, want %q", got, want)
+	}
+	if got := sbtBatWords([]byte("# only\n\n")); got != nil {
+		t.Errorf("words %q, want none", got)
+	}
+}
+
+// On Windows a .sbtopts without an option leaves SBT_OPTS in use, and only
+// the first word of a .jvmopts line is read (#183).
+func TestSbtBatOptionFiles(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("sbt.bat runs on Windows")
+	}
+	saved := sbtRunnerVersion
+	t.Cleanup(func() { sbtRunnerVersion = saved })
+	sbtRunnerVersion = func(string) string { return "" }
+	env := map[string]string{"SBT_OPTS": "-Dc=sbtoptsenv"}
+	getenv := func(k string) string { return env[k] }
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".jvmopts": "-Da=jvmopts -Db=jvmopts\n", ".sbtopts": "# -Dc=sbtopts\n"})
+	props := jvmProxyProperties("sbt", dir, t.TempDir(), getenv)
+	if props["a"].value != "jvmopts" || props["b"].value != "" || props["c"].value != "sbtoptsenv" {
+		t.Errorf("properties %+v", props)
 	}
 }

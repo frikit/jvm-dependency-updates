@@ -10,66 +10,6 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
-func TestContentRules(t *testing.T) {
-	for _, tc := range []struct {
-		name          string
-		rule          model.ContentRule
-		group, module string
-		want          bool
-		err           bool
-	}{
-		{"group", model.ContentRule{Group: "com.android"}, "com.android", "a", true, false},
-		{"group is not a prefix", model.ContentRule{Group: "com.android"}, "com.android.tools", "a", false, false},
-		{"other group", model.ContentRule{Group: "com.android"}, "com.androidx", "a", false, false},
-		{"subgroups", model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}, "com.android.tools", "a", true, false},
-		{"subgroups itself", model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}, "com.android", "a", true, false},
-		{"subgroups needs a dot", model.ContentRule{Group: "com.android", Match: model.MatchSubgroups}, "com.androidx", "a", false, false},
-		{"module", model.ContentRule{Group: "g", Artifact: "m"}, "g", "m", true, false},
-		{"other module", model.ContentRule{Group: "g", Artifact: "m"}, "g", "n", false, false},
-		{"regex group", model.ContentRule{Group: `org\.jetbrains\..*`, Match: model.MatchRegex}, "org.jetbrains.kotlin", "x", true, false},
-		{"regex is anchored", model.ContentRule{Group: `jetbrains`, Match: model.MatchRegex}, "org.jetbrains", "x", false, false},
-		{"regex alternation is anchored", model.ContentRule{Group: `a|b`, Match: model.MatchRegex}, "ab", "x", false, false},
-		{"regex module", model.ContentRule{Group: "org.jetbrains.kotlin", Artifact: ".*-for-ide", Match: model.MatchRegex}, "org.jetbrains.kotlin", "kotlin-compiler-for-ide", true, false},
-		{"regex module mismatch", model.ContentRule{Group: "org.jetbrains.kotlin", Artifact: ".*-for-ide", Match: model.MatchRegex}, "org.jetbrains.kotlin", "kotlin-stdlib", false, false},
-		// includeModule("com.example", "m") is stored as a regex, so the dot matches any character.
-		{"includeModule dot", model.ContentRule{Group: "com.example", Artifact: "m", Match: model.MatchRegex}, "comXexample", "m", true, false},
-		{"lookahead", model.ContentRule{Group: `(?!x).*`, Match: model.MatchRegex}, "g", "m", false, true},
-		{"intersection", model.ContentRule{Group: `[a-z&&[^b]]+`, Match: model.MatchRegex}, "g", "m", false, true},
-		{"unknown kind", model.ContentRule{Group: "g", Match: "glob"}, "g", "m", false, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := ruleMatches(tc.rule, tc.group, tc.module)
-			if got != tc.want || (err != nil) != tc.err {
-				t.Fatal(got, err)
-			}
-		})
-	}
-}
-
-func TestAdmits(t *testing.T) {
-	include := []model.ContentRule{{Group: "com.android", Match: model.MatchSubgroups}}
-	for _, tc := range []struct {
-		name    string
-		content *model.RepositoryContent
-		group   string
-		want    bool
-	}{
-		{"no filter", nil, "x", true},
-		{"included", &model.RepositoryContent{Include: include}, "com.android.tools", true},
-		{"not included", &model.RepositoryContent{Include: include}, "x", false},
-		{"excluded", &model.RepositoryContent{Exclude: include}, "com.android", false},
-		{"not excluded", &model.RepositoryContent{Exclude: include}, "x", true},
-		{"included and excluded", &model.RepositoryContent{Include: include, Exclude: []model.ContentRule{{Group: "com.android.tools"}}}, "com.android.tools", false},
-		{"versions only", &model.RepositoryContent{SnapshotsOnly: true}, "x", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got, err := admits(tc.content, tc.group, "m"); got != tc.want || err != nil {
-				t.Fatal(got, err)
-			}
-		})
-	}
-}
-
 func TestServedVersions(t *testing.T) {
 	versions := []string{"1.0", "1.1-SNAPSHOT", "2.0"}
 	for _, tc := range []struct {

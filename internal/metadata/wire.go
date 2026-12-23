@@ -355,7 +355,11 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// while JBang sends the server's (observed with Leiningen 2.13.1,
 		// Clojure CLI 1.12.8.1686 and JBang 0.145.0).
 		// Ivy (Groovy Grape) is the exporter's to mark (forRepository).
-		w.basic, w.header = latin1Bytes, httpcoreBytes
+		// Their proxies' credentials go in ISO-8859-1 too (observed with
+		// JBang 0.145.0, Kotlin 2.5.0 and the Clojure CLI 1.12.8.1686
+		// through settings.xml proxies, Leiningen 2.13.1 through
+		// http_proxy: € goes as ?) (#142, #158).
+		w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 		w.userinfoFirst = tool != "scripts"
 		// The userinfo goes only after a 401 with a Basic challenge
 		// (observed with the same versions): Apache HttpClient answers a
@@ -703,6 +707,14 @@ func (w wire) basicUTF8(challenges []string, h2 bool) bool {
 	}
 	c, ok := firstBasic(challenges)
 	return ok && strings.EqualFold(c.Params["charset"], "UTF-8")
+}
+
+// proxyAsksUTF8 reports whether a proxy's 407 asks for UTF-8 credentials
+// and the tool follows that (proxyChallenge): its Basic challenge, as the
+// tool reads it, has charset="UTF-8" (basicUTF8). h2 is as for
+// asksForBasic; w is forProxy's.
+func (w wire) proxyAsksUTF8(challenges []string, h2 bool) bool {
+	return w.proxyChallenge && w.basicUTF8(challenges, h2)
 }
 
 func (w wire) unsendable(name string, cred server) error {

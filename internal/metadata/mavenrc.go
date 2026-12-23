@@ -156,9 +156,14 @@ type mavenrc struct {
 	// (file, line and why), "" when every file was read through.
 	unknown string
 	// read are the variables taken from the files, and tool the launcher
-	// they are for: nil and "" for Maven's (names); Ant's (readAntrc).
+	// they are for: nil and "" for Maven's (names); Ant's and Groovy's
+	// (readLauncherRC).
 	read []string
 	tool string
+	// exported are the variables a shell rc file exports (export NAME or
+	// export NAME=value): with those the process environment already has,
+	// they reach the programs the script then runs (mavenrcLookupOf).
+	exported map[string]bool
 	// maybe are the variables a line jvmup does not read may set (an
 	// assignment it cannot evaluate, one in a condition, read P, export
 	// P=`cat f`), or that a line it reads sets from one of them; any is set
@@ -188,6 +193,21 @@ type mavenrc struct {
 	// in order: a line that runs at another time (a function body, a
 	// loop) may read any of them, and jvmup masks each (#188).
 	history map[string][]string
+	// undecided are the texts of the shell rc files whose effect jvmup
+	// cannot tell; anyName is set when one of them runs a command that may
+	// set or export a variable it does not name. mayTouch reads them.
+	undecided []string
+	anyName   bool
+	// defining are the shell rc files read so far that define functions.
+	defining []shellRCFile
+}
+
+// shellRCFile is a shell rc file that defines functions: its text, and
+// whether it runs a command that may set a variable it does not name
+// (anyNameWords), also in a function body.
+type shellRCFile struct {
+	text    string
+	anyName bool
 }
 
 // rcSet is a line of an rc file that may set the launcher variables names
@@ -380,6 +400,31 @@ func shellMaybeSet(line string) []string {
 	return out
 }
 
+// anyNameWords are the shell commands that may set, export or unset a
+// variable whose name the file does not spell out.
+var anyNameWords = map[string]bool{"eval": true, "source": true, ".": true, "command": true, "builtin": true}
+
+// mayTouch reports whether a shell rc file whose effect jvmup cannot tell may
+// set, export or unset the variable name: one that names it as a word
+// (also in a condition, a function or an unset), or one that may set any
+// variable (anyName). Unlike doubtful it also counts a variable that a
+// later line assigns: whether it is exported (set -a, declare -x) is not
+// known.
+func (rc *mavenrc) mayTouch(name string) bool {
+	if rc.anyName {
+		return true
+	}
+	if len(rc.undecided) == 0 {
+		return false
+	}
+	return slices.ContainsFunc(rc.undecided, wordPattern(name).MatchString)
+}
+
+// wordPattern matches name as a word: not inside a longer name.
+func wordPattern(name string) *regexp.Regexp {
+	return regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
+}
+
 // markUnknown records that what an rc file sets is not known (where says
 // which file, line and why): for credentials jvmup takes the safe side,
 // maven.repository.credentialScope=strict, and warns once.
@@ -475,15 +520,16 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 // names are the variables of the rc files that jvmup reads, and whose
 // skipped lines get a warning: MAVEN_OPTS, MAVEN_ARGS, MAVEN_DEBUG_OPTS
 // (#177) and JAVA_HOME, and for a JAR-based Maven wrapper MAVEN_CONFIG in
-// place of MAVEN_ARGS.
+// place of MAVEN_ARGS; and MAVEN_BASEDIR, which names the folder whose .mvn
+// Maven 3 reads (mavenEnv.baseDir) (#155).
 func (rc *mavenrc) names() []string {
 	if rc.read != nil {
 		return rc.read
 	}
 	if rc.config {
-		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "MAVEN_DEBUG_OPTS", "JAVA_HOME"}
+		return []string{"MAVEN_OPTS", "MAVEN_CONFIG", "MAVEN_DEBUG_OPTS", "JAVA_HOME", "MAVEN_BASEDIR"}
 	}
-	return []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", "JAVA_HOME"}
+	return []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", "JAVA_HOME", "MAVEN_BASEDIR"}
 }
 
 func (rc *mavenrc) mentions(line string) bool {
@@ -625,7 +671,10 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // names MAVEN_OPTS, MAVEN_ARGS or JAVA_HOME gets a warning. After a
 // return, exit or exec on a line of its own outside any block the rest is
 // not read either. Function bodies are skipped: a function runs only when
-// called, and a call, like any command that may set variables in a way
+// called, and a call (also of a function an earlier rc file defines, as
+// the mvn script sources them all in one shell: checked with Maven 3.9.16,
+// a function of a system mavenrc that ~/.mavenrc calls exported an empty
+// version, #178), like any command that may set variables in a way
 // jvmup does not follow (eval, source, read, set, an assignment in a
 // condition or loop, a return or exit that may not run, ...), leaves what
 // the file sets unknown (rc.unknown), with one warning for the file. A
@@ -658,9 +707,16 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// read: warned about one by one unless the whole file is unknown.
 	var unread []int
 	functions := rc.functions
+	// own are the functions this file defines, earlier those defined before
+	// it, which it may call before it redefines one.
+	earlier := maps.Clone(functions)
+	own := map[string]bool{}
 	// The here-documents still open: their lines are input to a command,
 	// not commands, up to their delimiter.
 	var heredocs []heredoc
+	// anyName is set when the file runs a command that may set a variable
+	// it does not name, also in a function body.
+	anyName := false
 	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
 		if len(heredocs) > 0 {
 			end := raw
@@ -691,7 +747,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 						// in the file may not end this one (#188).
 						rc.ended = ended
 						rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
-						rc.any, rc.certain = true, map[string]bool{}
+						rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
 					}
 					// An exit there ends this file too (#188).
 					stopped = rc.ended
@@ -706,7 +762,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		before := rc.rcValues(line)
 		words := shellCommandWords(line)
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
-			functions[m[1]+m[2]] = true
+			functions[m[1]+m[2]], own[m[1]+m[2]] = true, true
 		}
 		redirects, command := shellExecKind(line)
 		function := false
@@ -716,6 +772,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	words:
 		for k, w := range words {
 			again = again || inLoop(blocks, bodies)
+			anyName = anyName || anyNameWords[w]
 			body := inBody()
 			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
 				doubts = append(doubts, "arithmetic")
@@ -777,9 +834,10 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		}
 		again = again || inLoop(blocks, bodies)
 		var assigns [][2]string
+		var exports []string
 		ok := false
 		if !block {
-			assigns, ok = shellAssignments(line, lookup)
+			assigns, exports, ok = shellAssignments(line, lookup)
 		}
 		if !ok && len(doubts) == 0 && !block && !stopped && slices.ContainsFunc(words, func(w string) bool {
 			return w == "export" || shellAssignmentWord.MatchString(w)
@@ -810,7 +868,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 			// After an exit or a return the line does not run: jvmup masks
 			// the values it may give all the same (#188).
-			if a, ok := shellAssignments(line, lookup); ok {
+			if a, _, ok := shellAssignments(line, lookup); ok {
 				for _, v := range a {
 					rc.history[v[0]] = append(rc.history[v[0]], v[1])
 				}
@@ -849,8 +907,34 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 			rc.sets = append(rc.sets, rcSet{where: where, text: line, why: rcFromUnknown, names: fromUnknown, at: at, again: again})
 		}
+		for _, n := range exports {
+			if rc.exported == nil {
+				rc.exported = map[string]bool{}
+			}
+			rc.exported[n] = true
+		}
 	}
+	defer func() {
+		if len(own) > 0 {
+			rc.defining = append(rc.defining, shellRCFile{text, anyName})
+		}
+	}()
 	if unknown != "" {
+		rc.undecided = append(rc.undecided, text)
+		rc.anyName = rc.anyName || anyName
+		// A file jvmup cannot follow that names a function of an earlier
+		// file may call it (also after an assignment, FOO=1 f), and its
+		// body may call the functions of others: every file that defines
+		// one counts.
+		for f := range functions {
+			if (earlier[f] || !own[f]) && wordPattern(f).MatchString(text) {
+				for _, d := range rc.defining {
+					rc.undecided = append(rc.undecided, d.text)
+					rc.anyName = rc.anyName || d.anyName
+				}
+				break
+			}
+		}
 		rc.markUnknown(unknown)
 		return
 	}
@@ -1093,8 +1177,9 @@ func orList(names []string, word string) string {
 
 // shellAssignments parses a line of only assignments ([export] NAME=value
 // ...), expanding $NAME and ${NAME} with lookup and the line's earlier
-// assignments. ok is false for any other line.
-func shellAssignments(line string, lookup func(string) string) (out [][2]string, ok bool) {
+// assignments; exports are the names it exports. ok is false for any other
+// line.
+func shellAssignments(line string, lookup func(string) string) (out [][2]string, exports []string, ok bool) {
 	rest := line
 	local := map[string]string{}
 	get := func(n string) string {
@@ -1114,17 +1199,21 @@ func shellAssignments(line string, lookup func(string) string) (out [][2]string,
 			word, after, _ := strings.Cut(rest, ";")
 			names := strings.Fields(word)
 			if !exported || len(names) == 0 || slices.ContainsFunc(names, func(n string) bool { return !shellName(n) }) {
-				return nil, false
+				return nil, nil, false
 			}
+			exports = append(exports, names...)
 			rest, exported = strings.TrimLeft(after, " \t"), false
 			continue
 		}
 		name := rest[:eq]
 		value, n, ok := shellWord(rest[eq+1:], get)
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		out = append(out, [2]string{name, value})
+		if exported {
+			exports = append(exports, name)
+		}
 		local[name] = value
 		rest = strings.TrimLeft(rest[eq+1+n:], " \t")
 		if strings.HasPrefix(rest, ";") {
@@ -1134,7 +1223,7 @@ func shellAssignments(line string, lookup func(string) string) (out [][2]string,
 			break
 		}
 	}
-	return out, true
+	return out, exports, true
 }
 
 func shellName(s string) bool {
@@ -1500,6 +1589,46 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 	}
 }
 
+// mavenrcLookupOf is the environment of the JVM that the mvn script at
+// script starts, telling a variable set empty from one not set: a variable
+// a shell rc file assigns reaches it when the file exports it or the
+// process environment already has it (with the file's value), as the shell
+// passes it on; any other from lookup. On Windows a batch file's set NAME=
+// removes the variable. Checked with Maven 3.9.16: export version= in
+// ~/.mavenrc gives Maven an empty version, version= alone does not, and
+// version= over an exported version empties it (#168). The answer is
+// yes (set, with its value), no (not set, "") or maybe when an rc file
+// whose effect jvmup cannot tell may set, export or unset it (mayTouch):
+// a condition, unset, set -a, eval and the like.
+func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) func(string) (string, tri) {
+	getenv := func(name string) string {
+		v, _ := lookup(name)
+		return v
+	}
+	return func(name string) (string, tri) {
+		rc := readMavenrcOf(getenv, goos, script)
+		// On Unix the lines of a function no file calls do not count, and
+		// doubtful holds only for a variable a line jvmup reads assigns.
+		_, assigned := rc.vars[name]
+		if (assigned || goos == "windows") && rc.doubtful(name) || goos != "windows" && rc.mayTouch(name) {
+			return "", maybe
+		}
+		if goos == "windows" {
+			if v, ok := rc.vars[strings.ToUpper(name)]; ok {
+				return v, triOf(v != "")
+			}
+		} else if v, ok := rc.vars[name]; ok {
+			if _, set := lookup(name); set || rc.exported[name] {
+				return v, yes
+			}
+		}
+		if v, set := lookup(name); set {
+			return v, yes
+		}
+		return "", no
+	}
+}
+
 // mavenrcShellOf is getenv with every variable the rc files of the mvn
 // script at script set, also those they do not export: the script sources
 // them, so its own shell, and an eval in it, sees them all (#132).
@@ -1516,7 +1645,7 @@ func mavenrcShellOf(getenv func(string) string, lookup func(string) (string, boo
 
 // MavenGetenv is the value of the environment variable name as the
 // Maven that runs the build in dir (l; forBuild) runs with it:
-// MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME as its rc files leave them
+// MAVEN_OPTS, MAVEN_ARGS, JAVA_HOME and MAVEN_BASEDIR as its rc files leave them
 // (readMavenrc), others from the environment.
 func MavenGetenv(dir string, l MavenLauncher, name string) string {
 	return defaultMavenEnv.forBuild(dir, l).getenv(name)

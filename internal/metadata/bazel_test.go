@@ -799,8 +799,8 @@ func TestBazelLatin1Env(t *testing.T) {
 func TestBazelRoutes(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "no_proxy", "NO_PROXY", "CS_MAVEN_HOME", "MAVEN_HOME",
-		"SCALA_CLI_CONFIG", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "COURSIER_OPTS", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS",
-		"COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "JAVA_HOME", "RJE_COURSIER_USE_JAVA_HOME")
+		"SCALA_CLI_CONFIG", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "COURSIER_OPTS", "COURSIER_MIRRORS", "COURSIER_EXTRA_MIRRORS",
+		"COURSIER_CONFIG_DIR", "USE_BAZEL_VERSION", "XDG_DATA_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA", "JAVA_HOME", "RJE_COURSIER_USE_JAVA_HOME", "JVM_FLAGS")
 	t.Setenv("PATH", "")
 	central, _ := url.Parse("https://repo1.maven.org/maven2/x")
 	plain, _ := url.Parse("http://repo.example.com/x")
@@ -837,6 +837,13 @@ func TestBazelRoutes(t *testing.T) {
 		{name: "coursier 3.1: no scheme stops the rule", rje: "3.1", env: map[string]string{"https_proxy": "127.0.0.1:3128"}, u: central,
 			want: "error: rules_jvm_external 3.1 stops: https_proxy has no scheme (://)"},
 		{name: "coursier before 3.2: no COURSIER_OPTS", rje: "3.1", env: map[string]string{"COURSIER_OPTS": "-Dhttps.proxyHost=o.example"}, u: central, want: ""},
+		// The JVM reads _JAVA_OPTIONS after its command line, and Bazel's
+		// client passes it on (#158).
+		{name: "coursier: _JAVA_OPTIONS wins over COURSIER_OPTS and https_proxy", env: map[string]string{"COURSIER_OPTS": "-Dhttps.proxyHost=o.example",
+			"https_proxy": "http://127.0.0.1:3128", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example -Dhttps.proxyPort=1"}, u: central,
+			want: "http://late.example:1 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "coursier: --repo_env _JAVA_OPTIONS", files: map[string]string{".bazelrc": "common --repo_env=_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://r.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
 		{name: "coursier on Bazel 7: UTF-8 read as ISO-8859-1", files: map[string]string{".bazelversion": "7.7.3"}, env: map[string]string{"http_proxy": "http://usér:päss@127.0.0.1:3128"}, u: plain,
 			want: "http://us%C3%83%C2%A9r:p%C3%83%C2%A4ss@127.0.0.1:3128 from -Dhttp.proxyHost (http_proxy, through rules_jvm_external)"},
 		{name: "coursier on Bazel 8: unchanged", files: map[string]string{".bazelversion": "8.9.0"}, env: map[string]string{"http_proxy": "http://usér:päss@127.0.0.1:3128"}, u: plain,
@@ -856,9 +863,9 @@ func TestBazelRoutes(t *testing.T) {
 		// which a Bazel without a JDK (bazel_nojdk) lacks (6.8
 		// coursier.bzl L243-256) (#44).
 		{name: "coursier 6.8: no embedded java, JAVA_HOME", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
-			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base=OTHER/ob\n", "OTHER/ob/external/bazel_tools/BUILD": ""}), u: central, want: fromJDK},
+			files: with(withTest(jdk), map[string]string{".bazelrc": "startup \"--output_base=OTHER/ob\"\n", "OTHER/ob/external/bazel_tools/BUILD": ""}), u: central, want: fromJDK},
 		{name: "coursier 6.8: an output base without bazel_tools yet", rje: "6.8", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
-			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base=OTHER/ob\n", "OTHER/ob/server/x": ""}), u: central, want: ""},
+			files: with(withTest(jdk), map[string]string{".bazelrc": "startup \"--output_base=OTHER/ob\"\n", "OTHER/ob/server/x": ""}), u: central, want: ""},
 		{name: "coursier 7.3: the embedded java in the output base", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "PATH": "OTHER/tbin"},
 			files: with(withTest(jdk), map[string]string{".bazelrc": "startup --output_base OTHER/ob\n", "OTHER/ob/external/bazel_tools/jdk/bin/java": ""}), u: central, want: ""},
 		{name: "coursier 7.3: RJE_COURSIER_USE_JAVA_HOME", rje: "7.3", env: map[string]string{"JAVA_HOME": "OTHER", "RJE_COURSIER_USE_JAVA_HOME": ""}, files: jdk, u: central, want: fromJDK},
@@ -892,6 +899,30 @@ func TestBazelRoutes(t *testing.T) {
 		{name: "gradle 7.2: the shell's JDK_JAVA_OPTIONS", rje: "7.2", resolver: "gradle", env: map[string]string{"JDK_JAVA_OPTIONS": "-Dhttps.proxyHost=j.example"},
 			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=\n"}, u: central,
 			want: "http://j.example:443 from -Dhttps.proxyHost (JDK_JAVA_OPTIONS)"},
+		// The pin's JVM reads the shell's _JAVA_OPTIONS after its command
+		// line (#158).
+		{name: "maven 7.2: the shell's _JAVA_OPTIONS wins", rje: "7.2", resolver: "maven", env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyPort=1", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example"},
+			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://late.example:1 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "gradle 7.2: the shell's _JAVA_OPTIONS wins", rje: "7.2", resolver: "gradle", env: map[string]string{"JDK_JAVA_OPTIONS": "-Dhttps.proxyHost=j.example", "_JAVA_OPTIONS": "-Dhttps.proxyHost=late.example"}, u: central,
+			want: "http://late.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		// The java_binary launcher puts JVM_FLAGS first on the command
+		// line, before the repository rule's JDK_JAVA_OPTIONS, and the
+		// JVM applies _JAVA_OPTIONS last (rules_java 8.14.0's
+		// java_stub_template.txt; the order checked with JDK 21 and 25,
+		// #178).
+		{name: "maven 7.2: JVM_FLAGS over JAVA_TOOL_OPTIONS", rje: "7.2", resolver: "maven",
+			env: map[string]string{"JAVA_TOOL_OPTIONS": "-Dhttps.proxyHost=t.example -Dhttps.proxyPort=1", "JVM_FLAGS": " -Dhttps.proxyHost=f.example\t-Dx=1 "}, u: central,
+			want: "http://f.example:1 from -Dhttps.proxyHost (JVM_FLAGS)"},
+		{name: "maven 7.2: the repository rule's JDK_JAVA_OPTIONS over JVM_FLAGS", rje: "7.2", resolver: "maven", env: map[string]string{"JVM_FLAGS": "-Dhttps.proxyHost=f.example -Dhttps.proxyPort=1"},
+			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://r.example:1 from -Dhttps.proxyHost (JDK_JAVA_OPTIONS of the repository rule)"},
+		{name: "gradle 7.2: _JAVA_OPTIONS last", rje: "7.2", resolver: "gradle", env: map[string]string{"JVM_FLAGS": "-Dhttps.proxyHost=f.example", "_JAVA_OPTIONS": "-Dhttps.proxyHost=u.example"},
+			files: map[string]string{".bazelrc": "build --repo_env=JDK_JAVA_OPTIONS=-Dhttps.proxyHost=r.example\n"}, u: central,
+			want: "http://u.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "coursier: _JAVA_OPTIONS, not JVM_FLAGS", env: map[string]string{"JVM_FLAGS": "-Dhttps.proxyHost=f.example -Dhttps.proxyPort=1", "_JAVA_OPTIONS": "-Dhttps.proxyHost=u.example"}, u: central,
+			want: "http://u.example:443 from -Dhttps.proxyHost (_JAVA_OPTIONS)"},
+		{name: "coursier: no JVM_FLAGS", env: map[string]string{"JVM_FLAGS": "-Dhttps.proxyHost=f.example"}, u: central, want: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.unix && runtime.GOOS == "windows" {
@@ -1475,6 +1506,36 @@ func TestBazelOptionsAlwaysLines(t *testing.T) {
 		}
 		if !slices.Equal(options, want) {
 			t.Errorf("Bazel %s: %q, want %q", v, options, want)
+		}
+	}
+}
+
+// What rules_jvm_external takes from the user or password is hidden, for
+// both variables; what is written after the last @ is kept (#115, #158).
+func TestHideRJEProxyHost(t *testing.T) {
+	for _, tc := range []struct{ rje, value, host, port string }{
+		{"6.7", "http://proxy.example:3128", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example:3128", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example:0xC38", "proxy.example", "0xC38"},
+		{"6.7", "http://u:p@proxy.example:3128/", "proxy.example", "3128"},
+		{"6.7", "http://u:p@proxy.example", "proxy.example", ""},
+		{"6.7", "http://u:40417/x@proxy.example:3128", "proxy.example", cutProxyPort},
+		{"6.7", "http://proxy.example:0xBEEF/x@proxy.example:3128", "proxy.example", cutProxyPort},
+		{"6.7", "http://u:#BEEF/x@proxy.example", "proxy.example", cutProxyPort},
+		{"6.7", "http://u:40417/x@", "", cutProxyPort},
+		// Before 2.9 the port is all that follows the first colon: no number.
+		{"2.8", "http://u:p@proxy.example:3128", "http://u:p@proxy.example:3128", "p@proxy.example:3128"},
+	} {
+		for _, scheme := range []string{"http", "https"} {
+			env := func(k string) (string, bool) { return tc.value, k == scheme+"_proxy" }
+			props := map[string]jvmProperty{}
+			if err := rjeProxyProperties(props, env, tc.rje); err != nil {
+				t.Fatal(err)
+			}
+			hideRJEProxyHost(props, env)
+			if h, p := props[scheme+".proxyHost"].value, props[scheme+".proxyPort"].value; h != tc.host || p != tc.port {
+				t.Errorf("%s %s_proxy=%s: host %q port %q, want %q and %q", tc.rje, scheme, tc.value, h, p, tc.host, tc.port)
+			}
 		}
 	}
 }

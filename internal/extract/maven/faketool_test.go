@@ -30,7 +30,15 @@ func TestMain(m *testing.M) {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		// Real Maven runs with a user home and local repository of the
+		// tests' own, never the developer's ~/.m2 (#141).
+		done, err := testcache.Use()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
 		code := m.Run()
+		done()
 		mavenBase()
 		// Ends the child process extracttest.CopyWithSpaces starts to
 		// remove its copies after a timeout (testcache.RemoveAtExit).

@@ -776,7 +776,7 @@ func TestBazelArchiveNetrcSet(t *testing.T) {
 // Linux); -Duser.home changes it.
 func TestBazelResolverNetrcHome(t *testing.T) {
 	clearProxyEnv(t)
-	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC")
+	unsetEnv(t, "COURSIER_CREDENTIALS", "COURSIER_CONFIG_DIR", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "USE_BAZEL_VERSION", "NETRC", "JVM_FLAGS", "_JAVA_OPTIONS")
 	home, account := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
@@ -808,7 +808,8 @@ func TestBazelResolverNetrcHome(t *testing.T) {
 	if w := strings.Join(warnings, "\n"); !strings.Contains(w, "the home directory of this account is not known") {
 		t.Errorf("warnings %q", w)
 	}
-	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.home="+home)
+	// Quoted, for a temporary folder with a space in its path.
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Duser.home='"+home+"'")
 	if got := user(); got != "fromhome" {
 		t.Errorf("-Duser.home: %q", got)
 	}
@@ -816,6 +817,26 @@ func TestBazelResolverNetrcHome(t *testing.T) {
 	if got := user(); got != "fromhome" {
 		t.Errorf("-Duser.home: %q", got)
 	}
+	// JVM_FLAGS and _JAVA_OPTIONS reach the pin's JVM too, after
+	// JAVA_TOOL_OPTIONS (#178).
+	flags, under := t.TempDir(), t.TempDir()
+	writeFiles(t, flags, map[string]string{".netrc": "machine repo.example.com login fromflags password p\n"})
+	writeFiles(t, under, map[string]string{".netrc": "machine repo.example.com login fromunder password p\n"})
+	if strings.ContainsAny(flags, " \t\n") {
+		// The launcher splits JVM_FLAGS at white space, quotes included:
+		// such a path cannot be passed there.
+		t.Logf("JVM_FLAGS not checked: the temporary folder %q has white space", flags)
+	} else {
+		t.Setenv("JVM_FLAGS", "-Duser.home="+flags)
+		if got := user(); got != "fromflags" {
+			t.Errorf("JVM_FLAGS -Duser.home: %q", got)
+		}
+	}
+	t.Setenv("_JAVA_OPTIONS", "-Duser.home='"+under+"'")
+	if got := user(); got != "fromunder" {
+		t.Errorf("_JAVA_OPTIONS -Duser.home: %q", got)
+	}
+	unsetEnv(t, "JVM_FLAGS", "_JAVA_OPTIONS")
 	// The JDK's own choice: the account's home directory, whatever $HOME
 	// says; $HOME only without an account record (as Go's lookup, also
 	// without cgo: checked on Linux with and without a passwd entry).

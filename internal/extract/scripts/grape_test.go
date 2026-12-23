@@ -83,6 +83,13 @@ func TestGrapeConfig(t *testing.T) {
 		{"~/.groovy/startup jvmup cannot follow", map[string]string{"home/.groovy/startup": "if [ -d /x ]; then JAVA_OPTS=-Dgrape.config=x.xml; fi\n"},
 			map[string]string{"HOME": "%s/home"}, []string{"https://corp.example.com/m2/"}, false, true, "~/.groovy/startup"},
 		{"JAVA_OPTS wins", map[string]string{"other/g/grapeConfig.xml": config}, map[string]string{"JAVA_TOOL_OPTIONS": "-Dgrape.config=%s/none.xml", "JAVA_OPTS": "-Dgrape.config=%s/other/g/grapeConfig.xml"}, mine, true, false, ""},
+		// The JVM reads _JAVA_OPTIONS after its command line (#158).
+		{"_JAVA_OPTIONS wins", map[string]string{"other/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.root=%s/none", "_JAVA_OPTIONS": "-Dgrape.root=%s/other"}, mine, true, false, ""},
+		// startGroovy sources ~/.groovy/startup, startGroovy.bat
+		// %USERPROFILE%\.groovy\init.bat, which may set JAVA_OPTS (#158).
+		{"JAVA_OPTS from ~/.groovy/startup", map[string]string{"other/grapeConfig.xml": config,
+			"home/.groovy/startup": `JAVA_OPTS="$JAVA_OPTS -Dgrape.root=../other"` + "\n", "home/.groovy/init.bat": `set JAVA_OPTS=%JAVA_OPTS% -Dgrape.root=..\other` + "\r\n"},
+			map[string]string{"HOME": "%s/home", "USERPROFILE": "%s/home"}, mine, true, false, ""},
 		// A grape.config Groovy cannot find gives its default settings, not ~/.groovy's.
 		{"a missing grape.config", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=%s/none.xml"}, central, false, false, ""},
 		{"grape.config=default", map[string]string{"home/.groovy/grapeConfig.xml": config}, map[string]string{"JAVA_OPTS": "-Dgrape.config=default"}, central, false, false, ""},

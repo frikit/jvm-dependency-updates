@@ -7,12 +7,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
+	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
@@ -131,6 +134,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if p, serr := staticProject(root, newSession(root, known, defaultSessionEnv(root, known, rt, command))); serr == nil {
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
+				wrapperRuntime(p.Build, rt, root, known, command)
 			}
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
@@ -176,7 +180,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// script was one that evals.
 		unmasked = metadata.MavenUnmaskedSecrets(root, ran, launcher)
 	}
-	p, err := readProject(root, metadata.MavenBaseDir(root, launcher), ran, bytes.NewReader(data))
+	p, err := readProject(root, metadata.MavenBaseDir(root, ran, launcher), ran, bytes.NewReader(data))
 	if err != nil {
 		return nil, withWarnings(fmt.Errorf("read Maven reactor %s: %w", root, err), unlogged())
 	}
@@ -207,6 +211,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	} else {
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
 		project.Build = buildConfig(data, rt, root, command)
+		wrapperRuntime(project.Build, rt, root, known, command)
 	}
 	return &project, nil
 }
@@ -238,7 +243,8 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 	if settings == nil && javaHome == "" && home == "" && command == "" {
 		return nil
 	}
-	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command}
+	b := &model.BuildConfig{MavenSettings: settings, MavenHome: home, MavenCommand: command,
+		MavenSystemProperties: runtimeProperties(rt, runtime.GOOS)}
 	if rt != nil {
 		// What mvn -v said, or $JAVA_HOME/release when it did not run.
 		b.MavenJavaVersion = rt.javaVersion
@@ -247,6 +253,102 @@ func buildConfig(settings []byte, rt *mavenRuntime, root, command string) *model
 		b.ProxyProperties = model.JVMProperties{"java.home": javaHome}
 	}
 	return b
+}
+
+// wrapperRuntime fills b's MavenSystemProperties when mvn -v did not run
+// because the wrapper names the Maven version (known): that version, the
+// Java version of JAVA_HOME's release file, which the wrapper runs, and
+// the OS name and architecture, as fallbackRuntime knows them.
+func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command string) {
+	if b == nil || rt != nil || known == "" {
+		return
+	}
+	fb := fallbackRuntime(defaultSessionEnv(root, known, nil, command))
+	fb.version = known
+	b.MavenSystemProperties = runtimeProperties(fb, runtime.GOOS)
+}
+
+// runtimeProperties are the system properties of the JVM Maven ran in, on
+// goos, that mvn -v shows exactly, nil when it did not run: mvn -v prints
+// the OS in lower case, so os.name is known only as Java names macOS and
+// Linux, and os.version only when it has no letters. java.vendor is the
+// vendor mvn -v prints (unknown when it did not run), and the
+// specification and class versions follow from java.version. The
+// separators are those of goos.
+func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
+	if rt == nil {
+		return nil
+	}
+	props := model.JVMProperties{"file.separator": "/", "path.separator": ":", "line.separator": "\n"}
+	if goos == "windows" {
+		props = model.JVMProperties{"file.separator": `\`, "path.separator": ";", "line.separator": "\r\n"}
+	}
+	for k, v := range map[string]string{
+		"maven.version": rt.version, "maven.home": rt.home, "java.version": rt.javaVersion, "java.home": rt.javaHome,
+		"java.vendor": rt.javaVendor,
+		"os.name":     map[string]string{"mac os x": "Mac OS X", "linux": "Linux"}[rt.osName], "os.arch": rt.osArch,
+	} {
+		if v != "" {
+			props[k] = v
+		}
+	}
+	if rt.osVersion != "" && !strings.ContainsFunc(rt.osVersion, unicode.IsLetter) {
+		props["os.version"] = rt.osVersion
+	}
+	// Java 9 and later number the specification and class file versions
+	// after the feature release: 21.0.13 is specification 21, class 65.0
+	// (checked with JDK 21 and 25).
+	feature, _, _ := strings.Cut(rt.javaVersion, ".")
+	feature, _, _ = strings.Cut(feature, "-")
+	feature, _, _ = strings.Cut(feature, "+")
+	if n, err := strconv.Atoi(feature); err == nil && n >= 9 && feature[0] != '0' {
+		props["java.specification.version"] = feature
+		props["java.vm.specification.version"] = feature
+		props["java.class.version"] = strconv.Itoa(44+n) + ".0"
+	}
+	maps.Copy(props, releaseProperties(rt.javaHome, rt.javaVersion))
+	return props
+}
+
+// releaseKeys are the keys of a JDK's release file that hold the value of a
+// system property of its JVM (checked with Temurin 21 and Liberica 25:
+// java -XshowSettings:properties). A JDK that writes no IMPLEMENTOR_VERSION
+// has no java.vendor.version either.
+var releaseKeys = map[string]string{
+	"JAVA_RUNTIME_VERSION": "java.runtime.version",
+	"JVM_VERSION":          "java.vm.version",
+	"IMPLEMENTOR_VERSION":  "java.vendor.version",
+}
+
+// releaseProperties are the system properties that the release file of the
+// JDK in javaHome gives (releaseKeys), as long as its JAVA_VERSION is
+// javaVersion, the Java version of the JVM Maven ran in; none otherwise
+// (#155).
+func releaseProperties(javaHome, javaVersion string) map[string]string {
+	if javaHome == "" || javaVersion == "" {
+		return nil
+	}
+	data, err := os.ReadFile(filepath.Join(javaHome, "release"))
+	if err != nil {
+		return nil
+	}
+	values := map[string]string{}
+	for line := range strings.Lines(string(data)) {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
+		if ok {
+			values[k] = strings.Trim(strings.TrimSpace(v), `"`)
+		}
+	}
+	if values["JAVA_VERSION"] != javaVersion {
+		return nil
+	}
+	props := map[string]string{}
+	for key, name := range releaseKeys {
+		if v := values[key]; v != "" {
+			props[name] = v
+		}
+	}
+	return props
 }
 
 // StaticBuildConfig is what the lookups of a Maven model take without

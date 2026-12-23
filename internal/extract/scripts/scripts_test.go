@@ -248,14 +248,22 @@ println("ok")
 				t.Errorf("warnings: %q", p.Warnings)
 			}
 			// Grape reads its repositories through Ivy (#37); JBang, also
-			// for a Groovy file with //DEPS, does not.
+			// for a Groovy file with //DEPS, does not. JBang's and Kotlin's
+			// are marked with their runner, whose JVM reads them (#173).
 			grape := (strings.HasSuffix(tc.file, ".groovy") || strings.HasSuffix(tc.file, ".gvy")) && !strings.Contains(tc.src, "//DEPS")
+			client := model.ClientJBang
+			switch {
+			case grape:
+				client = model.ClientIvy
+			case strings.HasSuffix(tc.file, ".kts"):
+				client = model.ClientKotlinScript
+			}
 			for _, r := range m.Repositories {
 				if strings.Contains(r.URL+r.ID, "pw@") {
 					t.Errorf("credentials in %+v", r)
 				}
-				if r.ReadByIvy() != grape {
-					t.Errorf("%s: client %q, want Ivy %v", r.URL, r.Client, grape)
+				if r.ReadByIvy() != grape || r.Client != client {
+					t.Errorf("%s: client %q, want %q", r.URL, r.Client, client)
 				}
 			}
 		})
@@ -339,9 +347,11 @@ func TestEndToEnd(t *testing.T) {
 		"plot.main.kts": "@file:DependsOn(\"com.squareup.okhttp3:okhttp:4.12.0\")\n",
 	})
 	client := fakeClient(func(_ context.Context, r model.Repository, g, a string) ([]string, error) {
-		// Only the Grape script's lookups go through Ivy.
-		if r.ReadByIvy() != (g == "commons-io") {
-			t.Errorf("%s:%s: client %q", g, a, r.Client)
+		// Only the Grape script's lookups go through Ivy; JBang's and
+		// Kotlin's are marked with their runner (#173).
+		want := map[string]string{"commons-io": model.ClientIvy, "info.picocli": model.ClientJBang, "com.squareup.okhttp3": model.ClientKotlinScript}[g]
+		if r.Client != want {
+			t.Errorf("%s:%s: client %q, want %q", g, a, r.Client, want)
 		}
 		r.Client = ""
 		if r != model.MavenCentral {
@@ -374,7 +384,7 @@ func TestJBangUserinfoOnCentralURL(t *testing.T) {
 	p := extractDir(t, map[string]string{"app.java": "//REPOS corp=https://user:pw@repo.maven.apache.org/maven2/\n//DEPS org.example:lib:1.0\nclass app {}\n"})
 	extract.MoveUserinfo(p)
 	m := module(t, p, "app.java")
-	if want := []model.Repository{{ID: "corp", URL: "https://repo.maven.apache.org/maven2/", URLUserinfo: true}}; !reflect.DeepEqual(m.Repositories, want) {
+	if want := []model.Repository{{ID: "corp", URL: "https://repo.maven.apache.org/maven2/", URLUserinfo: true, Client: model.ClientJBang}}; !reflect.DeepEqual(m.Repositories, want) {
 		t.Errorf("repositories %+v, want %+v", m.Repositories, want)
 	}
 	if p.Build == nil || len(p.Build.Credentials) != 1 {

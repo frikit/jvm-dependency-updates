@@ -105,3 +105,32 @@ func TestSlashPasswordsNotExported(t *testing.T) {
 		}
 	}
 }
+
+// A Leiningen no-proxy entry jvmup cannot read is quoted in a warning
+// with any credentials in it masked, in text and JSON output (#183).
+func TestLeiningenNoProxyEntryMasked(t *testing.T) {
+	e2eHome(t, nil)
+	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "LEIN_JVM_OPTS", "LEIN_HOME", "http_no_proxy",
+		"HTTPS_PROXY", "https_proxy", "HTTP_PROXY"} {
+		unsetenv(t, k)
+	}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`<metadata><versioning><versions><version>1.0</version></versions></versioning></metadata>`))
+	}))
+	t.Cleanup(proxy.Close)
+	t.Setenv("http_proxy", proxy.URL)
+	t.Setenv("no_proxy", "http://user:Zq9pa++word@cred.example.test:3128,localhost")
+	dir := t.TempDir()
+	project := `(defproject app "0.1.0" :repositories ^:replace [["corp" {:url "http://repo.example.invalid/m2/"}]] :dependencies [[org.e2e/lib "1.0"]])`
+	if err := os.WriteFile(filepath.Join(dir, "project.clj"), []byte(project), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, format := range []string{"text", "json"} {
+		var stdout, stderr bytes.Buffer
+		run([]string{"check", "--tool", "leiningen", "--format", format, dir}, &stdout, &stderr)
+		out := stdout.String() + stderr.String()
+		if strings.Contains(out, "Zq9") || strings.Contains(out, "cred.example.test") || !strings.Contains(out, "no_proxy entry 1 (not shown, as the list may hold a password)") || !strings.Contains(out, "uses regular expression syntax jvmup cannot read") {
+			t.Errorf("%s:\n%s", format, out)
+		}
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -41,8 +42,10 @@ func TestReadBuild(t *testing.T) {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("JDK_JAVA_OPTIONS", "")
-	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1")
+	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1 -Dfrom.late=0")
 	t.Setenv("SBT_OPTS", `-Dsbt.global.base="`+global+`"`)
+	// The JVM reads _JAVA_OPTIONS after its command line (#158).
+	t.Setenv("_JAVA_OPTIONS", "-Dfrom.late=4")
 	writeTree(t, dir, map[string]string{
 		"build.sbt": `credentials += Credentials(Path.userHome / ".ivy2" / ".credentials")
 credentials += Credentials(file("creds/corp.properties"))
@@ -66,26 +69,46 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 		"plugins/Glob.scala": `object Glob { System.getProperty("global.prop") }`,
 		"other/Skip.scala":   `object Skip { sys.env("SKIPPED_ENV") }`,
 	})
-	r := readBuild(dir)
-	slices.Sort(r.env)
-	if want := []string{"CORE_ENV", "META_ENV", "META_META_ENV", "ROOT_ENV"}; !reflect.DeepEqual(r.env, want) {
-		t.Errorf("env %q, want %q", r.env, want)
-	}
-	slices.Sort(r.props)
-	if want := []string{"global.prop", "root.prop", "web.prop"}; !reflect.DeepEqual(r.props, want) {
-		t.Errorf("props %q, want %q", r.props, want)
-	}
-	slices.Sort(r.credentials)
-	want := []string{filepath.Join(global, "g.credentials"), filepath.Join(dir, "creds", "corp.properties"), filepath.Join(dir, "creds", "core.properties"), filepath.Join(home, ".ivy2", ".credentials")}
-	slices.Sort(want)
-	if !reflect.DeepEqual(r.credentials, want) {
-		t.Errorf("credentials %q, want %q", r.credentials, want)
-	}
-	for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": "2", "from.jvmopts": "3", "sbt.global.base": global} {
-		if r.sysProps[k] != v {
-			t.Errorf("system property %s = %q, want %q", k, r.sysProps[k], v)
+	// sbt.bat takes SBT_OPTS, which names sbt.global.base here, only when
+	// .sbtopts gives no option ("if not defined _SBT_OPTS if defined
+	// SBT_OPTS"), so on Windows sbt.global.base's files are read without the
+	// .sbtopts only (from the scripts of 1.9.7, 1.12.0 and 2.1.3) (#158).
+	check := func(name string, withGlobal bool, fromSbtopts string) {
+		t.Helper()
+		r := readBuild(dir)
+		slices.Sort(r.env)
+		if want := []string{"CORE_ENV", "META_ENV", "META_META_ENV", "ROOT_ENV"}; !reflect.DeepEqual(r.env, want) {
+			t.Errorf("%s: env %q, want %q", name, r.env, want)
+		}
+		props := []string{"root.prop", "web.prop"}
+		credentials := []string{filepath.Join(dir, "creds", "corp.properties"), filepath.Join(dir, "creds", "core.properties"), filepath.Join(home, ".ivy2", ".credentials")}
+		base := ""
+		if withGlobal {
+			props = append(props, "global.prop")
+			credentials = append(credentials, filepath.Join(global, "g.credentials"))
+			base = global
+		}
+		slices.Sort(props)
+		slices.Sort(r.props)
+		if !reflect.DeepEqual(r.props, props) {
+			t.Errorf("%s: props %q, want %q", name, r.props, props)
+		}
+		slices.Sort(credentials)
+		slices.Sort(r.credentials)
+		if !reflect.DeepEqual(r.credentials, credentials) {
+			t.Errorf("%s: credentials %q, want %q", name, r.credentials, credentials)
+		}
+		for k, v := range map[string]string{"from.java.opts": "1", "from.sbtopts": fromSbtopts, "from.jvmopts": "3", "from.late": "4", "sbt.global.base": base} {
+			if r.sysProps[k] != v {
+				t.Errorf("%s: system property %s = %q, want %q", name, k, r.sysProps[k], v)
+			}
 		}
 	}
+	check("with .sbtopts", runtime.GOOS != "windows", "2")
+	if err := os.Remove(filepath.Join(dir, ".sbtopts")); err != nil {
+		t.Fatal(err)
+	}
+	check("without .sbtopts", true, "")
 }
 
 // The passwords of the credentials files SBT_CREDENTIALS and the build
@@ -160,5 +183,35 @@ func TestUnreportedRunMasksWhatTheBuildReads(t *testing.T) {
 		if l := log.String(); l != masked+extract.UnreportedNote("sbt", stopped) {
 			t.Errorf("stopped %v: log %q", stopped, l)
 		}
+	}
+}
+
+// The system properties a build reads are masked as the JVM holds them:
+// sbt's runner puts JAVA_TOOL_OPTIONS after SBT_OPTS from 1.9.7, and
+// before it earlier; without a runner on PATH jvmup takes the latest
+// (#158).
+func TestSbtSystemPropertiesRunnerOrder(t *testing.T) {
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	t.Setenv("JAVA_TOOL_OPTIONS", "-Dcorp.pw=Tool-Valu3")
+	t.Setenv("JDK_JAVA_OPTIONS", "")
+	t.Setenv("_JAVA_OPTIONS", "")
+	t.Setenv("JAVA_OPTS", "")
+	t.Setenv("SBT_OPTS", "-Dcorp.pw=Opts-Valu3")
+	dir := t.TempDir()
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Tool-Valu3" {
+		t.Errorf("no runner: %q, want Tool-Valu3", got)
+	}
+	writeTree(t, bin, map[string]string{
+		"sbt":     "#!/bin/sh\ndeclare init_sbt_version=1.9.6\n",
+		"sbt.bat": "set init_sbt_version=1.9.6\r\n",
+	})
+	if runtime.GOOS != "windows" {
+		if err := os.Chmod(filepath.Join(bin, "sbt"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := sbtSystemProperties(dir)["corp.pw"]; got != "Opts-Valu3" {
+		t.Errorf("runner 1.9.6: %q, want Opts-Valu3", got)
 	}
 }

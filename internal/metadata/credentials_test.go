@@ -68,12 +68,17 @@ func TestMain(m *testing.M) {
 	BazelrcSystemFiles = func() []string { return nil }
 	// The developer's JVM options too, whose proxy properties the build
 	// tools' JVMs read; a test that needs them sets its own (#106).
-	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS", "COURSIER_OPTS", "SBT_OPTS", "GRADLE_OPTS", "MAVEN_OPTS"} {
+	for _, name := range []string{"JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JAVA_OPTS", "COURSIER_OPTS", "SBT_OPTS", "GRADLE_OPTS", "MAVEN_OPTS", "_JAVA_OPTIONS", "JVM_FLAGS"} {
 		os.Unsetenv(name)
 	}
 	// The developer's ~/.mavenrc and system mavenrc files stay out too.
 	os.Setenv("MAVEN_SKIP_RC", "1")
 	mavenrcSystemFiles = func(string) []string { return nil }
+	// And the system file of Ant's launcher (HOME is a folder of its own).
+	antSystemConf = ""
+	// The developer's sbt runner does not decide the order of sbt's
+	// variables (#158).
+	sbtRunnerVersion = func(string) string { return "" }
 	// The tests give the pin's JVM the home they set up.
 	accountHome = func(home string) (string, bool) { return home, true }
 	for _, kv := range os.Environ() {

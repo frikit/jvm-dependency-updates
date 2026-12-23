@@ -77,14 +77,209 @@ When the newest version's POM only points to new coordinates
 org.hibernate.orm:hibernate-core)`. JSON output carries a `relocation`
 object with `group`, `artifact` and `version`. Only the newest version's POM
 is read; a failed read is ignored, and Ivy-layout repositories are not
-checked. Placeholders in the relocation are resolved as Maven resolves
-them, also those mixed with text such as `${project.version}-new`: from
-`project.groupId`, `project.artifactId` and `project.version`, the POM's
-properties and those of up to four parent POMs in the same repository. As
-in Maven, a property of the same name wins over an unprefixed `${version}`,
-`${groupId}` or `${artifactId}`, but not over `${project.version}`. A field
-the relocation omits, or one with a placeholder that cannot be resolved or
-that grows past 4096 bytes, keeps the original value. A relocation whose
+checked. Placeholders in the relocation are resolved as the build tool
+resolves them in a dependency's POM, also those mixed with text such as
+`${project.version}-new`.
+
+**Maven**, and the build tools whose rules `jvmup` has not checked, in this
+order:
+
+1. `project.groupId`, `project.artifactId`, `project.version`,
+   `project.packaging` and `project.parent.groupId`, `.artifactId` and
+   `.version` (also with `pom.`); the packaging is `jar` when the POM
+   declares none;
+2. with Maven 3.8.5 and 3.8.6, the `-D` options of `.mvn/maven.config`
+   (user properties, which those versions let win over a dependency's
+   properties: MNG-7563); a name not listed in step 4 leaves the
+   placeholder unresolved. With Maven 3.9, `packaging` is the requested
+   POM's packaging (`jar` when it declares none), over a property of that
+   name and any `-D` option: Maven 3.9 makes it the only user property
+   of a dependency's POM, while Maven 3.8, 3.10 and 4 take the property
+   (checked with Maven 3.8.8, 3.9.10, 3.9.16, 3.10.2, 3.10.3 and
+   4.0.0-rc-7). When the Maven version is not known, a `packaging`
+   property that differs from the packaging leaves `${packaging}`
+   unresolved;
+3. the properties of the POM and of its parent POMs, a child's winning;
+4. in a Maven build, these system properties of the JVM Maven runs in,
+   which Maven 3.10 and 4 use in a dependency's POM: `java.version`,
+   `java.vendor`, `java.home`, `java.specification.version`,
+   `java.vm.specification.version`, `java.class.version`,
+   `java.runtime.version`, `java.vm.version`, `java.vendor.version`, `os.name`,
+   `os.version`, `os.arch`, `maven.version`, `maven.home`,
+   `file.separator`, `path.separator`, `line.separator`, `revision`,
+   `changelist` and `sha1`. Their values are those `mvn -v` shows exactly
+   when `jvmup` ran it (`os.name` only on macOS and Linux, `os.version`
+   only without letters, as `mvn -v` prints them in lower case; the
+   specification and class versions follow from a Java version of 9 or
+   later: 21 is `21` and `65.0`), or, when the Maven wrapper names the
+   version and `mvn -v` did not run, that version and the Java version of
+   `JAVA_HOME`'s `release` file (no `java.vendor` then). The runtime, VM
+   and vendor versions come from the `release` file of the JDK `mvn -v`
+   showed (`JAVA_RUNTIME_VERSION`, `JVM_VERSION`, `IMPLEMENTOR_VERSION`),
+   when its `JAVA_VERSION` is that Java version. Then come the `-D` options
+   of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (Java 9 and later),
+   `.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config` and
+   `MAVEN_ARGS`, a later one winning, as the JVM and Maven apply them (the
+   JVM keeps its own `java.version`, `java.vendor`, runtime, VM, vendor,
+   specification and class versions over a `-D` option it starts with);
+5. the unprefixed `groupId`, `artifactId`, `version`, `packaging` and
+   `parent.groupId`, `.artifactId` and `.version`. With Maven before 3.10,
+   a `-D` option or an environment variable of the same name
+   (`-Dversion=...`, `version=... mvn`) wins over these, so such a
+   placeholder stays unresolved (an environment variable not on Windows,
+   where Maven keeps their names in upper case). An environment variable
+   exported empty (`version= mvn`) counts too, as Maven then fills an
+   empty value, and so does one that `~/.mavenrc` or a system `mavenrc`
+   exports (`export version=...`); one it assigns without `export` reaches
+   Maven only when the environment already has it. When an rc file that
+   `jvmup` cannot follow names the variable (in a condition, with `unset`
+   or `set -a`) or may set any variable (`eval`, `source`), the
+   placeholder stays unresolved.
+
+So, as in Maven, a property of the same name wins over an unprefixed
+`${version}` or `${parent.groupId}`, but not over `${project.version}`. In a
+build with Maven 4.0.0-rc-5 or later the properties come first, as Maven 4
+lets them win over `${project.*}` too. With Maven before 3.9.0, a `-D`
+`revision`, `changelist` or `sha1` wins over the POM's property of that
+name (CI-friendly versions). Other system properties, other `-D` options
+and environment variables (`${user.home}`, `${maven.password}`,
+`${env.HOME}`, `${HOME}`, other `java.*` names) are not resolved, although
+Maven resolves some of them (Maven 3.9 and older all of them): a POM could
+otherwise put a secret from your environment into the report.
+
+`jvmup` runs Maven itself, so `-D` options typed on your own `mvn` command
+line (also with [the Maven plugin](../plugins/README.md)'s `updates` goal)
+are not seen: put them in `.mvn/maven.config`, or in `MAVEN_ARGS` with Maven
+3.9 and later. `.mvn/maven.config` and `.mvn/jvm.config` are those of the
+folder Maven takes as the project's base, the nearest one up from the build
+with a `.mvn` folder, as for a module of a larger build
+([how `.mvn/maven.config` is read](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
+
+**coursier** (sbt, Mill, scala-cli, Bleep, Pants and Bazel's coursier
+resolver; checked with coursier 2.1.24, and in its source from 2.0.16 to
+2.1.27) and **Gradle** (checked with Gradle 9.9.4) fill the POM's own
+coordinates first, over any property of the same name: `groupId`,
+`artifactId` and `version`, also with `project.` and `pom.`, and
+`parent.groupId`, `.artifactId` and `.version`, also with `project.`;
+coursier also `project.packaging`. Then come the properties of the POM and
+its parents, a child's winning; never a system property. Neither knows
+`pom.parent.*`, the unprefixed `packaging` or `pom.packaging`. coursier
+fills the parent's names only when the POM has a parent; Gradle fills them
+with the POM's own coordinates when it has none. So `${version}` is the
+version even when the POM has a `version` property. Bazel's `gradle`
+resolver runs Gradle (8.13 in rules_jvm_external 6.9), so it has Gradle's
+rules.
+
+**sbt's Ivy** (an sbt repository read with `useCoursier := false`; checked
+with sbt 1.9.9) fills `parent.groupId` and `parent.version` first, also with
+`project.` (the POM's own group and version when it has no parent), then the
+properties of the POM and its parents, then `groupId`, `artifactId` and
+`version`, also with `project.` and `pom.`. It knows no other name: not
+`parent.artifactId`, the packaging or `pom.parent.*`, and no system property
+or environment variable.
+
+Bazel's `maven` resolver reads POMs with Maven's own model builder (3.9.6
+in rules_jvm_external 6.1, 3.9.10 in 6.9 to 7.3) and keeps Maven 3.9's
+rules, `packaging` included. Its system properties are those of the pin's
+JVM (`bazel run @maven//:pin`): the `-D` options of `JAVA_TOOL_OPTIONS`,
+`JDK_JAVA_OPTIONS`, `JVM_FLAGS`, the repository rule's `JDK_JAVA_OPTIONS`
+and `_JAVA_OPTIONS`, a later one winning (see
+[Bazel](repositories-and-credentials.md#bazel)). Of those, `jvmup` takes
+the names of step 4 (not the JVM's own versions, which it does not know),
+and an option named like an unprefixed field (`-Dversion=...`, or
+`-Denv.version=...`) leaves that placeholder unresolved, as it wins there
+(read in the sources of rules_jvm_external 6.1 and 7.3 and Maven 3.9.6
+and 3.9.10; Maven 3.9.10 and 3.9.16 with `MAVEN_OPTS=-Dversion=...` do the
+same). It sees no environment variable. Ant's Ivy and the build tools
+whose rules `jvmup` has not checked keep Maven's rules without a system
+property.
+
+A parent's coordinates are requested as the POM writes them in Maven and
+coursier, `${...}` included. Gradle fills a placeholder there from the
+POM's own coordinates and properties (a grandparent's coordinates from
+the properties of the POMs below it too, the nearest winning), and sbt's
+Ivy from the POM's own properties; a placeholder they cannot fill leaves
+the POM without a parent,
+as those tools then fail on it (checked with Maven 3.8.8 to 4.0.0-rc-7,
+coursier 2.1.24, Gradle 9.9.4 and sbt 1.9.9).
+
+Parent POMs are read however many levels up (up to 32; a parent that comes
+round again ends the chain), from the first repository of the module that
+has them, in the build's order, as Maven, coursier and Gradle read a
+parent from any repository of the build. A repository with a content filter
+(Gradle's `content { }`, `mavenContent { }`) is asked only when the filter
+admits the parent's group, artifact and version, also when it excludes the
+dependency itself, the POM's own repository too (checked with Gradle
+9.9.4). A filter that cannot be evaluated is not asked, and neither is one
+whose rule for the parent also names a version (`includeVersion`,
+`excludeVersion`) or that depends on configurations or attributes
+(`onlyForConfigurations`, `onlyForAttribute`), which the model does not
+express. Ivy repositories
+are not asked, and neither are repositories that only a POM declares (its
+`<repositories>`), which Maven also reads: `jvmup` looks only in the
+repositories the build declares.
+
+In a Maven build, a relocation is not shown when a parent POM's packaging
+is not `pom` (none declared is `jar`, and a `${...}` is not resolved):
+Maven refuses such a POM ("Invalid packaging for parent POM") and does not
+relocate it. Maven 3 checks every parent up the chain, Maven 4 only the
+POM's own parent (checked with Maven 3.8.8, 3.9.16, 3.10.3 and
+4.0.0-rc-7). A parent that cannot be read or found leaves the relocation
+shown. coursier and Gradle accept such parents. Such a POM gives no
+[Maven prerequisite](#maven-version-of-plugin-updates) and no
+[Scala library](#scala-version-of-library-updates) in a Maven build either.
+
+### Profiles in a dependency's POM
+
+The `<properties>` of a POM's `<profiles>` count when the build tool
+activates the profile there; a later active profile wins over an earlier
+one, and an active profile of a parent POM sets that parent's properties
+(checked with Maven 3.8.8, 3.9.16, 3.10.3 and 4.0.0-rc-7, coursier 2.1.24,
+Gradle 9.9.4 and sbt 1.9.9). The conditions of one `<activation>` must all
+hold.
+
+* **Maven**: `<activeByDefault>` when no other profile of that POM is
+  active; `<jdk>` against the build's Java version (a prefix such as `21`,
+  a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
+  runs there too; an `<os>` with no `name`, `family`, `arch` or `version`
+  never holds, so neither does its profile); `<property>` against the system properties above and
+  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
+  and 4, `packaging` is the packaging of the requested POM, also in its
+  parents' profiles, `jar` when it declares none, whatever `-Dpackaging`
+  says; Maven 3.10 sets no `packaging`), and with Maven 4 also against the POM's own and inherited
+  properties. `env.NAME` is the environment variable `NAME`: one exported
+  empty is set, so `<value>!</value>` does not hold for it; one an rc
+  file may change in a way `jvmup` cannot follow is not decided. A `<file>`
+  condition never holds with Maven 3.10 and later; with older versions it
+  is not decided.
+* **Bazel's `maven` resolver** (rules_jvm_external 6.1 and later): Maven
+  3.9's rules, with the system properties of the resolver's JVM, which
+  `jvmup` does not know beyond its `-D` options, and no user property but
+  the requested POM's
+  `packaging`. So `<activeByDefault>`, `packaging` and a profile with no
+  condition Maven knows are decided; `<jdk>`, `<os>`, `<file>` and any
+  other `<property>` are not. Read in the sources of rules_jvm_external
+  6.1 to 7.3 and Maven 3.9.6 and 3.9.10, not checked against a Bazel run.
+* **coursier**: `<activeByDefault>`, whatever the other profiles; `<jdk>`
+  and `<os>` against the Java version and system `jvmup` cannot know for
+  coursier, so not decided; `<property>` against the POM's coordinates
+  (`project.version` and the like) and its own and inherited properties,
+  never a system property. A `<file>` condition never holds.
+* **Gradle**: a profile whose `<property>` name starts with `!`, which is
+  always active, and, when there is none, those with `<activeByDefault>`
+  (one with both counts as active by default only). Gradle ignores the
+  other conditions.
+* **sbt's Ivy** applies no profile.
+
+When `jvmup` cannot decide whether a profile is active (a property it does
+not know, a `<jdk>` or `<os>` for coursier, a Maven version it does not
+know, a system property of Bazel's `maven` resolver, Ant's Ivy and tools
+whose rules it has not checked), a placeholder that profile could set
+stays unresolved.
+
+A field the relocation omits, or one with a placeholder that cannot be
+resolved or that grows past 4096 bytes, keeps the original value. A
+relocation whose
 coordinates are not Maven coordinates, before or after its placeholders are
 resolved, is
 ignored: the group and artifact must use only letters, digits, `-`, `_` and
@@ -112,9 +307,8 @@ org.codehaus.mojo:versions-maven-plugin  2.16.2  -  -> 2.26.0 (needs Maven 3.9.0
   that exported the build. A model file gives it in
   [`toolVersion`](integration/model.md#project) with `"tool": "maven"`;
   without it nothing is read or labelled.
-* `${property}` values are resolved from the plugin's POM and up to four
-  parent POMs in the same repository, in the same order as
-  [relocations](#relocations); a version range such as `[3.9.0,)`
+* `${property}` values are resolved from the plugin's POM and its parent
+  POMs, as for [relocations](#relocations); a version range such as `[3.9.0,)`
   counts as its lower bound. A value that is not a version, such as text
   with a tab or a newline in it, gives no label.
 * The POM is read from the first repository that lists the version, the one
