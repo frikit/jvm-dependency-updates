@@ -19,12 +19,14 @@ import (
 // (#159); or when its maven-wrapper.properties cannot be read. "" otherwise,
 // also when the folders do not exist (the wrapper has not downloaded the
 // distribution). The folders are named as Maven Wrapper names them, by the
-// file name of distributionUrl's path.
+// file name of distributionUrl's path. The wrapper is the one that runs the
+// build (mavenWrapperDir): in dir or a parent folder (#169).
 func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
-	if dir == "" || !hasWrapperScript(dir) {
+	wrapper := mavenWrapperDir(dir, env.goos)
+	if wrapper == "" {
 		return ""
 	}
-	props := filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
+	props := filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")
 	data, err := os.ReadFile(props)
 	if errors.Is(err, os.ErrNotExist) {
 		return ""

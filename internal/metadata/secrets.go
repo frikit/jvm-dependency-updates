@@ -12,6 +12,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 // RegisterSecrets makes jvmup mask, in all its output, the secrets that
@@ -568,19 +569,137 @@ func proxyEnvUserinfo(v string) (user, pass string, ok bool) {
 	return u.User.Username(), pass, true
 }
 
+// projectOptionFiles are the JVM and tool option files of a project, by
+// the build tool whose launcher reads them.
+var projectOptionFiles = []struct{ tool, file string }{
+	{"maven", ".mvn/jvm.config"}, {"maven", ".mvn/maven.config"},
+	{"sbt", ".jvmopts"}, {"sbt", ".sbtopts"},
+	{"mill", ".mill-jvm-opts"}, {"mill", ".config/mill-jvm-opts"}, {"mill", ".mill-opts"}, {"mill", ".config/mill-opts"},
+}
+
 // projectSecrets takes the values of password-like -D options in the JVM
-// and tool option files of the project in dir (.mvn/jvm.config,
-// .mvn/maven.config, .jvmopts, .sbtopts, .mill-jvm-opts), as redact.Secret
-// values.
+// and tool option files of the project in dir (projectOptionFiles), as
+// redact.Secret values: split at white space as the JVM splits options,
+// and also as the tool reads them, one option a line: Maven 3.9 and later
+// .mvn/maven.config (mavenConfigArgs), Mill's mill-jvm-opts and mill-opts
+// with their variables put in (millConfig), so that a value with a space,
+// or one from a variable, is masked whole (#169). Maven's files are those
+// of the .mvn folder it reads (mavenBaseDir). A file that cannot be read
+// is named by optionFileWarnings.
 func projectSecrets(dir string) {
 	if dir == "" {
 		return
 	}
-	for _, f := range []string{".mvn/jvm.config", ".mvn/maven.config", ".jvmopts", ".sbtopts", ".mill-jvm-opts", ".mill-opts"} {
-		if data, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(f))); err == nil {
-			redact.JVMOptions(string(data))
+	for _, f := range projectOptionFiles {
+		path := filepath.Join(dir, filepath.FromSlash(f.file))
+		if f.tool == "maven" {
+			path = filepath.Join(mavenBaseDir(dir), filepath.FromSlash(f.file))
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		redact.JVMOptions(string(data))
+		if f.file == ".mvn/maven.config" {
+			propertySecrets(mavenConfigArgs(path, ""))
 		}
 	}
+	for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+		opts, _, _ := millConfig(dir, name, os.Getenv)
+		propertySecrets(opts)
+	}
+}
+
+// propertySecrets takes the values of the password-like -Dname=value
+// options among args, each a whole option, as redact.Secret values.
+func propertySecrets(args []string) {
+	for _, a := range args {
+		if kv, ok := strings.CutPrefix(a, "-D"); ok {
+			if name, v, ok := strings.Cut(kv, "="); ok {
+				redact.Property(name, v)
+			}
+		}
+	}
+}
+
+// mavenBaseDir is the folder whose .mvn Maven reads for a build run in
+// dir: the nearest of dir and its parents with a .mvn folder, as bin/mvn's
+// find_maven_basedir finds it (Maven 3.10.3; checked: a module run alone
+// reads its parent's .mvn/jvm.config and .mvn/maven.config), else dir.
+func mavenBaseDir(dir string) string {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return dir
+	}
+	for d := abs; ; {
+		if st, err := os.Stat(filepath.Join(d, ".mvn")); err == nil && st.IsDir() {
+			return d
+		}
+		parent := filepath.Dir(d)
+		if parent == d {
+			return dir
+		}
+		d = parent
+	}
+}
+
+// optionFileWarnings are the warnings for the option files of the build of
+// tool in dir that exist but cannot be read (#169): jvmup uses none of their
+// options and masks none of their values. Maven stops on .mvn/maven.config
+// and its launcher goes on without .mvn/jvm.config; sbt's launcher goes on
+// without .jvmopts and .sbtopts (checked with Maven 3.10.3 and sbt 2.1.3).
+// Mill's launcher stops on the mill-jvm-opts or mill-opts file it reads
+// (millConfig), which may be its root build file, except that Mill 1.0
+// takes an option file it cannot read as empty; one it does not reach
+// gives no warning. Maven's are those of the .mvn folder it reads
+// (mavenBaseDir), also a parent's. A file whose existence cannot be told
+// (its folder cannot be searched) is not there for these launchers either.
+func optionFileWarnings(tool, dir string, getenv func(string) string) []string {
+	if dir == "" {
+		return nil
+	}
+	const unused = "jvmup uses none of its options, and the password-like values it may set are not masked in jvmup's output"
+	var out []string
+	if tool == "mill" {
+		for _, name := range []string{"mill-jvm-opts", "mill-opts"} {
+			if _, _, f := millConfig(dir, name, getenv); f != "" {
+				says := "Mill's launcher stops on it"
+				// Mill 1.0 reads no .config/<name> (Mill 1.1.7 and later do).
+				if strings.HasPrefix(f, ".") && !strings.HasPrefix(f, ".config/") {
+					switch v := millLauncherVersion(dir, getenv); {
+					case v == "":
+						says = "Mill's launcher stops on it (Mill 1.0's takes it as empty)"
+					case version.Compare(v, "1.1.0") < 0:
+						says = "Mill 1.0's launcher takes it as empty"
+					}
+				}
+				w := filepath.Join(dir, filepath.FromSlash(f)) + " cannot be read: " + says + "; " + unused
+				if !slices.Contains(out, w) {
+					out = append(out, w)
+				}
+			}
+		}
+		return out
+	}
+	base := dir
+	if tool == "maven" {
+		base = mavenBaseDir(dir)
+	}
+	for _, f := range projectOptionFiles {
+		if f.tool != tool {
+			continue
+		}
+		path := filepath.Join(base, filepath.FromSlash(f.file))
+		if _, found, err := readExisting(path); !found || err == nil {
+			continue
+		}
+		stops := map[string]string{"maven": "Maven's launcher goes on without it", "sbt": "sbt's launcher goes on without it"}[tool]
+		if f.file == ".mvn/maven.config" {
+			stops = "Maven stops on it"
+		}
+		out = append(out, path+" cannot be read: "+stops+"; "+unused)
+	}
+	return out
 }
 
 // registerHeldSecrets takes coursier's credentials and those a Bazel build

@@ -613,6 +613,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.gradle, notes = readGradleProperties(opts.ProjectDir, home, os.Getenv, os.Environ())
 		s.notes = append(s.notes, notes...)
 	}
+	s.warnings = append(s.warnings, optionFileWarnings(opts.Tool, opts.ProjectDir, os.Getenv)...)
 	mavenEnv := defaultMavenEnv.forBuild(opts.ProjectDir, launcherOf(opts))
 	mavenEnv.version = opts.ToolVersion
 	files := mavenSettingsFiles(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv)

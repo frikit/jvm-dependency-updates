@@ -1763,11 +1763,16 @@ func mavenOption(arg string, names ...string) (value string, inline, found bool)
 }
 
 // globalSettings returns conf/settings.xml of the Maven installation the
-// build runs, or "" if none is found.
+// build runs, or "" if none is found. With a Maven wrapper
+// (mavenWrapperDir) whose maven-wrapper.properties is there, it is the
+// wrapper's distribution; also when the properties, or their folder,
+// cannot be read: the wrapper then stops (both types of maven-wrapper
+// 3.3.2, checked), so the mvn on PATH never runs the build, and none is
+// found (wrapperUnlistedWarning says so).
 func globalSettings(dir, home string, env mavenEnv) string {
-	if dir != "" {
-		if _, err := os.Stat(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")); err == nil && hasWrapperScript(dir) {
-			return wrapperGlobalSettings(dir, home, env)
+	if wrapper := mavenWrapperDir(dir, env.goos); wrapper != "" {
+		if _, err := os.Stat(filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")); !errors.Is(err, os.ErrNotExist) {
+			return wrapperGlobalSettings(wrapper, home, env)
 		}
 	}
 	if bin, err := env.lookPath("mvn"); err == nil {
@@ -1792,8 +1797,23 @@ func globalSettings(dir, home string, env mavenEnv) string {
 	return ""
 }
 
-func hasWrapperScript(dir string) bool {
-	return isFile(filepath.Join(dir, "mvnw")) || isFile(filepath.Join(dir, "mvnw.cmd"))
+// mavenWrapperDir is the folder of the Maven wrapper that runs the build in
+// dir on goos: dir or the nearest parent up to the repository root with
+// the script the export runs there (mavenCommand: mvnw, or mvnw.cmd on
+// Windows); "" when there is none, and the mvn on PATH runs the build.
+// Both types of maven-wrapper 3.3.2 read .mvn/wrapper/maven-wrapper.properties
+// next to the script, also when a module runs ../mvnw (checked: the
+// module's build then reads conf/settings.xml of the distribution the
+// parent's maven-wrapper.properties names).
+func mavenWrapperDir(dir, goos string) string {
+	if dir == "" {
+		return ""
+	}
+	name := "mvnw"
+	if goos == "windows" {
+		name = "mvnw.cmd"
+	}
+	return extract.WrapperDir(dir, name)
 }
 
 // wrapperGlobalSettings finds conf/settings.xml of the distribution that

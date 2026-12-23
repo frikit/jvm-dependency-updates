@@ -205,6 +205,19 @@ func TestMaskBuildReadsNamesUnreadOptionFiles(t *testing.T) {
 	if got := maskBuildReads(other, "1.4.1"); len(got) != 0 {
 		t.Errorf(".config file: unread %q", got)
 	}
+	// Nor does a .config folder that cannot be searched: Mill's launcher,
+	// which asks Files.exists first, finds no file in it and goes on
+	// (checked with Mill 1.4.1), as jvmup's lookups do (#169).
+	hidden := t.TempDir()
+	writeFiles(t, hidden, map[string]string{".config/mill-jvm-opts": "-Dhidden.pw=Hidden-Valu3-169\n", "build.mill": "package build\n"})
+	folder := filepath.Join(hidden, ".config")
+	if err := os.Chmod(folder, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(folder, 0o755) })
+	if got := maskBuildReads(hidden, "1.4.1"); len(got) != 0 {
+		t.Errorf("unsearchable .config: unread %q", got)
+	}
 	if want := []string{".config/mill-opts", ".mill-jvm-opts", "build.mill", "build.mill.yaml"}; !slices.Equal(unread, want) {
 		t.Errorf("unread %q, want %q", unread, want)
 	}

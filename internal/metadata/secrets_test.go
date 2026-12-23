@@ -28,7 +28,10 @@ func TestRegisterSecrets(t *testing.T) {
 		".gradle/gradle.properties": "corpPassword=gradlePw1\ncorpUsername=someone1\norg.gradle.jvmargs=-Dp.token=jvmArgTok1\n",
 		".netrc":                    "machine repo.example login u password netrcPw1\n",
 	})
-	writeFiles(t, project, map[string]string{".mvn/jvm.config": "-Dhttps.proxyPassword=jvmConfigPw1\n", ".jvmopts": "-J-Drepo.secret=jvmoptsPw1\n"})
+	// Mill 1.1.7 and later read .config/mill-jvm-opts and .config/mill-opts
+	// too (#169).
+	writeFiles(t, project, map[string]string{".mvn/jvm.config": "-Dhttps.proxyPassword=jvmConfigPw1\n", ".jvmopts": "-J-Drepo.secret=jvmoptsPw1\n",
+		".config/mill-jvm-opts": "-Dcorp.password=millConfigPw169\n", ".config/mill-opts": "-Dcorp.token=millOptsTok169\n"})
 	t.Setenv("COURSIER_CREDENTIALS", "repo.example u:coursierPw1")
 	t.Setenv("GRADLE_USER_HOME", home+"/.gradle")
 	t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envRepoPw1")
@@ -45,7 +48,7 @@ func TestRegisterSecrets(t *testing.T) {
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: tool,
 			Build: &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "b", Username: "u", Password: "buildPw1"}}}})
 	}
-	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
+	all := "serverPw1 headerTok1 proxyPw1 sbtCredPw1 gradlePw1 jvmArgTok1 netrcPw1 jvmConfigPw1 jvmoptsPw1 millConfigPw169 millOptsTok169 coursierPw1 envRepoPw1 tool opts1 buildPw1 envVarPw52 envVarTok52 mavenConfigPw1"
 	if got := redact.Text(all); strings.Trim(strings.ReplaceAll(got, "***", ""), " ") != "" {
 		t.Errorf("%q", got)
 	}
@@ -57,6 +60,37 @@ func TestRegisterSecrets(t *testing.T) {
 		if got := redact.Text(kept); got != kept {
 			t.Errorf("%q", got)
 		}
+	}
+}
+
+// Mill takes each line of mill-jvm-opts and mill-opts as one option, with
+// its variables put in, and Maven 3.9 and later each line of
+// .mvn/maven.config, also a parent's .mvn for a module run alone: a
+// password-like value is masked whole, also when it holds a space or comes
+// from a variable (#169). Before, only its first word was.
+func TestRegisterSecretsOptionLines(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	t.Setenv("MILL_VERSION", "")
+	t.Setenv("RV_NEXUS_PW", "EnvNexus169")
+	home, dir := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{
+		".mill-version":     "1.4.1",
+		".config/mill-opts": "-Dother.secret=FirstWord169 SecondWord169\n-Dnexus.token=$RV_NEXUS_PW\n",
+		"build.mill":        "package build\n",
+		".mvn/maven.config": "-Dcorp.password=ParentCfg169 TailWord169\n",
+		"module/pom.xml":    "<project/>",
+	})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: dir, Tool: "mill"})
+	for _, v := range []string{"FirstWord169 SecondWord169", "EnvNexus169"} {
+		if got := redact.Text("-D" + "x=" + v); got != "-Dx=***" {
+			t.Errorf("mill: %q", got)
+		}
+	}
+	redact.ForgetSecrets()
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: filepath.Join(dir, "module"), Tool: "maven", ToolVersion: "3.9.11"})
+	if got := redact.Text("-Dx=ParentCfg169 TailWord169"); got != "-Dx=***" {
+		t.Errorf("parent .mvn: %q", got)
 	}
 }
 
