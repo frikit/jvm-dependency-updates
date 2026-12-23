@@ -192,3 +192,41 @@ func TestCatalogSourcesOfNestedBuilds(t *testing.T) {
 		}
 	}
 }
+
+// The export folder is listed only in part: readExports fails rather than
+// leave out nested builds, and unreportedBuilds and the readers of the
+// credentials, masked values and problems say so, with what was found and
+// the main build's file of each found by name (#130).
+func TestPartlyListedExportFolder(t *testing.T) {
+	tmp := t.TempDir()
+	output := filepath.Join(tmp, "model.json")
+	lib := filepath.FromSlash("/work/lib")
+	writeExport(t, output, testBuild{root: filepath.FromSlash("/work/app"), modules: map[string]string{":": ":app"}})
+	started, _ := json.Marshal(map[string]string{"dir": lib})
+	writeFile(t, filepath.Join(tmp, "started-1.json"), string(started))
+	writeFile(t, filepath.Join(tmp, "credentials.json"), `[{"id":"corp","url":"https://repo.example/m2","username":"u","password":"p4ssw0rd"}]`)
+	// The main build's credentials.json is looked for by name.
+	failListing(t, "credentials.json")
+	if _, _, err := readExports(output); err == nil || !strings.Contains(err.Error(), "listing broke off") {
+		t.Errorf("readExports: %v", err)
+	}
+	if _, dirs, err := unreportedBuilds(tmp); err == nil || !slices.Equal(dirs, []string{lib}) {
+		t.Errorf("unreportedBuilds: %q, %v", dirs, err)
+	}
+	if dirs := startedBuilds(tmp); !slices.Equal(dirs, []string{lib}) {
+		t.Errorf("startedBuilds: %q", dirs)
+	}
+	if entries, ok := readCredentials(tmp); ok || len(entries) != 1 {
+		t.Errorf("readCredentials: %v, %v", entries, ok)
+	}
+	if _, ok := readSecrets(tmp); ok {
+		t.Error("readSecrets: ok")
+	}
+	if _, ok := readMasked(tmp); ok {
+		t.Error("readMasked: ok")
+	}
+	want := []string{"the problems Gradle 8.5 had reading repository credentials could not be read"}
+	if got := problemWarnings(tmp, "8.5"); !slices.Equal(got, want) {
+		t.Errorf("problemWarnings: %q", got)
+	}
+}

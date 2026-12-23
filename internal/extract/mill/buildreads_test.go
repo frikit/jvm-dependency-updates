@@ -184,24 +184,41 @@ func TestLauncherInterpolation(t *testing.T) {
 	}
 }
 
-// When the version of the Mill that runs is unknown, the text on each side
-// of $MILL_VERSION in a value the build reads is masked, each part on its
-// own (#117).
+// When the version of the Mill that runs is unknown, a value the build
+// reads with $MILL_VERSION in it is masked with any version in its place,
+// and the text on each side of it on its own (#117), also when each part
+// is shorter than redact.MinSecret, and where output cut short ends inside
+// it; not a plain URL, a value the build does not read, or one whose parts
+// are too short together (#130).
 func TestMaskBuildReadsUnknownVersion(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	dir := t.TempDir()
 	writeFiles(t, dir, map[string]string{
-		".mill-jvm-opts": "-Dsplit.pw=Head-Valu3-117/${MILL_VERSION}/Tail-Valu3-117\n",
-		"build.mill":     "package build\nval q = sys.props(\"split.pw\")\n",
+		".mill-jvm-opts": "-Dsplit.pw=Head-Valu3-117/${MILL_VERSION}/Tail-Valu3-117\n-Dshort.pw=Abc12${MILL_VERSION}Xyz34\n" +
+			"-Drepo.url=https://repo.example/mill/${MILL_VERSION}/\n-Dtiny.pw=ab${MILL_VERSION}cd\n-Dunread.pw=Def56${MILL_VERSION}Uvw78\n",
+		"build.mill": "package build\nval q = sys.props(\"split.pw\") + sys.props(\"short.pw\") + sys.props(\"repo.url\") + sys.props(\"tiny.pw\")\n",
 	})
 	for _, k := range []string{"JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
 		t.Setenv(k, "")
 	}
 	maskBuildReads(dir, "")
-	in := "Head-Valu3-117/1.4.1/Tail-Valu3-117 and /Tail-Valu3-117"
-	if got, want := redact.Values(in), "***1.4.1*** and ***"; got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for in, want := range map[string]string{
+		"Head-Valu3-117/1.4.1/Tail-Valu3-117 and /Tail-Valu3-117": "*** and ***",
+		"pw Abc121.4.1Xyz34, Abc120.13.0-M1-28-c9e4f1Xyz34 end":   "pw ***, *** end",
+		`{"pw":"Abc121.4.1Xyz34"}`:                                `{"pw":"***"}`,
+		"Abc12 and Xyz34 alone":                                   "Abc12 and Xyz34 alone",
+		"https://repo.example/mill/1.4.1/":                        "https://repo.example/mill/1.4.1/",
+		"ab1.4.1cd Def561.4.1Uvw78":                               "ab1.4.1cd Def561.4.1Uvw78",
+	} {
+		if got := redact.Values(in); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"stopped at Abc121.4": "stopped at ***", "stopped at Abc12": "stopped at ***", "stopped at 1.4.1": "stopped at 1.4.1"} {
+		if got := redact.Partial(in); got != want {
+			t.Errorf("Partial %q: got %q, want %q", in, got, want)
+		}
 	}
 }
 
