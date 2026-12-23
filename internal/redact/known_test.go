@@ -115,10 +115,23 @@ func TestJVMOptionsAndCredential(t *testing.T) {
 	Property("corpUsername", "someone2")
 	Credential(model.Credential{Headers: map[string]string{"Authorization": "Bearer h3ader1"}, Query: "x=1&access_token=qu3ry1&bad"})
 	Credential(model.Credential{FromURL: "https://h/m2", Username: "t0kenUser"})
-	Credential(model.Credential{Username: "notsecret", ExtraAuthorization: "Basic ZXh0cmE6cGFzcw=="})
-	got := Text("a b c d t0ken1 someone gradlePw1 someone2 h3ader1 qu3ry1 t0kenUser notsecret ZXh0cmE6cGFzcw==")
-	if want := "*** *** someone *** someone2 *** *** *** notsecret ***"; got != want {
+	// A user sent without a password is a token wherever it was written
+	// (#135); a user with a password is not a secret.
+	Credential(model.Credential{Username: "t0kenUser2", ExtraAuthorization: "Basic ZXh0cmE6cGFzcw=="})
+	Credential(model.Credential{Username: "notsecret", Password: "pAssw0rd1"})
+	got := Text("a b c d t0ken1 someone gradlePw1 someone2 h3ader1 qu3ry1 t0kenUser t0kenUser2 notsecret pAssw0rd1 ZXh0cmE6cGFzcw==")
+	if want := "*** *** someone *** someone2 *** *** *** *** notsecret *** ***"; got != want {
 		t.Errorf("%q, want %q", got, want)
+	}
+	// The Basic authentication of a user without a password too.
+	if got := Text(base64.StdEncoding.EncodeToString([]byte("t0kenUser2:"))); got != "***" {
+		t.Errorf("Basic of a user alone: %q", got)
+	}
+	// None for no user and no password.
+	ForgetSecrets()
+	Credential(model.Credential{RepositoryID: "corp"})
+	if got := knownForms(); len(got) != 0 {
+		t.Errorf("an empty credential took %q", got)
 	}
 }
 

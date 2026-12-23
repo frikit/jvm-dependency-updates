@@ -2078,8 +2078,9 @@ corp.pass-on-redirect=false
   whose scheme is written `http` or `https`, in lower case (it compares
   the scheme as written; 2.1.27 ignores its case): a repository declared
   `HTTP://repo.example/` gets none, and jvmup does the same (the exports
-  keep the scheme as written), after a
-  redirect with the `Location`'s scheme, and says so in the 401 (observed
+  keep the scheme as written), and says so in the 401 (coursier follows
+  no redirect from such a URL, or to a `Location` written so: see
+  [redirects](#redirects)) (observed
   with sbt 1.9.9 and 1.13.2; the coursier versions from the bytecode of
   their `DirectCredentials`). Every coursier compares the host in the same case:
   `Repo.Example.com` is not `repo.example.com` for those tools, and jvmup
@@ -2175,8 +2176,9 @@ same way (observed with scala-cli 1.20.0 and Mill 1.4.1 against a local
 server; the versions from the bytecode of coursier 2.1.0-M7 and
 2.1.0-RC1). sbt sends none of them, as for coursier's other entries
 (observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
-file is the one of [scala-cli's mirrors](#coursier-mirrors), a JSON
-document such as:
+file is the one of [scala-cli's mirrors](#coursier-mirrors) (for Pants,
+the `-Dscala-cli.config` of `[coursier].jvm_options` or the default file,
+never `SCALA_CLI_CONFIG`), a JSON document such as:
 
 ```json
 {"repositories": {"credentials": [
@@ -3391,7 +3393,12 @@ gets its own (checked with scala-cli 1.20.0, Mill 1.4.1, sbt 1.11.7 and
 the scalafmt lookups of sbt-scalafmt before 2.6, with coursier's own
 entries ([scalafmt](supported-builds.md#scalafmt)). Like
 coursier, jvmup does not follow a redirect from `https://` to `http://`
-for these tools: the lookup fails. sbt sends none
+for these tools: the lookup fails. Nor does it follow one whose
+`Location` writes its scheme in upper case (`HTTPS://`), or any redirect
+from a repository written so (`HTTP://repo.example/`): coursier compares
+both, as written, with `http://` and `https://` (every version from 2.1.0
+to 2.1.27; observed with scala-cli 1.20.0 and Mill 1.1.10 against a local
+server), and takes the 3xx as the answer. sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
 with the entry of the host that asks, in the charset that challenge names. Mill's and bleep's credentials are dropped on any
 redirect, to the same host too, unless their `Authentication` passes them
@@ -3646,14 +3653,21 @@ they are). It reads them before the build tool runs:
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
+* of every one of these credentials that has a user and no password (a
+  `settings.xml` server or proxy with an empty `<password>`, an inline
+  coursier `host user:`, an empty `.password` in `credentials.properties`,
+  scala-cli's `"password": "value:"`, a `~/.netrc` `login` without a
+  `password`), the user, which is then a token;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that
   `Credentials(Path.userHome / ...)`, `Credentials(file("..."))` or
   `Credentials(new File("..."))` in the build definition name;
 
-and, once the build is read, the build's own credentials and the
-userinfo and query credentials of its repository URLs. Gradle's, sbt's and
+and, once the build is read, the build's own credentials (also a user
+without a password) and the userinfo and query credentials of its
+repository URLs; and, at each lookup, the user and password it sends,
+whatever their sources (`JVMUP_REPO_<ID>_USERNAME` alone, for one). Gradle's, sbt's and
 Mill's output with `-v` is held until jvmup has read the credentials the
 tool resolved for the build's repositories and the proxy passwords of its
 JVM (for `jvmup export` too, whose model keeps none of them), then passed
@@ -3868,8 +3882,10 @@ builds alike (checked with scala-cli 1.19.0, Mill 1.4.1, sbt 1.9.9, 1.13.2
 and 2.1.2, and rules_jvm_external 5.3 and 6.7; rules_jvm_external before
 5.0 runs coursier 2.0, which does not read them, checked with 4.5), and so
 does jvmup. The file is `SCALA_CLI_CONFIG`, else (for Mill, scala-cli and
-Bazel, and for Pants from `[coursier].jvm_options`) the `scala-cli.config`
-property, else `secrets/config.json` in scala-cli's data folder:
+Bazel) the `scala-cli.config` property, else `secrets/config.json` in
+scala-cli's data folder. Pants runs coursier without the environment, so
+for Pants it is the `-Dscala-cli.config` of `[coursier].jvm_options`, else
+the default file, never `SCALA_CLI_CONFIG` (see [coursier's proxy setup](#coursiers-proxy-setup)):
 
 | OS | File |
 |---|---|
