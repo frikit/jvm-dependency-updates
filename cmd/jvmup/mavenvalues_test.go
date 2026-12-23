@@ -32,6 +32,9 @@ func TestMavenValuesNotShown(t *testing.T) {
 		// what follows its last dot (#167).
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret.x",
+		`https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=a/Zq9secret\b.x`,
+		// Its end is also the start of the file name.
+		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret/a",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip#a/Zq9secret",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip?sig=Zq9secret.x",
 		"https://repo.example/maven/apache-maven-3.9.9-bin.zip;sig=Zq9secret",

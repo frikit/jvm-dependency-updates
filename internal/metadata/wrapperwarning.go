@@ -49,7 +49,15 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		}
 		if _, err := os.ReadDir(folder); err != nil && !errors.Is(err, os.ErrNotExist) {
 			if !wrapperFolderShown(dist, filepath.Base(folder)) {
-				folder = "in " + filepath.Dir(folder)
+				// Up to wrapper/dists, not filepath.Dir: on Windows a \ in the
+				// value splits the folder's name.
+				dists := filepath.Join("wrapper", "dists")
+				if i := strings.Index(folder, dists); i >= 0 {
+					folder = folder[:i+len(dists)]
+				} else {
+					folder = "wrapper/dists"
+				}
+				folder = "in " + folder
 			}
 			return "the Maven wrapper's distribution folder " + folder + " cannot be listed, and no folder in it named by the hash of distributionUrl holds conf/settings.xml: jvmup reads no global settings for this build, so mirrors, servers and proxies that the wrapper's Maven reads there are not used"
 		}
@@ -64,7 +72,8 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 // query. A value the wrapper cannot use may put any of these there (a ?, #
 // or / in a password, no scheme, no path), and the name alone does not tell,
 // so the value as written decides (#159). The script-only wrapper takes what
-// follows the last slash of the whole value, also of a query (#167).
+// follows the last slash of the whole value, also of a query, whose end may
+// start the file name too (#167).
 func wrapperFolderShown(dist, folder string) bool {
 	urlPath, rest := dist, ""
 	if i := strings.IndexAny(dist, "?#"); i >= 0 {
@@ -73,5 +82,5 @@ func wrapperFolderShown(dist, folder string) bool {
 	_, urlPath, _ = strings.Cut(urlPath, "://")
 	i := strings.LastIndex(urlPath, "/")
 	file := urlPath[i+1:]
-	return i >= 0 && strings.HasPrefix(file, folder) && !strings.ContainsAny(file, "@:;&=%") && !strings.Contains(rest, "@")
+	return i >= 0 && strings.HasPrefix(file, folder) && !strings.ContainsAny(file, "@:;&=%") && !strings.ContainsAny(rest, `@/\`)
 }
