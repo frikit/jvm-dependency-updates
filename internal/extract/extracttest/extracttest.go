@@ -7,7 +7,13 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -22,31 +28,130 @@ var buildOutputs = map[string]bool{
 	".bsp": true, ".bloop": true, ".metals": true, ".idea": true,
 }
 
+// TempDir returns a new folder in the temporary folder, its name starting with
+// prefix, for a test whose build tool may still write to it, or hold its
+// files on Windows, when the test ends. The cleanup of t.TempDir then fails
+// the test; this one is best effort: it tries for removeWait, and what is
+// left goes once the test process has ended (testcache.RemoveAtExit), also
+// when a go test -timeout panic or a signal skips the cleanup (#60, #199).
+func TempDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		for end := time.Now().Add(removeWait); ; time.Sleep(50 * time.Millisecond) {
+			err := os.RemoveAll(dir)
+			if err == nil {
+				return
+			}
+			if time.Now().After(end) {
+				t.Logf("%s is left until the test process ends: %v", dir, err)
+				return
+			}
+		}
+	})
+	if err := testcache.RemoveAtExit(dir, "."); err != nil {
+		t.Logf("%s is left if the test process ends early: %v", dir, err)
+	}
+	return dir
+}
+
+// removeWait is how long TempDir's cleanup tries to remove the folder.
+var removeWait = 2 * time.Second
+
+// GradleHome returns a new folder for a test to use as its Gradle user home
+// (TempDir, StopGradle). Call it after t.TempDir: the project is then
+// removed after its Gradle daemon has ended.
+func GradleHome(t *testing.T) string {
+	t.Helper()
+	home := TempDir(t, "jvmup-gradle-home-")
+	StopGradle(t, home)
+	return home
+}
+
+// StopGradle has the test wait at its end for the Gradle daemons that ran
+// with the Gradle user home home, a temporary one of the test's, never the
+// developer's. Without a daemon (--no-daemon, org.gradle.daemon=false)
+// Gradle still runs the build in a daemon of its own when the JVM options
+// of the build, here the default ones, are not those of the gradle command.
+// That daemon stops after the one build, but the command does not wait for
+// it: it returns once it has the result, and only then does the daemon
+// close and clean up its caches in the Gradle user home (#199). A daemon
+// that has not ended after gradleWait is stopped (gradle --stop, which asks
+// only the daemons of that home).
+func StopGradle(t *testing.T, home string) {
+	t.Helper()
+	t.Cleanup(func() {
+		if daemonsEnded(home, gradleWait) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		cmd := extract.Command(ctx, home, gradleCommand, "--gradle-user-home", home, "--stop")
+		cmd.WaitDelay = 10 * time.Second
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Logf("gradle --stop for %s: %v\n%s", home, err, out)
+		}
+		if !daemonsEnded(home, 30*time.Second) {
+			t.Logf("a Gradle daemon of %s still runs", home)
+		}
+	})
+}
+
+// gradleWait is how long StopGradle waits for the daemons to end by
+// themselves.
+var gradleWait = 10 * time.Second
+
+// gradleCommand is the Gradle that StopGradle runs, the one the tests run.
+var gradleCommand = "gradle"
+
+// daemonsEnded waits up to d for the Gradle daemons that ran with the Gradle
+// user home home to end, and reports whether they have. Each has a log
+// there named for its process ID, daemon/<version>/daemon-<pid>.out.log.
+func daemonsEnded(home string, d time.Duration) bool {
+	logs, _ := fs.Glob(os.DirFS(home), "daemon/*/daemon-*.out.log")
+	for end := time.Now().Add(d); ; time.Sleep(20 * time.Millisecond) {
+		logs = slices.DeleteFunc(logs, func(log string) bool {
+			pid, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(path.Base(log), "daemon-"), ".out.log"))
+			return err != nil || !running(pid)
+		})
+		if len(logs) == 0 {
+			return true
+		}
+		if time.Now().After(end) {
+			return false
+		}
+	}
+}
+
+// running reports whether a process of this user's with the ID pid runs.
+func running(pid int) bool {
+	p, err := os.FindProcess(pid)
+	if err != nil {
+		return false
+	}
+	defer p.Release()
+	// Windows finds only a process that is there, and takes no signal 0.
+	return runtime.GOOS == "windows" || p.Signal(syscall.Signal(0)) == nil
+}
+
 // CopyWithSpaces copies the fixture directory src into a directory whose path
 // contains spaces, points the temporary directory (where the exporters write
 // their files) at another such directory, and returns the copy. Launchers such
 // as gradlew.bat, mvnw.cmd, mill.bat and sbt.bat must pass these paths
 // through unchanged.
 //
-// Cleanup is best effort: a build tool daemon may still hold files in the
-// copy, and Windows does not let us remove them. When a go test -timeout
-// panic or a signal skips it, the copy is removed once the test process has
-// ended (testcache.RemoveAtExit).
+// Cleanup is best effort (TempDir): a build tool daemon may still hold files
+// in the copy, and Windows does not let us remove them.
 func CopyWithSpaces(t *testing.T, src string) string {
 	t.Helper()
 	src, err := filepath.Abs(src)
 	if err != nil {
 		t.Fatal(err)
 	}
-	base, err := os.MkdirTemp("", "jvmup space ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { os.RemoveAll(base) })
-	// A go test -timeout panic or a signal skips the cleanup (#60).
-	if err := testcache.RemoveAtExit(base, "."); err != nil {
-		t.Logf("%s is left if the test process ends early: %v", base, err)
-	}
+	base := TempDir(t, "jvmup space ")
 	// Build tools report canonical paths (/private/var on macOS, long names
 	// instead of RUNNER~1 on Windows).
 	if base, err = filepath.EvalSymlinks(base); err != nil {

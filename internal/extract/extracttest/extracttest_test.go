@@ -5,14 +5,19 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 )
 
 // The test binary doubles as a fake Mill: JVMUP_EXTRACTTEST_FAKE_MILL names
-// the file it writes its arguments to.
+// the file it writes its arguments to; and as a fake Gradle (fakeGradle),
+// with JVMUP_EXTRACTTEST_FAKE_GRADLE the folder of its files.
 func TestMain(m *testing.M) {
+	if work := os.Getenv("JVMUP_EXTRACTTEST_FAKE_GRADLE"); work != "" && len(os.Args) > 2 && !strings.HasPrefix(os.Args[1], "-test.") {
+		os.Exit(fakeGradle(work, os.Args[1:]))
+	}
 	if marker := os.Getenv("JVMUP_EXTRACTTEST_FAKE_MILL"); marker != "" {
 		if err := os.WriteFile(marker, []byte(strings.Join(os.Args[1:], " ")), 0o600); err != nil {
 			os.Exit(1)
@@ -134,5 +139,145 @@ func TestRealMillHelper(t *testing.T) {
 			time.Sleep(time.Hour)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+// fakeGradle is gradle --stop, which writes its arguments to work/args and
+// has the daemon end (work/stop); or, as "daemon home", a daemon: it writes to
+// caches in home until work/stop or work/ending is there, a while longer,
+// and then work/ended. It gives up after a minute.
+func fakeGradle(work string, args []string) int {
+	put := func(name, content string) { os.WriteFile(filepath.Join(work, name), []byte(content), 0o644) }
+	if args[0] != "daemon" {
+		put("args", strings.Join(args, "\n"))
+		put("stop", "")
+		return 0
+	}
+	caches := filepath.Join(args[1], "caches", "9.9.4")
+	last := time.Now().Add(time.Minute)
+	for n, ending := 0, false; time.Now().Before(last); time.Sleep(time.Millisecond) {
+		n++
+		os.MkdirAll(caches, 0o755)
+		os.WriteFile(filepath.Join(caches, fmt.Sprint(n%50)), nil, 0o644)
+		put("running", "")
+		for _, name := range []string{"stop", "ending"} {
+			if _, err := os.Stat(filepath.Join(work, name)); err == nil && !ending {
+				ending, last = true, time.Now().Add(300*time.Millisecond)
+			}
+		}
+	}
+	put("ended", "")
+	return 0
+}
+
+// The cleanup of a temporary Gradle user home waits for the daemon that
+// still writes there after the gradle command has returned, stops one that
+// does not end by itself, by its Gradle user home, and then removes the
+// folder (#199).
+func TestGradleHomeOutlivedByDaemon(t *testing.T) {
+	savedWait, savedCommand := gradleWait, gradleCommand
+	t.Cleanup(func() { gradleWait, gradleCommand = savedWait, savedCommand })
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	gradleCommand = exe
+	for _, ends := range []bool{true, false} {
+		work := t.TempDir()
+		has := func(name string) bool {
+			_, err := os.Stat(filepath.Join(work, name))
+			return err == nil
+		}
+		home := ""
+		ok := t.Run(fmt.Sprint("daemon ends by itself ", ends), func(t *testing.T) {
+			t.Setenv("JVMUP_EXTRACTTEST_FAKE_GRADLE", work)
+			home = GradleHome(t)
+			cmd := exec.Command(exe, "daemon", home)
+			if err := cmd.Start(); err != nil {
+				t.Fatal(err)
+			}
+			// Reaped at once: an ended child that is not still counts as
+			// running.
+			reaped := make(chan struct{})
+			go func() {
+				cmd.Wait()
+				close(reaped)
+			}()
+			log := filepath.Join(home, "daemon", "9.9.4", fmt.Sprintf("daemon-%d.out.log", cmd.Process.Pid))
+			if err := os.MkdirAll(filepath.Dir(log), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(log, nil, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			for end := time.Now().Add(20 * time.Second); !has("running"); time.Sleep(10 * time.Millisecond) {
+				if time.Now().After(end) {
+					cmd.Process.Kill()
+					<-reaped
+					t.Fatal("the fake daemon did not start")
+				}
+			}
+			if ends {
+				gradleWait = time.Minute
+				if err := os.WriteFile(filepath.Join(work, "ending"), nil, 0o644); err != nil {
+					t.Fatal(err)
+				}
+				return
+			}
+			gradleWait = 50 * time.Millisecond
+		})
+		if !ok {
+			t.Fatal("the subtest failed")
+		}
+		if ends && (!has("ended") || has("args")) {
+			t.Errorf("did not wait for the daemon (ended %v), or stopped one that was ending (%v)", has("ended"), has("args"))
+		}
+		if !ends {
+			args, err := os.ReadFile(filepath.Join(work, "args"))
+			if want := "--gradle-user-home\n" + home + "\n--stop"; err != nil || string(args) != want {
+				t.Errorf("gradle %q (%v), want %q", args, err, want)
+			}
+		}
+		if _, err := os.Stat(home); !os.IsNotExist(err) {
+			t.Errorf("Gradle user home kept: %v", err)
+		}
+	}
+}
+
+// A folder that cannot be removed does not fail its test (#199).
+func TestTempDirKept(t *testing.T) {
+	if runtime.GOOS != "windows" && os.Geteuid() == 0 {
+		t.Skip("a read-only folder keeps nothing from root")
+	}
+	saved := removeWait
+	removeWait = 0
+	t.Cleanup(func() { removeWait = saved })
+	dir, release := "", func() {}
+	ok := t.Run("held", func(t *testing.T) {
+		dir = TempDir(t, "jvmup-held-")
+		locked := filepath.Join(dir, "locked")
+		if err := os.Mkdir(locked, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.Create(filepath.Join(locked, "file"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Windows removes no open file; elsewhere its folder is read-only.
+		release = func() {
+			f.Close()
+			os.Chmod(locked, 0o755)
+		}
+		if runtime.GOOS != "windows" {
+			if err := os.Chmod(locked, 0o555); err != nil {
+				t.Fatal(err)
+			}
+		}
+	})
+	_, err := os.Stat(dir)
+	release()
+	os.RemoveAll(dir)
+	if !ok || err != nil {
+		t.Errorf("the test passed: %v; its folder: %v, want it kept", ok, err)
 	}
 }

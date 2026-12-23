@@ -18,6 +18,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
@@ -205,7 +206,7 @@ func TestIntegrationCredentialProblems(t *testing.T) {
 			}
 			initScript = bytes.ReplaceAll(saved, []byte(tc.old), []byte(tc.new))
 			dir := t.TempDir()
-			userHome := t.TempDir()
+			userHome := extracttest.GradleHome(t)
 			for name, content := range map[string]string{
 				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'creds'\n",
 				filepath.Join(dir, "build.gradle"): "repositories { maven { name = 'corp'; url = uri('https://corp.example.invalid/m2')\n" +
@@ -396,7 +397,8 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			userHome := filepath.Join(t.TempDir(), "gradle home")
+			userHome := filepath.Join(extracttest.TempDir(t, "jvmup-gradle-home-"), "gradle home")
+			extracttest.StopGradle(t, userHome)
 			url := repo.URL + "/"
 			files := map[string]string{
 				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'creds'\n",
@@ -489,7 +491,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
 	}
 	const password = "proxy-secret-77b4"
-	dir, userHome := t.TempDir(), t.TempDir()
+	dir, userHome := t.TempDir(), extracttest.GradleHome(t)
 	for name, content := range map[string]string{
 		filepath.Join(dir, "settings.gradle"): "rootProject.name = 'proxy'\n",
 		filepath.Join(dir, "gradle.properties"): "org.gradle.jvmargs=-Dhttps.proxyHost=jvmargs.example -Dhttps.proxyPort=3128 " +
@@ -550,7 +552,7 @@ func TestIntegrationConfigurationFailureMasked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
-			dir, userHome := t.TempDir(), t.TempDir()
+			dir, userHome := t.TempDir(), extracttest.GradleHome(t)
 			for name, content := range map[string]string{
 				filepath.Join(dir, "settings.gradle"):        tc.settings,
 				filepath.Join(dir, "build.gradle"):           tc.build,
@@ -598,7 +600,7 @@ if (System.getenv('JVMUP_IT_FAIL')) throw new GradleException("failed with ` + s
 		t.Run(fmt.Sprintf("fail %v", fail), func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
-			dir, userHome := t.TempDir(), t.TempDir()
+			dir, userHome := t.TempDir(), extracttest.GradleHome(t)
 			for name, content := range map[string]string{
 				filepath.Join(dir, "settings.gradle"): "rootProject.name = 'other'\n",
 				filepath.Join(dir, "build.gradle"):    build,
@@ -649,7 +651,7 @@ func TestIntegrationPropertyCredentialKinds(t *testing.T) {
 	basic := base64.StdEncoding.EncodeToString([]byte("ivyuser:" + password))
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
-	dir, userHome := t.TempDir(), t.TempDir()
+	dir, userHome := t.TempDir(), extracttest.GradleHome(t)
 	writeFile(t, filepath.Join(dir, "settings.gradle"), "rootProject.name = 'kinds'\n")
 	writeFile(t, filepath.Join(dir, "build.gradle"), `repositories {
   ivy { name = 'ivyProp'; url = 'https://repo.example/ivy'; credentials(PasswordCredentials) }
@@ -704,7 +706,7 @@ func TestIntegrationIncludedBuildFailureMasked(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
-			base, userHome := t.TempDir(), t.TempDir()
+			base, userHome := t.TempDir(), extracttest.GradleHome(t)
 			writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\n"+
 				"includeBuild('../lib') { dependencySubstitution { substitute module('com.example:lib') using project(':') } }\n")
 			writeFile(t, filepath.Join(base, "app", "build.gradle"), "plugins { id 'java' }\ndependencies { implementation 'com.example:lib:1.0' }\n")
@@ -744,7 +746,7 @@ func TestIntegrationMainBuildFailureDoesNotNameIncludedBuild(t *testing.T) {
 	}
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
-	base, userHome := t.TempDir(), t.TempDir()
+	base, userHome := t.TempDir(), extracttest.GradleHome(t)
 	writeFile(t, filepath.Join(base, "app", "settings.gradle"), "rootProject.name = 'app'\n"+
 		"includeBuild('../lib') { dependencySubstitution { substitute module('com.example:lib') using project(':') } }\n")
 	writeFile(t, filepath.Join(base, "app", "build.gradle"), "throw new GradleException('app failed')\n")

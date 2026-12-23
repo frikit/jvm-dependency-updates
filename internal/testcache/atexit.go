@@ -750,13 +750,17 @@ func removeEntries(entries []atExitEntry, done bool, pause time.Duration) {
 		if lastPass(pass, done, left) {
 			return
 		}
-		time.Sleep(pause)
+		pauseFor(pause)
 	}
 }
 
 func lastPass(pass int, done, left bool) bool {
 	return done || pass >= 30 || pass >= 5 && !left
 }
+
+// pauseFor is time.Sleep, between two passes of a removal; tests replace it
+// to do something then, whatever the speed of the machine (#199).
+var pauseFor = time.Sleep
 
 // removeAll is os.RemoveAll; tests replace it to hold a removal.
 var removeAll = os.RemoveAll
@@ -894,11 +898,11 @@ func removeOwn(bases []string, rec string, entries []atExitEntry, done bool, pau
 				return
 			}
 			f.Close()
-			time.Sleep(keptPause)
+			pauseFor(keptPause)
 			continue
 		}
 		f.Close()
-		time.Sleep(pause)
+		pauseFor(pause)
 	}
 }
 
@@ -1148,7 +1152,7 @@ func sweep(bases []string, own string, now time.Time) {
 // test process that has ended since still listed them, and keep it.
 func sweepHanded(bases []string) {
 	for end := time.Now().Add(handedWait); sweepRecords(bases, "", time.Now(), true) && time.Now().Before(end); {
-		time.Sleep(20 * time.Millisecond)
+		pauseFor(20 * time.Millisecond)
 	}
 }
 

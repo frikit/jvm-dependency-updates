@@ -278,7 +278,8 @@ func runCredCases(t *testing.T, repo *privateRepo, model string, export func(*te
 	port := strings.TrimPrefix(repo.URL, "http://127.0.0.1:")
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			home := t.TempDir()
+			// A case may keep its Gradle user home there.
+			home := extracttest.TempDir(t, "jvmup-home-")
 			rel, err := filepath.Rel(home, coursierDir(home))
 			if err != nil {
 				t.Fatal(err)
@@ -615,8 +616,10 @@ dependencies { implementation 'com.example.private:lib:1.0' }
 	// Gradle reads the credentials itself, so each case exports with its own
 	// Gradle user home in place.
 	export := func(t *testing.T) string {
-		if os.Getenv("GRADLE_USER_HOME") == "" {
-			t.Setenv("GRADLE_USER_HOME", t.TempDir())
+		if home := os.Getenv("GRADLE_USER_HOME"); home == "" {
+			t.Setenv("GRADLE_USER_HOME", extracttest.GradleHome(t))
+		} else {
+			extracttest.StopGradle(t, home)
 		}
 		return exportIsolated(t, "gradle", dir)
 	}
@@ -681,8 +684,7 @@ func TestIntegrationUserinfo(t *testing.T) {
 		sent bool
 	}{
 		{"gradle", func(t *testing.T) string {
-			t.Setenv("GRADLE_USER_HOME", t.TempDir())
-			return writeBuild(t, map[string]string{
+			dir := writeBuild(t, map[string]string{
 				"settings.gradle":   "rootProject.name = 'app'\n",
 				"gradle.properties": "org.gradle.daemon=false\n",
 				"build.gradle": `plugins { id 'java' }
@@ -690,6 +692,8 @@ repositories { maven { url = '` + withUser + `'; allowInsecureProtocol = true } 
 dependencies { implementation 'com.example.private:lib:1.0' }
 `,
 			})
+			t.Setenv("GRADLE_USER_HOME", extracttest.GradleHome(t))
+			return dir
 		}, true},
 		{"maven", func(t *testing.T) string {
 			return mavenBuild(t, `<repositories><repository><id>corp</id><url>`+withUser+`</url></repository></repositories>`)

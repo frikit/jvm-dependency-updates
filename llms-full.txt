@@ -7415,6 +7415,10 @@ JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts re
   `GRADLE_OPTS`; one test checks this with the real wrapper and a temporary
   Gradle user home, into which it copies a Gradle distribution already on
   your machine, and is skipped when there is none). CI runs the same way.
+  Even so Gradle may run the build in a daemon that ends with it, a moment
+  after the `gradle` command: give a test that needs a Gradle user home of
+  its own `extracttest.GradleHome`, not `t.TempDir`, whose cleanup fails
+  the test while that daemon still writes there.
 * Report output is compared with `internal/report/testdata/*.golden`. When
   you change the output on purpose, update the golden files in the same
   change and check the diff by eye.

@@ -428,11 +428,13 @@ func TestProxyChallengeConnectOutlivesRequest(t *testing.T) {
 	if err == nil {
 		t.Fatal("no error")
 	}
+	for end := time.Now().Add(20 * time.Second); len(seen()) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the proxy saw nothing")
+		}
+	}
 	// Let the dial finish after the request gave up.
 	time.Sleep(500 * time.Millisecond)
-	if len(seen()) == 0 {
-		t.Error("the proxy saw nothing")
-	}
 }
 
 func TestChallengeSchemesQuoted(t *testing.T) {
