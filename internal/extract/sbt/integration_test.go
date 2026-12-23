@@ -515,6 +515,7 @@ lazy val web = (project in file(".")).enablePlugins(PlayScala).settings(
   libraryDependencies += "org.apache.pekko" %% "pekko-stream" % PlayVersion.pekkoVersion,
   libraryDependencies += "org.apache.pekko" %% "pekko-slf4j" % Versions.pekko,
   libraryDependencies += "org.apache.pekko" %% "pekko-actor-typed" % Pinned.pekko,
+  libraryDependencies += "org.apache.pekko" %% "pekko-serialization-jackson" % Inherited.pekko,
   libraryDependencies += "org.apache.pekko" %% "pekko-testkit" % sys.props.getOrElse("jvmup.pekko", PlayVersion.pekkoVersion) % Test
 )
 
@@ -526,6 +527,9 @@ lazy val api = project.settings(libraryDependencies += "org.playframework" %% "p
 libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 `
 	versions := "object Versions { val pekko = play.core.PlayVersion.pekkoVersion }\nobject Other { val pekko = \"1.0.0\" }\n"
+	// A member inherited from a trait; sbt compiles no subfolder of
+	// project/, so its Versions is no second definition.
+	inherited := "trait PekkoVersions { val pekko = play.core.PlayVersion.pekkoVersion }\nobject Inherited extends PekkoVersions\n"
 	// The def's local val would hide the import if it were the object's.
 	pinned := map[string]string{
 		"sbt 1": "object Pinned {\n  import play.core.PlayVersion._\n  def local: String = {\n    val pekkoVersion = \"1.0.0\"\n    pekkoVersion\n  }\n  val pekko = pekkoVersion\n}\n",
@@ -535,12 +539,14 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{
-				"project/build.properties": "sbt.version=" + tc.sbt + "\n",
-				"project/plugins.sbt":      `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
-				"project/Versions.scala":   versions,
-				"project/Pinned.scala":     pinned[tc.name],
-				"build.sbt":                strings.ReplaceAll(build, "@PLAY@", tc.play),
-				"lib/build.sbt":            "val pinned = Seq(\"org.playframework\" %% \"play-server\" % \"" + tc.play + "\")\nlibraryDependencies ++= pinned\n",
+				"project/build.properties":   "sbt.version=" + tc.sbt + "\n",
+				"project/plugins.sbt":        `addSbtPlugin("org.playframework" % "sbt-plugin" % "` + tc.play + `")` + "\n",
+				"project/Versions.scala":     versions,
+				"project/Pinned.scala":       pinned[tc.name],
+				"project/Inherited.scala":    inherited,
+				"project/foo/Versions.scala": "object Versions { val pekko = \"1.0.0\" }\n",
+				"build.sbt":                  strings.ReplaceAll(build, "@PLAY@", tc.play),
+				"lib/build.sbt":              "val pinned = Seq(\"org.playframework\" %% \"play-server\" % \"" + tc.play + "\")\nlibraryDependencies ++= pinned\n",
 			})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
 			if err != nil {
@@ -554,6 +560,7 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 				// PlayImport components, in a Play project and in another.
 				"play-guice_3": play("current"), "play-caffeine-cache_3": play("current"),
 				"pekko-stream_3": play("pekkoVersion"), "pekko-slf4j_3": play("pekkoVersion"), "pekko-actor-typed_3": play("pekkoVersion"),
+				"pekko-serialization-jackson_3": play("pekkoVersion"),
 				// A version jvmup cannot follow, and a module of its own.
 				"pekko-testkit_3": "", "play-json_3": "",
 			}
