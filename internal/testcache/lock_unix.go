@@ -51,12 +51,18 @@ func claimRecord(path string) (*os.File, bool) {
 	if err != nil {
 		return nil, false
 	}
+	claimOpened(path)
 	if !tryExclusive(f) || !samePath(f, path) {
 		f.Close()
 		return nil, false
 	}
 	return f, true
 }
+
+// claimOpened is called by claimRecord between the open of the entries
+// file at path and its lock; tests replace it to hand the record over or
+// remove it meanwhile (#165).
+var claimOpened = func(path string) {}
 
 // samePath reports whether f is the file at path now.
 func samePath(f *os.File, path string) bool {
