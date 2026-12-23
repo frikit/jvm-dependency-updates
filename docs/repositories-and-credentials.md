@@ -3092,8 +3092,8 @@ Proxy credentials:
   scala-cli, Pants and Bazel, jvmup answers a 407 to credentials it sent
   once more only when that 407's charset changes their bytes, never the
   same bytes twice in a row, where the tools repeat them while the proxy
-  keeps refusing. Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or `HTTP_PROXY` are
-  jvmup's own and go as UTF-8.
+  keeps refusing. Gradle and Maven ignore the charset. Credentials in
+  `HTTPS_PROXY` or `HTTP_PROXY` are jvmup's own and go as UTF-8.
 * Gradle sends them only in answer to the proxy's 407, on a CONNECT
   tunnel too, and only when the 407 asks for Basic authentication as
   Apache HttpClient 4.5 reads it (`Basic realm="p` with no end quote is
