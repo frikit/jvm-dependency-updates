@@ -1518,6 +1518,10 @@ func TestHideRJEProxyHost(t *testing.T) {
 		{"6.7", "http://u:p@proxy.example:3128", "proxy.example", "3128"},
 		{"6.7", "http://u:p@proxy.example:0xC38", "proxy.example", "0xC38"},
 		{"6.7", "http://u:p@proxy.example:3128/", "proxy.example", "3128"},
+		// The JVM reads #BEEF as a hexadecimal number (#216).
+		{"6.7", "http://u:p@proxy.example:#BEEF", "proxy.example", "#BEEF"},
+		{"6.7", "http://u:#BEEF/x@proxy.example:3128", "proxy.example", cutProxyPort},
+		{"6.7", "http://u:#BEEF/x@proxy.example#y", "proxy.example#y", cutProxyPort},
 		{"6.7", "http://u:p@proxy.example", "proxy.example", ""},
 		{"6.7", "http://u:40417/x@proxy.example:3128", "proxy.example", cutProxyPort},
 		{"6.7", "http://proxy.example:0xBEEF/x@proxy.example:3128", "proxy.example", cutProxyPort},
