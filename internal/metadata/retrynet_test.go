@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -628,5 +629,66 @@ func TestRetriesBodyStall(t *testing.T) {
 				t.Errorf("%d requests, error %v", n.Load(), err)
 			}
 		})
+	}
+}
+
+// The JDK's HttpClient connects once more on each connection it opens
+// after a refused connection, and sends the request once more on a new
+// connection after a refused, closed or reset one: a refused connection
+// is tried 4 times, 1 with jdk.httpclient.disableRetryConnect (observed
+// with JDK 21 and 25 through the HttpClient's debug log) (#139).
+func TestJDKResends(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ECONNREFUSED}
+	reset := io.EOF
+	if classifyFailure(refused) != connectFail || classifyFailure(reset) != resetFail {
+		t.Fatal("the failures are not what the test needs")
+	}
+	for _, tc := range []struct {
+		name     string
+		props    map[string]string
+		failures []error // the answers to each send; nil after them
+		sends    int
+		ok       bool
+	}{
+		{"refused", nil, []error{refused, refused, refused, refused, refused}, 4, false},
+		{"refused, then connected", nil, []error{refused, refused, refused}, 4, true},
+		{"refused, retry turned off", map[string]string{jdkDisableRetryConnect: "true"}, []error{refused, refused}, 1, false},
+		{"reset", nil, []error{reset, reset, reset}, 2, false},
+		{"reset, then refused", nil, []error{reset, refused, refused, refused}, 3, false},
+		{"refused, reset, then refused", nil, []error{refused, reset, refused, refused, refused}, 4, false},
+		{"reset, retry turned off", map[string]string{jdkDisableRetryConnect: ""}, []error{reset, reset}, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &retryPolicy{attempts: 1, tool: "the JDK"}
+			p.kind = func(int) retryKind { return final }
+			jdkResends(p, tc.props)
+			c := &testClock{now: time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)}
+			r := &retrier{policy: p, sleep: c.Sleep, now: c.Now, jitter: func(time.Duration) time.Duration { return 0 }}
+			sends := 0
+			_, err := r.sendHop(t.Context(), p, &budget{start: c.Now(), now: c.Now}, func() (*http.Response, int, error) {
+				sends++
+				if sends <= len(tc.failures) {
+					return nil, 1, tc.failures[sends-1]
+				}
+				return &http.Response{StatusCode: 200}, 1, nil
+			})
+			if sends != tc.sends || (err == nil) != tc.ok {
+				t.Errorf("%d sends, %v; want %d sends, ok %v", sends, err, tc.sends, tc.ok)
+			}
+		})
+	}
+}
+
+// After a host used up its retries, the next request there is sent once:
+// neither sent again at once nor connected again (#139).
+func TestSentOnce(t *testing.T) {
+	p := &retryPolicy{attempts: 1}
+	jdkResends(p, nil)
+	one := p.sentOnce()
+	if one.immediate != 0 || one.connectAgain || p.immediate != 1 || !p.connectAgain {
+		t.Errorf("sent once %+v, policy %+v", one, p)
+	}
+	if plain := (&retryPolicy{attempts: 1}); plain.sentOnce() != plain {
+		t.Error("a policy without re-sends is copied")
 	}
 }

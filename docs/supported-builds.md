@@ -395,7 +395,11 @@ jvmup reads the POM files itself. It never downloads anything for this.
   profile of the same POM is active), `<jdk>` (a prefix, `!` or a range),
   `<os>` (family, name, arch and version, `!` and `regex:`), `<property>`
   (name, `!name`, value and `!value`, from the user and system properties;
-  `env.X` names an environment variable; Maven 3.9 and later add the
+  `env.X` names an environment variable; a `-Dx` without a value is empty
+  in the JVM's options, `MAVEN_OPTS`, `JAVA_TOOL_OPTIONS` or
+  `.mvn/jvm.config`, so `<name>x</name>` is off and `!x` on, and `true` in
+  `.mvn/maven.config` or `MAVEN_ARGS`, as observed with Maven 3.10.3 and
+  4.0.0-rc-7; Maven 3.9 and later add the
   project's packaging to the user properties when `-D` sets none, also for
   its parents' and the `settings.xml` profiles, and Maven 3.8 does not; a
   `packaging` property of an active `settings.xml` profile wins over it with

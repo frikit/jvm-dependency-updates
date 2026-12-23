@@ -342,7 +342,10 @@ func (c *Client) init() {
 			return nil
 		}
 		repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
-		if jdkClientStops(c.requestWire(req.Context()), req, via) {
+		// The request's own wire: a retry may have switched it (UTF-8
+		// after a challenge that asked for it).
+		w := c.requestWire(req.Context())
+		if jdkClientStops(w, req, via) {
 			restoreStatus(req.Response)
 			return http.ErrUseLastResponse
 		}
@@ -377,19 +380,17 @@ func (c *Client) init() {
 		if req.URL.Host != first.Host || req.URL.Scheme != first.Scheme || sent.coursierRedirects {
 			req.Header.Del("Authorization")
 			// net/http forwards other headers: a repository's own (tokens)
-			// stay with its host.
+			// stay with its host. Maven 4's JDK transport forwards them to
+			// another host but Authorization, Cookie, Origin, Referer and
+			// Host (Utils.DISALLOWED_REDIRECT_HEADERS_SET in JDK 21 and
+			// 25; observed with rc-5 on JDK 21) (#139); jvmup sends them
+			// only to the repository (SECURITY.md).
 			for name := range sent.headers {
 				req.Header.Del(name)
 			}
 			// Coursier forwards credentials, headers included, only for
 			// pass-on-redirect=true, and otherwise uses its own entry for
 			// the new location, if any.
-			// The request's own wire: a retry may have switched it (UTF-8
-			// after a challenge that asked for it).
-			w := c.wire
-			if rw, ok := req.Context().Value(wireKey{}).(wire); ok {
-				w = rw
-			}
 			scheme := strings.ToLower(req.URL.Scheme)
 			// A tool that resolves with coursier holds that entry back
 			// until the new location asks (optional = true; getOnce).
@@ -485,10 +486,8 @@ func (r routing) RoundTrip(req *http.Request) (*http.Response, error) {
 	// is sent once.
 	p := l.p
 	l.mu.Lock()
-	if l.once && p.immediate > 0 {
-		one := *p
-		one.immediate = 0
-		p = &one
+	if l.once {
+		p = p.sentOnce()
 	}
 	l.mu.Unlock()
 	return l.r.sendHop(req.Context(), p, l.b, func() (*http.Response, int, error) {
@@ -701,7 +700,10 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 	// The JDK's HttpClient answers the first 407 in the charset it asks for.
 	mode := d.challenge
 	w := r.c.requestWire(req.Context()).forProxy(d)
-	if mode == preemptive && w.proxyHeld {
+	// Maven's native transport waits for the proxy's first 407, also for a
+	// repository Maven 4.0.0-rc-5 reads with it while its JDK transport
+	// reads the others (mavenTransport.forURL).
+	if mode == preemptive && (w.proxyHeld || w.proxyOnce) {
 		mode = challengeOnce
 		// Gradle keeps the proxy's answer for the next request of a
 		// repository only when the repository has credentials of its own:
@@ -1395,6 +1397,7 @@ func (c *Client) netrcBound(u, at *url.URL) bool {
 func (c *Client) get(ctx context.Context, repo model.Repository, declared bool, u *url.URL) (*http.Response, string, error) {
 	ctx = context.WithValue(ctx, repoIDKey{}, repo.ID)
 	ctx = context.WithValue(ctx, repoURLKey{}, repo.URL)
+	ctx = context.WithValue(ctx, repoQueryKey{}, repo.QueryCredentials != "")
 	ctx = withIvy(ctx, repo.ReadByIvy())
 	r := c.retry
 	if c.retryScalafmt != nil && repo.Client == model.ClientScalafmtDynamic {
@@ -1790,6 +1793,10 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				cred = server{}
 				break
 			} else if !cred.netrcHost && !sameOrigin(at, u) {
+				// Maven 4's JDK transport answers another host's 401 too
+				// (its Authenticator answers any host; observed with rc-5 on
+				// JDK 21) (#139), but jvmup sends a repository's credentials
+				// only to the repository (SECURITY.md).
 				cred = server{}
 				break
 			}

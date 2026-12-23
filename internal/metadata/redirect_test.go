@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -391,4 +392,141 @@ func TestIvyMultipleChoices(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Maven 4's JDK transport follows a redirect to another host with the
+// server's headers but Authorization, Cookie, Origin, Referer and Host,
+// and its Authenticator answers the new host's 401 with the repository's
+// credentials; jvmup sends neither there, as it sends a repository's
+// credentials only to the repository (SECURITY.md). It follows 4
+// redirects, none from https to http, and fails on the 3xx it then gets,
+// and so does jvmup (observed with 4.0.0-rc-5 on JDK 21 through a logging
+// server: a redirect from 127.0.0.1 to localhost, and a chain of
+// redirects; RedirectFilter in JDK 21 and 25) (#139).
+func TestMavenJDKTransportRedirects(t *testing.T) {
+	clearProxyEnv(t)
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
+	unsetRepoEnv(t, "corp")
+	type hit struct{ auth, token, cookie string }
+	var mu sync.Mutex
+	var seen []hit
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := hit{r.Header.Get("Authorization"), r.Header.Get("X-Token"), r.Header.Get("Cookie")}
+		mu.Lock()
+		seen = append(seen, h)
+		mu.Unlock()
+		if h.auth == "" {
+			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		fmt.Fprint(w, fixture)
+	}))
+	t.Cleanup(target.Close)
+	client := func(version string, env bool) *Client {
+		cred := model.Credential{RepositoryID: "corp", Host: "127.0.0.1", Source: "src", Username: "cu", Password: "cp",
+			Headers: map[string]string{"X-Token": "t1", "Cookie": "c=1"}}
+		if env {
+			// JVMUP_REPO_* over the build's user and password.
+			cred.Username, cred.Password = "x", "y"
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "cu")
+			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "cp")
+		}
+		return NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: version,
+			Build: &model.BuildConfig{Credentials: []model.Credential{cred}}})
+	}
+	for _, tc := range []struct {
+		version string
+		env     bool
+	}{
+		{"4.0.0-rc-5", false},
+		{"4.0.0-rc-5", true},
+		{"4.0.0-rc-7", false},
+	} {
+		t.Run(fmt.Sprintf("another host %s env=%v", tc.version, tc.env), func(t *testing.T) {
+			want := []hit{{"", "", ""}}
+			mu.Lock()
+			seen = nil
+			mu.Unlock()
+			origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
+			_, err := client(tc.version, tc.env).Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			mu.Lock()
+			defer mu.Unlock()
+			if !reflect.DeepEqual(seen, want) {
+				t.Errorf("the target saw %q, want %q", seen, want)
+			}
+			if err == nil {
+				t.Error("the target's 401 was answered")
+			}
+		})
+	}
+
+	// It sends no userinfo of the repository's URL, to its own host or
+	// after a redirect (observed with rc-5 on JDK 21) (#139).
+	t.Run("userinfo", func(t *testing.T) {
+		mu.Lock()
+		seen = nil
+		mu.Unlock()
+		origin, _ := redirector(t, false, func() string { return "http://localhost:" + portOf(target) })
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: "4.0.0-rc-5"})
+		u := strings.Replace(origin.URL, "http://", "http://uu:up@", 1)
+		_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: u + "/m2/"}, "g", "a")
+		_, err2 := c.Versions(t.Context(), model.Repository{ID: "same", URL: strings.Replace(target.URL, "http://", "http://uu:up@", 1) + "/m2/"}, "g", "b")
+		mu.Lock()
+		defer mu.Unlock()
+		if want := []hit{{}, {}}; !reflect.DeepEqual(seen, want) || err == nil || err2 == nil {
+			t.Errorf("the target saw %q, want %q; errors %v, %v", seen, want, err, err2)
+		}
+	})
+
+	t.Run("a chain of redirects", func(t *testing.T) {
+		for _, tc := range []struct {
+			version string
+			hops    int
+			asked   int
+			err     string
+		}{
+			{"4.0.0-rc-5", 4, 5, ""},
+			{"4.0.0-rc-5", 5, 5, "HTTP 302"},
+			{"4.0.0-rc-7", 5, 6, ""},
+		} {
+			var asked atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := asked.Add(1)
+				if int(n) <= tc.hops {
+					w.Header().Set("Location", fmt.Sprintf("/h%d%s", n, r.URL.Path))
+					w.WriteHeader(http.StatusFound)
+					return
+				}
+				fmt.Fprint(w, fixture)
+			}))
+			_, err := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version}).
+				Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/m2/"}, "g", "a")
+			srv.Close()
+			if int(asked.Load()) != tc.asked || tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("%s, %d redirects: %d requests, error %v; want %d, %q", tc.version, tc.hops, asked.Load(), err, tc.asked, tc.err)
+			}
+		}
+	})
+
+	t.Run("https to http", func(t *testing.T) {
+		for _, tc := range []struct {
+			version string
+			asked   bool
+		}{{"4.0.0-rc-5", false}, {"4.0.0-rc-7", true}} {
+			var asked atomic.Bool
+			plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { asked.Store(true); fmt.Fprint(w, fixture) }))
+			origin := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				http.Redirect(w, r, plain.URL+r.URL.Path, http.StatusFound)
+			}))
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "maven", ToolVersion: tc.version})
+			trust(c, origin)
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: origin.URL + "/m2/"}, "g", "a")
+			origin.Close()
+			plain.Close()
+			if asked.Load() != tc.asked || (err == nil) != tc.asked {
+				t.Errorf("%s: http asked %v, error %v", tc.version, asked.Load(), err)
+			}
+		}
+	})
 }

@@ -270,18 +270,23 @@ func TestBazelResolverRetries(t *testing.T) {
 	// The maven resolver before 7.1 names a repository by its URL as the
 	// build writes it, so a retry option for one repository ends with that
 	// URL (from the sources of 6.1 to 7.0) (#125).
+	// A URL written without the trailing slash, as rules_jvm_external's
+	// default Maven Central, keeps it so (#139).
 	for _, tc := range []struct {
-		name, suffix string
-		requests     int
+		name, suffix, url string
+		requests          int
 	}{
-		{"the repository's URL", "@URL@/m2/", 1},
-		{"another URL", "http://other.example/m2/", 4},
-		{"the repository's ID", "central", 4},
+		{"the repository's URL", "@URL@/m2/", "/m2/", 1},
+		{"another URL", "http://other.example/m2/", "/m2/", 4},
+		{"the repository's ID", "central", "/m2/", 4},
+		{"the URL without a slash", "@URL@/m2", "/m2", 1},
+		{"a slash the URL does not have", "@URL@/m2/", "/m2", 4},
+		{"no slash where the URL has one", "@URL@/m2", "/m2/", 4},
 	} {
 		t.Run("an option for one repository: "+tc.name, func(t *testing.T) {
 			fakeRetryClock(t)
 			srv, count := actionServer(t, n("close", 5))
-			u := srv.URL + "/m2/"
+			u := srv.URL + tc.url
 			t.Setenv("JAVA_TOOL_OPTIONS", "-Daether.connector.http.retryHandler.count."+strings.ReplaceAll(tc.suffix, "@URL@", srv.URL)+"=0")
 			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven", Build: &model.BuildConfig{RulesJVMExternal: "7.0"}})
 			if _, err := c.Versions(t.Context(), repo(u), "org.example", "lib"); err == nil {
@@ -291,5 +296,79 @@ func TestBazelResolverRetries(t *testing.T) {
 				t.Errorf("%d requests, want %d", got, tc.requests)
 			}
 		})
+	}
+}
+
+// JeKa asks a failure without an answer or a 5xx again until 5 attempts,
+// a 429 until 8, counted together, after 0.5 s, twice as long each time,
+// or a longer Retry-After in seconds after a 429; each attempt starts at
+// the repository, and the JDK's HttpClient sends a closed connection
+// once more at once (from the sources of JeKa 0.11.79) (#139).
+func TestJeKaRetries(t *testing.T) {
+	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "JEKA_OPTS")
+	clearProxyEnv(t)
+	const path = "/org/example/lib/maven-metadata.xml"
+	n := func(a string, k int) []string { return slices.Repeat([]string{a}, k) }
+	ms := time.Millisecond
+	backoffs := []time.Duration{500 * ms, time.Second, 2 * time.Second, 4 * time.Second}
+	for _, tc := range []struct {
+		name     string
+		actions  []string
+		requests int
+		slept    []time.Duration
+		err      string
+	}{
+		{"503", n("503", 6), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)"},
+		{"500, then the answer", []string{"500"}, 2, backoffs[:1], ""},
+		{"404 is the answer", []string{"404"}, 1, nil, ""},
+		{"401", []string{"401"}, 1, nil, "HTTP 401"},
+		{"a longer Retry-After", []string{"429:3"}, 2, []time.Duration{3 * time.Second}, ""},
+		{"a shorter Retry-After", []string{"429:1", "429:1"}, 3, []time.Duration{time.Second, time.Second}, ""},
+		{"Retry-After 0 and a date are not read", []string{"429:0", "429:Tue, 01 Dec 2026 00:01:00 GMT"}, 3, backoffs[:2], ""},
+		// 8 attempts would wait 63.5 s; jvmup stops at its 15 s.
+		{"429", n("429", 9), 5, backoffs, "HTTP 429 (jvmup stops retrying after 15s; JeKa would wait longer)"},
+		{"429, then 503", append(n("429", 4), n("503", 2)...), 5, backoffs, "HTTP 503 (after 5 attempts, as JeKa makes)"},
+		// Each attempt: the JDK sends again once at once.
+		{"closed", n("close", 10), 10, backoffs, "(after 5 attempts, as JeKa makes)"},
+		{"closed, then a 503", []string{"close", "close", "503"}, 4, backoffs[:2], ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			slept := fakeRetryClock(t)
+			srv, count := actionServer(t, tc.actions)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka"})
+			_, err := c.Versions(t.Context(), repo(srv.URL), "org.example", "lib")
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Errorf("got %v, want error %q", err, tc.err)
+			}
+			if got := count(path); got != tc.requests {
+				t.Errorf("%d requests, want %d", got, tc.requests)
+			}
+			if got := slept(); !reflect.DeepEqual(got, tc.slept) {
+				t.Errorf("waited %v, want %v", got, tc.slept)
+			}
+		})
+	}
+	t.Run("redirect: the chain starts over", func(t *testing.T) {
+		fakeRetryClock(t)
+		hop, hopCount := actionServer(t, []string{"503", "503"})
+		first, firstCount := redirectServer(t, hop.URL)
+		c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "jeka"})
+		if _, err := c.Versions(t.Context(), repo(first.URL), "org.example", "lib"); err != nil {
+			t.Error(err)
+		}
+		if a, b := firstCount(path), hopCount(path); a != 3 || b != 3 {
+			t.Errorf("%d requests to the repository, %d to the hop; want 3 and 3", a, b)
+		}
+	})
+	// The limits by status, counted together; an unknown host is not
+	// tried again.
+	p := jekaRetryPolicy(nil)
+	if p.statusAttempts(429) != 8 || p.statusAttempts(503) != 5 || p.attempts != 5 {
+		t.Errorf("attempts: 429 %d, 503 %d, failures %d", p.statusAttempts(429), p.statusAttempts(503), p.attempts)
+	}
+	for f, want := range map[netFailure]bool{connectFail: true, resetFail: true, timeoutFail: true, tlsFail: true, hostFail: false, notNetwork: false} {
+		if got := p.errKind(f); got != want {
+			t.Errorf("failure %d retried %v, want %v", f, got, want)
+		}
 	}
 }

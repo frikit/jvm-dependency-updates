@@ -83,9 +83,11 @@ import (
 // (mavenWagonKey).
 func mavenRetrier(t mavenTransport, props, wagon map[string]string) *retrier {
 	return &retrier{
-		policy:  mavenTransportPolicy(t, props, wagon, ""),
-		forRepo: func(id, _ string) *retryPolicy { return mavenTransportPolicy(t, props, wagon, id) },
-		sleep:   retrySleep, now: retryNow, jitter: retryJitter,
+		policy: mavenTransportPolicy(t, props, wagon, ""),
+		forRepo: func(id, url string, query bool) *retryPolicy {
+			return mavenTransportPolicy(t.forURL(url, query), props, wagon, id)
+		},
+		sleep: retrySleep, now: retryNow, jitter: retryJitter,
 	}
 }
 
@@ -104,9 +106,11 @@ const (
 
 // mavenTransport is the transport the Maven of a build reads its
 // repositories with. jvmup decides it once per build
-// (mavenTransportOf), and its retries (mavenTransportPolicy), the
-// encoding of what it sends (wireFor), the headers of the servers
-// (mavenSession) and the proxies (mavenJVM) follow it.
+// (mavenTransportOf), and for a URL the JDK transport refuses once more
+// (forURL); its retries (mavenTransportPolicy), the encoding of what it
+// sends (wireFor) and a settings.xml proxy's wait for a 407 follow the
+// repository's; the headers of the servers (mavenSession) and the JVM's
+// proxies (mavenJVM) follow the build's.
 type mavenTransport struct {
 	version string // the Maven version, "" if not known
 	// name, when set, names the tool in messages in place of "Maven
@@ -122,6 +126,26 @@ type mavenTransport struct {
 	// classes is the class path Wagon loads the classes its options name
 	// from, nil when not known.
 	classes *mavenClassPath
+	// query, when set, is the transport for a repository whose URL has a
+	// query or a fragment, which the JDK transport refuses (forURL).
+	query *mavenTransport
+}
+
+// forURL is the transport Maven reads the repository at url with (the
+// mirror's URL when a mirror stands in). The JDK transport refuses a URL
+// with a query or a fragment, also an empty one (JdkTransporter in
+// resolver 2.0.0-alpha-3 to 2.0.13, Maven 4.0.0-alpha-9 to rc-5), and
+// Maven reads that repository with the next transport, the others with
+// the JDK one (observed with rc-5 through mvn -X: "Using transporter
+// ApacheTransporter" for http://host/m2?x=1 and http://host/m2#f) (#139).
+//
+// query says that the URL had a query the model keeps apart: one of
+// credential parameters only (model.Repository.QueryCredentials).
+func (t mavenTransport) forURL(url string, query bool) mavenTransport {
+	if t.query != nil && (query || strings.ContainsAny(url, "?#")) {
+		return *t.query
+	}
+	return t
 }
 
 // mavenTransportOf is the transport of the Maven of that version (""
@@ -238,21 +262,37 @@ func mavenTransportOf(mavenVersion string, props, wagon map[string]string, class
 		}
 		return a.index - b.index
 	})
+	wagonLoads := func() error {
+		pkg := "org.apache.http"
+		if before("3.9.0") {
+			pkg = wagonShadedHTTPClient
+		}
+		p := &retryPolicy{tool: tool + " (Wagon)"}
+		mavenWagonPolicy(p, wagon, pkg, classes)
+		return p.refuse
+	}
 	var wagonFails error
-	for _, r := range enabled {
+	for i, r := range enabled {
 		if r.kind == transportWagon {
-			pkg := "org.apache.http"
-			if before("3.9.0") {
-				pkg = wagonShadedHTTPClient
-			}
-			p := &retryPolicy{tool: tool + " (Wagon)"}
-			mavenWagonPolicy(p, wagon, pkg, classes)
-			if p.refuse != nil {
-				wagonFails = p.refuse
+			if err := wagonLoads(); err != nil {
+				wagonFails = err
 				continue
 			}
 		}
 		t.kind = r.kind
+		if r.kind == transportJDK {
+			// A URL the JDK transport refuses goes to the next one.
+			q := t
+			q.refuse = fmt.Errorf("not sent: %s has no transport for the repository, as its JDK transport refuses a URL with a query or a fragment", tool)
+			for _, n := range enabled[i+1:] {
+				if n.kind == transportWagon && wagonLoads() != nil {
+					continue
+				}
+				q.kind, q.refuse = n.kind, nil
+				break
+			}
+			t.query = &q
+		}
 		return t
 	}
 	// Nothing is sent; the kind is the one Maven would have tried first.
@@ -371,6 +411,27 @@ func mavenWagonKey(k string) bool {
 // jdkDisableRetryConnect is the system property that keeps the JDK's
 // HttpClient from sending a request again after a refused connection.
 const jdkDisableRetryConnect = "jdk.httpclient.disableRetryConnect"
+
+// jdkResends sets p to the re-sends at once of the JDK's HttpClient, for
+// a JVM with the system properties props (PlainHttpConnection and
+// MultiExchange in JDK 21 and 25): a request is sent once more after a
+// connection closed or reset before the answer or a refused one
+// (ConnectionExpiredException, ConnectException), per hop, and each
+// connection it opens is connected once more after it was refused, so a
+// refused connection is tried 4 times (observed with JDK 21.0.13 and 25
+// through the HttpClient's debug log: "Retrying connect after 1
+// attempts", then "retrying ... due to: java.net.ConnectException", then
+// the connect again). jdk.httpclient.disableRetryConnect (jdkNoConnectRetry)
+// turns off both for a refused connection: it is tried once.
+func jdkResends(p *retryPolicy, props map[string]string) {
+	noConnectRetry := jdkNoConnectRetry(props)
+	p.immediate = 1
+	p.connectAgain = !noConnectRetry
+	p.immediateOn = func(err error) bool {
+		f := classifyFailure(err)
+		return f == resetFail || f == connectFail && !noConnectRetry
+	}
+}
 
 // jdkNoConnectRetry reports whether the JVM system properties props turn
 // off the JDK HttpClient's re-send after a refused connection:
@@ -495,9 +556,16 @@ func javaDecode(s string) (int, bool) {
 // among nonRetryableClasses, make it read with the native transport; a
 // handler class in a jar of lib/ext, and java.io.IOException,
 // java.net.http.HttpTimeoutException or java.sql.SQLException among
-// nonRetryableClasses, keep Wagon. A class of Maven's jars that is not of
-// the right type fails too, which jvmup cannot tell: it takes the class as
-// one it does not know.
+// nonRetryableClasses, keep Wagon. The handler and the strategy must also
+// be public, neither abstract nor an interface, with a public constructor
+// without arguments, and of the right type (mavenClassPath.creates); a
+// nonRetryableClasses entry outside Maven's jars must be a class of the
+// JDK Maven runs on (its lib/modules), or, when that is not known, in a
+// package of the JDK (observed with Maven 3.10.3: a class of Maven's jars
+// that is not a handler, or is abstract, or is the strategy, as the
+// handler, and javax.net.ssl.Missing or javax.Missing among
+// nonRetryableClasses, make it read with the native transport;
+// javax.net.ssl.SSLException and java.lang.String there keep Wagon).
 func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, classes *mavenClassPath) {
 	// Integer.getInteger: a value Integer.decode does not read is the
 	// default.
@@ -512,14 +580,28 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 	refuse := func(key, why string) {
 		p.refuse = fmt.Errorf("not sent: %s cannot load its HTTP transport: -D%s %s", p.tool, key, why)
 	}
-	// loads reports whether the class can be loaded, as a created and
-	// cast class (the handler, the strategy) or, with jdk, as any class.
-	loads := func(name string, jdk bool) bool {
+	// creates reports whether Wagon can create the class as iface (the
+	// handler, the strategy: mavenClassPath.creates); loads whether it can
+	// load it as any class, of Maven's jars or the JDK's
+	// (nonRetryableClasses). A class path jvmup does not know, or a
+	// class it cannot follow, is taken as the user's.
+	creates := func(name, iface string) bool {
+		if !javaBinaryName(name) || wagonRelocated(name, pkg) {
+			return false
+		}
+		ok, known := classes.creates(name, pkg+"."+iface)
+		return ok || !known
+	}
+	loads := func(name string) bool {
 		if !javaBinaryName(name) || wagonRelocated(name, pkg) {
 			return false
 		}
 		found, known := classes.has(name)
-		return found || !known || jdk && jdkPackage(name)
+		if found || !known {
+			return true
+		}
+		inJDK, jdkKnown := classes.inJDK(name)
+		return inJDK || !jdkKnown && jdkPackage(name)
 	}
 	const handlerKey = "maven.wagon.http.retryHandler.class"
 	handler, set := wagon[handlerKey]
@@ -541,7 +623,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 				names = names[:len(names)-1]
 			}
 			for _, n := range names {
-				if !loads(n, true) {
+				if !loads(n) {
 					refuse(key, "names a class it cannot load")
 					return
 				}
@@ -553,7 +635,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 		// count option is not read (observed with 3.9.11).
 		p.immediate = 3
 	default:
-		if !loads(handler, false) {
+		if !creates(handler, "client.HttpRequestRetryHandler") {
 			refuse(handlerKey, "names a class it cannot load")
 			return
 		}
@@ -572,7 +654,7 @@ func mavenWagonPolicy(p *retryPolicy, wagon map[string]string, pkg string, class
 		codes = map[int]bool{408: true, 429: true, 500: true, 502: true, 503: true, 504: true}
 	case s == "default":
 		codes = map[int]bool{503: true}
-	case !loads(s, false):
+	case !creates(s, "client.ServiceUnavailableRetryStrategy"):
 		refuse(strategyKey, "names a class it cannot load")
 		return
 	}
@@ -646,24 +728,18 @@ func mavenTransportPolicy(t mavenTransport, props, wagon map[string]string, id s
 		return p
 	}
 	if t.kind == transportJDK {
-		// The JDK's HttpClient sends a request again once, at once, after
-		// a connection closed or reset before the answer or a refused one
-		// (MultiExchange in JDK 21: ConnectionExpiredException and
-		// ConnectException), per hop; it asks no status again, and the
-		// transport reads none of the retry options (observed with Maven
-		// 4.0.0-rc-5 on JDK 21 and 25: 2 requests for a connection that
-		// is always closed, 1 for a 503). The system property
-		// jdk.httpclient.disableRetryConnect turns off the re-send after a
-		// refused connection, also as a -D option of .mvn/maven.config or
-		// MAVEN_ARGS, which Maven makes system properties (observed with
-		// rc-5 on JDK 21 through the HttpClient's debug log).
+		// The JDK's HttpClient sends a request again at once after a
+		// connection closed, reset or refused (jdkResends), per hop; it
+		// asks no status again, and the transport reads none of the retry
+		// options (observed with Maven 4.0.0-rc-5 on JDK 21 and 25: 2
+		// requests for a connection that is always closed, 1 for a 503).
+		// The system property jdk.httpclient.disableRetryConnect turns off
+		// the re-sends after a refused connection, also as a -D option of
+		// .mvn/maven.config or MAVEN_ARGS, which Maven makes system
+		// properties (observed with rc-5 on JDK 21 through the
+		// HttpClient's debug log).
 		p.tool += " (JDK transport)"
-		p.immediate = 1
-		noConnectRetry := jdkNoConnectRetry(wagon)
-		p.immediateOn = func(err error) bool {
-			f := classifyFailure(err)
-			return f == resetFail || f == connectFail && !noConnectRetry
-		}
+		jdkResends(p, wagon)
 		return p
 	}
 	// The native transport: resolver 1.9 names its options

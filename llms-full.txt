@@ -1053,7 +1053,11 @@ jvmup reads the POM files itself. It never downloads anything for this.
   profile of the same POM is active), `<jdk>` (a prefix, `!` or a range),
   `<os>` (family, name, arch and version, `!` and `regex:`), `<property>`
   (name, `!name`, value and `!value`, from the user and system properties;
-  `env.X` names an environment variable; Maven 3.9 and later add the
+  `env.X` names an environment variable; a `-Dx` without a value is empty
+  in the JVM's options, `MAVEN_OPTS`, `JAVA_TOOL_OPTIONS` or
+  `.mvn/jvm.config`, so `<name>x</name>` is off and `!x` on, and `true` in
+  `.mvn/maven.config` or `MAVEN_ARGS`, as observed with Maven 3.10.3 and
+  4.0.0-rc-7; Maven 3.9 and later add the
   project's packaging to the user properties when `-D` sets none, also for
   its parents' and the `settings.xml` profiles, and Maven 3.8 does not; a
   `packaging` property of an active `settings.xml` profile wins over it with
@@ -4365,9 +4369,9 @@ the tool's, observed on the wire with `?access_token=T&x=1`:
 
 | Tool | The query in the URLs asked for |
 |---|---|
-| Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
+| Gradle (9.9.4), Maven 3.9 (3.9.9, 3.9.11, 3.9.12, 3.9.16) with its default transport, Maven 4.0.0-alpha-9 to rc-5 (rc-5), which reads that repository with its native transport | left out: `/m2/com/example/lib/maven-metadata.xml` |
 | Maven before 3.9 (3.8.8), 3.9 with `maven.resolver.transport=wagon`, Maven 3.10 (3.10.2, 3.10.3, every transport), sbt (1.9.9, coursier and Ivy), Mill (1.4.1) | before the path, which lands in the query: `/m2?access_token=T&x=1/com/example/lib/maven-metadata.xml` |
-| the other tools, and Maven 4 (not measured) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
+| the other tools, and Maven 4 from rc-6 (not modelled: rc-7 read such a repository with Wagon, the query before the path) | after the path: `/m2/com/example/lib/maven-metadata.xml?access_token=T&x=1` |
 
 So with none of the measured tools does a token in the query reach a
 repository as a query of the file asked for; jvmup sends what the tool
@@ -4385,7 +4389,8 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3) | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
@@ -4919,7 +4924,10 @@ use:
   native transport of Maven 3.9 and later only once the proxy answered a
   request of that repository with 407, and from then on with each of its
   requests, so a proxy that never asks never sees them (observed with
-  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy). jvmup does the
+  Maven 3.8.8, 3.9.11 and 3.10.3 through a logging proxy, and with
+  4.0.0-rc-7's Apache transport for three repositories through one proxy,
+  two of them on one host: the first request to each went without them,
+  and after a rejecting 407 the next request too). jvmup does the
   same, as Apache HttpClient 4.5.14 (that transport) does: it answers only
   a 407 that offers Basic, sends them from then on only once the proxy
   accepted them, and again only after a 407 once it rejected them. A
@@ -6168,8 +6176,8 @@ answers without an error. As in coursier, no request goes to a host while
 its pause runs: one whose pause is longer than jvmup waits fails without
 being sent, saying so. The error says why it stopped, for example
 `metadata request returned HTTP 503 (after 5 attempts, as Mill 1.4.1
-makes)`. Gradle, Maven and the other tools that resolve with
-maven-resolver follow below.
+makes)`. Gradle, Maven, the other tools that resolve with
+maven-resolver, and JeKa follow below.
 
 #### Gradle
 
@@ -6213,6 +6221,21 @@ Kotlin scripts as JBang, and the Ant tasks (2.0.0, resolver 2.0) as Maven
 Repositories these tools read through Ivy (Groovy Grape, Ant's Ivy tasks)
 are asked once.
 
+#### JeKa
+
+JeKa (0.11.76 and later; jvmup takes any JeKa as 0.11.79) asks a request
+that got no answer (an unknown host excepted) or an HTTP 5xx again until
+5 attempts in all, and a 429 until 8, counted together. Before each
+attempt it waits 0.5 s, twice as long each time (0.5, 1, 2, 4 s), or,
+after a 429, the `Retry-After` in seconds when that is longer (a date is
+not read). Each attempt starts over at the repository's URL, and below it
+the JDK's `HttpClient` sends a request again at once as for
+[Maven's JDK transport](#maven): once after a closed or reset connection,
+3 more times after a refused one. jvmup does the same within its own
+limit of 15 s of waiting, so a 429 that stays is asked 5 times, not 8.
+This comes from the sources of JeKa 0.11.79 (`RepoClient`); 0.11.73 to
+0.11.75 retried less, and 0.11.72 and earlier read through Ivy.
+
 #### Bazel's maven and gradle resolvers
 
 rules_jvm_external's coursier resolver is in the coursier table above. Its
@@ -6226,9 +6249,11 @@ of the build (an unknown one is taken as the latest):
   each attempt it waits 0.5 s times the attempts made (0.5, 1, 1.5 s and
   so on) and reads no `Retry-After`. Each attempt starts over at the
   repository's URL, and below it the JDK sends a request once more at once
-  when its connection was reset or refused (a refused one not when the
-  pin JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`). A refused connection or an
-  unknown host is not tried again. jvmup does the same, and stops within
+  when its connection was reset, and connects 3 more times when it was
+  refused (twice on each of two connections; once in all when the pin
+  JVM's `jdk.httpclient.disableRetryConnect` is empty or `true`, as for
+  [Maven's JDK transport](#maven)). A refused connection or an
+  unknown host is not tried again by rules_jvm_external itself. jvmup does the same, and stops within
   its own limit (15 s of waiting). rules_jvm_external then takes any
   answer other than a 2xx, and a refused connection, as an artifact that
   is not there, and goes on with the next repository
@@ -6244,7 +6269,8 @@ of the build (an unknown one is taken as the latest):
   for one repository ends with that URL, trailing slash included
   (`-Daether.connector.http.retryHandler.count.https://repo.example/maven2/=0`),
   and jvmup reads it so; it matches the URL without any user and password
-  in it.
+  in it. The default Maven Central is `https://repo1.maven.org/maven2`,
+  without the slash, and so is Maven Central written that way.
 * The gradle resolver runs Gradle (8.13 in 6.8 to 7.0, 9.5.0 from 7.1),
   which asks again as [Gradle](#gradle) does, with
   `org.gradle.internal.repository.max.tentatives` and
@@ -6268,16 +6294,19 @@ Maven version that runs the build:
 | 3.9.5 to 3.10.1, 4.0 | native | no answer: 3 more times | HTTP 429, 503: 3 more times |
 | 3.10.2 and later | native | no answer: 3 more times | HTTP 429, 502, 503, 504: 3 more times |
 | 3.9 and later with `-Dmaven.resolver.transport=wagon` | Wagon | no answer: 3 more times | none |
-| 4.0.0-alpha-9 to 4.0.0-rc-5 | JDK | no answer, or a refused connection: once more | none |
+| 4.0.0-alpha-9 to 4.0.0-rc-5 | JDK | no answer: once more; a refused connection: 3 more times | none |
 
 Maven 4.0.0-alpha-9 to 4.0.0-rc-5 ship maven-resolver's JDK transport,
 which reads repositories with the JDK's `HttpClient` and is picked by its
 priority unless `-Dmaven.resolver.transport` names `apache`, `native` or
 `wagon`; it reads none of the options below (observed with 4.0.0-alpha-13,
 rc-4 and rc-5 on JDK 21 and 25: 2 requests for a connection that is
-always closed, 1 for a 503). The system property
-`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off the
-second try of a refused connection; jvmup reads it from the JVM's options
+always closed, 1 for a 503). A refused connection is tried 4 times: the
+JDK's `HttpClient` connects once more on each connection it opens, and
+sends the request once more on a new one (observed with JDK 21 and 25
+through the `HttpClient`'s debug log). The system property
+`jdk.httpclient.disableRetryConnect`, empty or `true`, turns off both
+for a refused connection, which is then tried once; jvmup reads it from the JVM's options
 and from the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS`, which
 Maven makes system properties, else from the JDK's `conf/net.properties` (observed with rc-5 on JDK 21 through the
 `HttpClient`'s debug log), not from a settings profile. 4.0.0-rc-6 and
@@ -6298,6 +6327,20 @@ settings.xml proxy serves through the JVM's `http(s).proxyHost`, without
 and proxy; rc-7, with the native transport, sends Basic in the first
 request, `é` as its ISO-8859-1 byte, and goes direct without
 `useSystemProperties`.
+
+After a redirect to another host the JDK's `HttpClient` keeps the
+server's `<httpHeaders>` but `Authorization`, `Cookie`, `Origin`,
+`Referer` and `Host`, and its Authenticator answers that host's 401
+with the repository's `settings.xml` user and password (a URL's
+userinfo it never sends, to any host). jvmup sends neither to another
+host: it sends a repository's credentials and headers only to the
+repository. The `HttpClient` follows 4 redirects, none from https to
+http, and Maven fails on the 3xx it gets then, and so does jvmup
+(observed with rc-5 on JDK 21 through a logging server: a redirect from
+`127.0.0.1` to `localhost`, and a chain of redirects that ended at the
+fifth request with HTTP 302; `RedirectFilter` in JDK 21 and 25). The
+native transport sends nothing of the repository's to another host
+and follows more redirects.
 
 "No answer" is a connection that closed or was reset before the
 answer's headers came (also before the TLS handshake, which the JDK
@@ -6377,22 +6420,38 @@ the repository with the next transport instead, and so does jvmup (see
 [the transport Maven uses](#the-transport-maven-uses)). Wagon loads these
 classes from Maven's own class path, the `[plexus.core]` entries of the
 installation's `bin/m2.conf` (`lib`, `lib/ext` and, in Maven 4,
-`~/.m2/ext`), which jvmup reads from the Maven home `mvn -v` names. The
-retry handler and the status strategy must be classes there, as Wagon
-creates them; a `nonRetryableClasses` entry may also be a JDK class
-(`java.`, `javax.`, `jdk.`, `sun.` and the like, which jvmup takes as
-there). So a name with a space or a slash, an empty entry, an HttpClient
-class under the other package, a class that is not there (a typo, a
-missing jar) or a JDK class as the handler breaks Wagon. Observed with
-Maven 3.9.16: `org/example/Handler`, `com.example.Missing` and
-`java.lang.String` as the handler or the strategy, and a missing class
-among `nonRetryableClasses`, give the native transport; a handler class
-in a jar of `lib/ext`, and `java.io.IOException`,
-`java.net.http.HttpTimeoutException` or `java.sql.SQLException` among
-`nonRetryableClasses`, keep Wagon. When the Maven home is not known (a
-model checked with `--model` that names none), only the name is checked.
-A class of Maven's jars that is not a handler (or a strategy) breaks Wagon
-too; jvmup cannot tell, and takes it as the user's.
+`~/.m2/ext`), which jvmup reads from the Maven home `mvn -v` names or,
+when `mvnw` runs the build (jvmup then does not ask Maven), from the
+wrapper's distribution in `~/.m2/wrapper/dists` (or `MAVEN_USER_HOME`),
+also for a model checked with `--model`. The
+retry handler and the status strategy must be classes there that Wagon
+can create and cast: public, neither abstract nor an interface, with a
+public constructor without arguments, and a handler
+(`HttpRequestRetryHandler`) or a strategy
+(`ServiceUnavailableRetryStrategy`) through their superclasses and
+interfaces, which jvmup reads from the class files. A
+`nonRetryableClasses` entry may also be a class of the JDK Maven runs on,
+which jvmup lists from that JDK's `lib/modules` (the `java.home` of `mvn
+-v`, else `JAVA_HOME`). So a name with a space or a slash, an empty entry,
+an HttpClient class under the other package, a class that is not there (a
+typo, a missing jar), a class of another type, or a JDK class as the
+handler breaks Wagon. Observed with Maven 3.9.16: `org/example/Handler`,
+`com.example.Missing` and `java.lang.String` as the handler or the
+strategy, and a missing class among `nonRetryableClasses`, give the
+native transport; a handler class in a jar of `lib/ext`, and
+`java.io.IOException`, `java.net.http.HttpTimeoutException` or
+`java.sql.SQLException` among `nonRetryableClasses`, keep Wagon. Observed
+with Maven 3.10.3: a class of Maven's jars that is not a handler, an
+abstract one without that constructor, and the default strategy as the
+handler, give the native transport, as do `javax.net.ssl.Missing` and
+`javax.Missing` among `nonRetryableClasses`; `javax.net.ssl.SSLException`
+and `java.lang.String` there keep Wagon. When the installation is not
+known (a model checked with `--model` that names none and has no `mvnw`,
+or a wrapper whose distribution is not downloaded yet), only the name is
+checked. A class jvmup cannot follow (its superclass is in no jar of
+Maven's), and a JDK class when the JDK is not known or has no
+`lib/modules` (Java 8) and the name is in a JDK package (`java.`,
+`javax.`, `jdk.`, `sun.` and the like), are taken as there.
 
 Wagon's own wait after a 429 (5 s, doubling) sends the request again, but
 Maven loses that answer: it fails the transfer even when it is a 200
@@ -6485,6 +6544,19 @@ decision:
   JDK transport. When no transport is left, Maven reads no repository
   ("Cannot access ... using the registered transporter factories"), and
   jvmup sends nothing and says so.
+* The JDK transport (4.0.0-alpha-9 to rc-5) refuses a repository URL
+  with a query or a fragment, also an empty one (`m2?`, `m2#`), and
+  Maven reads that repository with the next transport, the native one
+  unless it is off, while the JDK transport reads the others; so does
+  jvmup, through the URL Maven reads (the mirror's when a mirror stands
+  in), with that transport's retries and credentials and a
+  `settings.xml` proxy's wait for a 407. The native transport of these
+  versions leaves the query out (observed with rc-5 through `mvn -X` and
+  a logging server: `http://host/m2?x=1` read as `/m2/g/a/...`, with
+  Basic from the first request after Maven's own `.meta/prefixes.txt`,
+  as jvmup sends it). The JVM's proxies and a Wagon's
+  `<httpConfiguration>` headers still follow the transport the other
+  repositories use.
 
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
 `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`

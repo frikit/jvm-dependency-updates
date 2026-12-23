@@ -119,6 +119,10 @@ type retryPolicy struct {
 	// redirect chain (sendHop).
 	immediate   int
 	immediateOn func(err error) bool
+	// connectAgain: a refused connection is connected again once at
+	// once, on each connection the tool opens, before immediate counts
+	// it (the JDK's HttpClient: jdkResends).
+	connectAgain bool
 	// immediateNote, when set, says why a request that got no answer was
 	// not sent again (a retry handler jvmup does not know).
 	immediateNote string
@@ -135,6 +139,7 @@ type retryPolicy struct {
 	// httpWait, when set, is the wait before the attempt that follows the
 	// n-th (from 1) answer to retry, in place of delay and retryAfter; a
 	// note that is not empty says why the tool does not retry it.
+	// (with oneBackoff, the n-th attempt, counted with the failures).
 	httpWait func(resp *http.Response, now time.Time, n int) (wait time.Duration, note string)
 	// linear, when set, is the wait before the next attempt per attempt
 	// made, after an HTTP status and after a failure alike, in place of
@@ -144,6 +149,10 @@ type retryPolicy struct {
 	// HTTP statuses, after which a request that got no answer is not
 	// tried again (rules_jvm_external's HttpDownloader).
 	errAttempts int
+	// statusAttempts, when set, bounds the attempts after an HTTP status
+	// to ask again in place of attempts, by that status (JeKa: more after
+	// a 429).
+	statusAttempts func(status int) int
 }
 
 // maxRetryWait bounds how long jvmup waits between the attempts of one
@@ -527,7 +536,10 @@ type retrier struct {
 	// forRepo, when set, is the policy for the repository with that ID
 	// and URL (Maven reads its retry settings per repository ID;
 	// rules_jvm_external's maven resolver names a repository by its URL).
-	forRepo func(id, url string) *retryPolicy
+	// query says that the repository's URL had a query, also one of
+	// credential parameters only, which the model keeps apart
+	// (model.Repository.QueryCredentials).
+	forRepo func(id, url string, query bool) *retryPolicy
 	// noIvy: a repository read through Ivy is asked once (withIvy).
 	noIvy  bool
 	sleep  func(ctx context.Context, d time.Duration) error
@@ -558,6 +570,17 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 	}
 }
 
+// sentOnce is p for a request sent once, after an earlier one to the host
+// used up its retries: no re-send at once, no connect again (#139).
+func (p *retryPolicy) sentOnce() *retryPolicy {
+	if p.immediate == 0 && !p.connectAgain {
+		return p
+	}
+	one := *p
+	one.immediate, one.connectAgain = 0, false
+	return &one
+}
+
 // policyFor is the policy of the request whose context is ctx.
 func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	if ivy, _ := ctx.Value(repoIvyKey{}).(bool); ivy && r.noIvy {
@@ -566,7 +589,8 @@ func (r *retrier) policyFor(ctx context.Context) *retryPolicy {
 	if r.forRepo != nil {
 		id, _ := ctx.Value(repoIDKey{}).(string)
 		u, _ := ctx.Value(repoURLKey{}).(string)
-		return r.forRepo(id, u)
+		q, _ := ctx.Value(repoQueryKey{}).(bool)
+		return r.forRepo(id, u, q)
 	}
 	return r.policy
 }
@@ -701,7 +725,7 @@ func (r *retrier) sendOnce(ctx context.Context, p *retryPolicy, b *budget, send 
 // net/http sent the request, its own re-sends included, which count as the
 // tool's.
 func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send func() (*http.Response, int, error)) (*http.Response, error) {
-	resent, immediate, sends := false, p.immediate, 0
+	resent, immediate, sends, reconnected := false, p.immediate, 0, false
 	sent := func() (*http.Response, error) {
 		resp, n, err := send()
 		sends += n
@@ -718,8 +742,9 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 	resp, err := sent()
 	for err != nil && ctx.Err() == nil {
 		f := classifyFailure(err)
-		again := f == resetFail && p.resend && !resent || immediate > 0 && p.retriesAtOnce(err)
-		if !again {
+		resend := f == resetFail && p.resend && !resent
+		reconnect := f == connectFail && p.connectAgain && !reconnected
+		if !resend && !reconnect && (immediate == 0 || !p.retriesAtOnce(err)) {
 			break
 		}
 		if b.late() {
@@ -728,10 +753,15 @@ func (r *retrier) sendHop(ctx context.Context, p *retryPolicy, b *budget, send f
 			}
 			break
 		}
-		if f == resetFail && p.resend && !resent {
+		switch {
+		case resend:
 			resent = true
-		} else {
+		case reconnect:
+			reconnected = true
+		default:
+			// The next send opens a new connection.
 			immediate--
+			reconnected = false
 		}
 		resp, err = sent()
 	}
@@ -1055,7 +1085,11 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 					lastHop = hop
 				}
 			}
-			if attempt >= p.attempts {
+			limit := p.attempts
+			if p.statusAttempts != nil {
+				limit = p.statusAttempts(resp.StatusCode)
+			}
+			if attempt >= limit {
 				note = fmt.Sprintf(" (after %d attempts, as %s makes)", attempt, p.tool)
 				if p.endless {
 					note = fmt.Sprintf(" (after %d attempts; %s keeps trying)", attempt, p.tool)
@@ -1063,8 +1097,12 @@ func (r *retrier) do(ctx context.Context, u *url.URL, send func() (*http.Respons
 				break
 			}
 			if p.httpWait != nil {
+				n := httpFailures + 1
+				if p.oneBackoff {
+					n = attempt
+				}
 				var why string
-				if wait, why = p.httpWait(resp, now, httpFailures+1); why != "" {
+				if wait, why = p.httpWait(resp, now, n); why != "" {
 					note = " (" + why + ")"
 					if attempt > 1 {
 						note = fmt.Sprintf(" (after %d attempts; %s)", attempt, why)
@@ -1213,6 +1251,8 @@ func defaultRetrier(opts Options, s *settings, home string) *retrier {
 		return &retrier{policy: gradleRetryPolicy(opts.ToolVersion, props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "leiningen", "clojure", "scripts", "ant":
 		return resolverRetrier(opts.Tool)
+	case "jeka":
+		return &retrier{policy: jekaRetryPolicy(props), sleep: retrySleep, now: retryNow, jitter: retryJitter}
 	case "bazel":
 		if s.bazel != nil && s.bazel.resolver != "coursier" {
 			return bazelResolverRetrier(s.bazel)
