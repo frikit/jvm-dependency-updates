@@ -2523,8 +2523,12 @@ with that option.
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
 Bazel builds: rules_jvm_external reads these variables its own way, or
-not at all, and jvmup does the same (see [Bazel](#bazel)). Otherwise
-jvmup uses the proxy the build tool would use:
+not at all, and jvmup does the same (see [Bazel](#bazel)). A proxy whose
+host is not a host name, such as
+`-Dhttp.proxyHost=user:password@proxy.example.com`, or whose URL has a `/`,
+`?` or `#` in its user or password, is not used: the lookups that need it
+fail with a message that names the setting and leaves out its value,
+whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first

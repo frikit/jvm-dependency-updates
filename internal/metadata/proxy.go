@@ -303,13 +303,28 @@ func jvmArgs(s string) []string {
 // addJVMProperties adds the -Dname=value (and sbt's -J-Dname=value) options
 // of args to props; a later one overrides an earlier one, as in java.
 func addJVMProperties(props map[string]jvmProperty, args []string, source string) {
-	for _, a := range args {
+	for i, a := range args {
 		a = strings.TrimPrefix(a, "-J")
 		kv, ok := strings.CutPrefix(a, "-D")
 		if !ok {
 			continue
 		}
 		k, v, _ := strings.Cut(kv, "=")
+		// White space in a user or password written into a proxy's host
+		// (user:pass word@host) cuts the value: its start is not a host to
+		// show (proxyDef.unusable). An @ that starts a word is an argument
+		// file (@args) (#115).
+		if strings.HasSuffix(k, "roxyHost") {
+			for _, word := range args[i+1:] {
+				if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "@") {
+					break
+				}
+				if strings.Contains(word, "@") {
+					v += word
+					break
+				}
+			}
+		}
 		if k != "" {
 			props[k] = jvmProperty{v, source}
 			redact.Property(k, v)
@@ -1135,7 +1150,7 @@ func gradleProxyAuth(props map[string]jvmProperty, scheme string, p *url.URL) (u
 		scope := gradleProxyPort(system(prefix+".proxyPort"), map[string]int64{"https": 443, "http": 80}[prefix])
 		if strings.EqualFold(h, host) && strconv.FormatInt(scope, 10) == port {
 			user = url.UserPassword(name, strings.TrimSpace(props[prefix+".proxyPassword"].value))
-		} else if prefix == scheme {
+		} else if prefix == scheme && namesProxyHost(h) {
 			noAuth = fmt.Sprintf("Gradle sends -D%s.proxyUser (%s) only to %s:%d, as it reads -D%s.proxyPort as a decimal number", prefix, props[prefix+".proxyUser"].source, h, scope, prefix)
 		}
 	}
@@ -1182,6 +1197,10 @@ func jvmProxy(props map[string]jvmProperty, scheme, from string, ports []string,
 	p := props[from]
 	if err == "" && strings.ContainsFunc(p.value, unicode.IsSpace) {
 		err = fmt.Sprintf("-D%s (%s) has white space in its host name, which the JVM keeps, so it cannot resolve the proxy and fails every request through it", from, p.source)
+	} else if !namesProxyHost(p.value) {
+		// Before a port's error: the port may be a part of the same cut
+		// value (hideRJEProxyHost).
+		err = noProxyHost("-D" + from + " (" + p.source + ")")
 	}
 	u := &url.URL{Scheme: scheme, Host: net.JoinHostPort(strings.Trim(p.value, "[]"), strconv.FormatInt(port, 10))}
 	if name, ok := props["user.name"]; ok && scheme != "http" {
@@ -1379,8 +1398,10 @@ func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) 
 	case d == nil:
 		d = proxyFor(s.jvmProxies, u, false)
 	}
-	if d != nil && d.err != "" {
-		return r, errors.New(d.err)
+	if d != nil {
+		if why := d.unusable(); why != "" {
+			return r, errors.New(why)
+		}
 	}
 	host := u.Hostname()
 	switch {
@@ -1398,8 +1419,8 @@ func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) 
 		if sd.scheme != "socket" || !sd.jdk || sd.bypasses(host) {
 			continue
 		}
-		if sd.err != "" {
-			return r, errors.New(sd.err)
+		if why := sd.unusable(); why != "" {
+			return r, errors.New(why)
 		}
 		r.socks = sd
 		break
@@ -1412,7 +1433,7 @@ func (s *settings) routeVia(u *url.URL, repoID string, ivy bool) (route, error) 
 // any. SOCKS proxies are left to dial.
 func (s *settings) proxy(req *http.Request) (*url.URL, error) {
 	if s.proxyEnv {
-		return http.ProxyFromEnvironment(req)
+		return environmentProxy(req)
 	}
 	r, ok := req.Context().Value(routeKey{}).(route)
 	if !ok {
@@ -1489,7 +1510,7 @@ func (s *settings) proxyHint(u *url.URL, repoID string) string {
 // proxyHintFor is proxyHint for repository repo (routeFor).
 func (s *settings) proxyHintFor(u *url.URL, repo model.Repository) string {
 	if s.proxyEnv {
-		if p, err := http.ProxyFromEnvironment(&http.Request{URL: u}); err == nil && p != nil {
+		if p, err := environmentProxy(&http.Request{URL: u}); err == nil && p != nil {
 			return " (through proxy " + p.Host + " from HTTPS_PROXY / HTTP_PROXY)"
 		}
 		return ""

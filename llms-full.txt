@@ -4391,8 +4391,12 @@ with that option.
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
 Bazel builds: rules_jvm_external reads these variables its own way, or
-not at all, and jvmup does the same (see [Bazel](#bazel)). Otherwise
-jvmup uses the proxy the build tool would use:
+not at all, and jvmup does the same (see [Bazel](#bazel)). A proxy whose
+host is not a host name, such as
+`-Dhttp.proxyHost=user:password@proxy.example.com`, or whose URL has a `/`,
+`?` or `#` in its user or password, is not used: the lookups that need it
+fail with a message that names the setting and leaves out its value,
+whatever sets it. Otherwise jvmup uses the proxy the build tool would use:
 
 * **Maven**: the active `<proxies>` of the settings files Maven reads (or
   its effective settings). As in Maven, an https repository uses the first
@@ -5882,6 +5886,15 @@ remove the space.
 `settings.xml` or scala-cli configuration that coursier's proxy setup
 cannot read. Mill, scala-cli, Pants and Bazel stop on it before they
 resolve anything; fix the file.
+
+`the proxy's host from ... is not a host name` means the setting named there
+holds something else, often a user and password
+(`-Dhttp.proxyHost=user:password@proxy.example.com`) or a whole URL. jvmup
+sends nothing through such a proxy and does not show the value. Set the host
+alone, and the credentials where the build tool reads them
+(`-Dhttp.proxyUser` and `-Dhttp.proxyPassword`). In `HTTPS_PROXY` and
+`HTTP_PROXY`, write `/`, `?` and `#` in a user or password as `%2F`, `%3F`
+and `%23`.
 
 `... is out of range, so the JVM fails every request through that proxy`
 means a proxy port property is below 0 or above 65535; the build tool
