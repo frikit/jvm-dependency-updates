@@ -2584,7 +2584,10 @@ later requests to every repository on the same scheme, host and port,
 each with its own server's credentials, also to one whose 401 offers
 Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
 first request (observed with Maven 3.9.11 and 3.10.3 through a logging
-server). Wagon, and Maven 4, are unchanged by this. Only the tool's own
+server). Wagon waits for that 401 anew for each file, and so does Maven
+4's JDK transport for each request (see Maven's resolver options and
+[Maven's retries](#maven)); Maven 4's native transport sends them with
+the first request. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -3015,7 +3018,6 @@ the settings files and from Maven's effective settings, which show it
 still encrypted. The master password is read from:
 
 * for Maven builds, the `settings.security` property set with `-D` in
-  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` (not on Java 8),
   `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
   `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config`
   or `MAVEN_ARGS` (a later one wins, but Maven 4's scripts put `.mvn/jvm.config` after
@@ -4126,9 +4128,11 @@ jvmup does too:
   none") rather than "no credentials found". A 404 is "not found", as for
   Maven, and the report warns when the repository answered no request
   without the credentials with a file: what it has only for them is not
-  found by the build either. So do the other tools that hold credentials
-  for a 401 that asks for Basic (URL userinfo for Leiningen, the Clojure
-  CLI and JBang, `~/.netrc` for Bazel's resolvers). With Wagon,
+  found by the build either. So does jvmup for the other credentials a
+  tool holds for a 401 that asks for Basic: those of the native transport
+  in Maven 3.9 and 3.10, of Leiningen, the Clojure CLI, JBang and Kotlin
+  scripts, a URL's userinfo for Gradle, and `~/.netrc` for Bazel's
+  resolvers. With Wagon,
   `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
   request.
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
@@ -4339,15 +4343,18 @@ server):
   followed, and the 3xx is the answer. Bytes beyond US-ASCII, each read as
   an ISO-8859-1 character, are asked for percent-encoded as UTF-8, in the
   query too (observed with the HttpClient of the JDK 21 against a local
-  server), and so does jvmup. It follows 4 redirects of a request, and the
+  server), and so does jvmup. It follows 4 redirects of a request (see the
+  table below), and the
   fifth 3xx is the answer, as is one from `https` to `http` for JeKa
   (`Redirect.NORMAL`; rules_jvm_external follows it with
   `Redirect.ALWAYS`); jvmup reports that answer (`HTTP 302`), as JeKa
   does.
 * The other tools (bld, Amper, Buck2, and Please, which is written in Go)
   are not measured: jvmup reads the `Location` as Go's net/http does (the
-  first field, RFC 3986). Maven 4's transports are not measured either:
-  jvmup reads its `Location` as Maven 3.10's Apache HttpClient does.
+  first field, RFC 3986). Maven 4's native transport is not measured
+  either: jvmup reads its `Location` as Maven 3.10's Apache HttpClient
+  does, and its JDK transport's (4.0.0-alpha-9 to rc-5) as the JDK's
+  HttpClient does.
 
 sbt sends none
 of coursier's entries there either. sbt's Ivy answers each 401 of a chain
@@ -4367,6 +4374,8 @@ it, as it fails the build:
 | JeKa's native engine, rules_jvm_external's maven resolver from 7.1 (the JDK's `HttpClient`) | 4, and 5 attempts in all for each of the tool's retries: one less than `jdk.httpclient.redirects.retrylimit` (5) of the tool's JVM; then the 3xx is the answer (see below for rules_jvm_external) |
 | Gradle (9.9.4) | 10 |
 | Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks (maven-resolver), for Maven repositories | 5 |
+| Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`) | 19, or one less than `http.maxRedirects`, each 401 the JDK answers counted too |
+| Ivy over Apache HttpClient | 50 |
 | the other tools | 9 |
 
 Observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
@@ -4391,8 +4400,7 @@ Resolver Ant Tasks 2.0.0). Observed through a logging server with
 Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 (over `https`: it refuses an
 `http` repository), JBang 0.145.0 and the Resolver Ant Tasks 2.0.0 on Ant
 1.10.15: 5 redirects are followed, the sixth fails the transfer
-(`ClientProtocolException`); Kotlin scripts from the sources. Ivy's
-repositories in Ant and Grape keep the row of the other tools. JBang
+(`ClientProtocolException`); Kotlin scripts from the sources. JBang
 also refuses a redirect from `https` to `http` (observed;
 `followInsecureRedirect` of resolver 2.0.26), and so does jvmup for the
 repositories of a JBang script, which the exporter marks as JBang's
