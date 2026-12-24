@@ -599,13 +599,19 @@ does nothing when the test fails) is read as that file's lines, in its
 place, up to 16 files of at most 1 MiB each; a `return` there ends only
 that file, as in the shell. So is a `. FILE` at the end of a line, after
 other commands (`[ -n "$CI" ] && . ~/.secrets`), but as one that may not run.
-jvmup reads some files only to mask the passwords in them, up to 16 more:
+jvmup reads some files only to mask the passwords in them:
 those a line sources in a condition, a loop, a `{ }` group or a function, or
 before other commands (`. ~/.secrets; true`). What such a file sets is not
-used for the lookups, and the line counts as below. So does one whose file
-jvmup is not sure of: the path is made from a variable that an earlier line,
-or the same one, may have changed (`HOME` for `~`), or a redirection to
-another file, which may fail. A path without a `/`, which the shell looks up
+used for the lookups, and the line counts as below; a later line that gives
+Maven a variable the file sets (`MAVEN_OPTS=-Drepo.password=$P`) is masked with
+the file's value too. A line also counts as below when jvmup is not sure
+which file it reads, or whether it does: the path is made from a variable that
+an earlier line, or the same one, may have changed (`HOME` for `~`; what only a
+function sets that the files never call does not count), it has a redirection
+to another file, which may fail, or more words after the path
+(`. ~/.secrets word`). jvmup reads at most 64 sourced files, for the lookups and
+for the passwords together, each time a file is read counted, and 1 MiB of
+files it read before; a file past that is one it cannot read. A path without a `/`, which the shell looks up
 in `PATH`, a relative one, one made from a variable jvmup does not know, a
 file it cannot read, one that is not a regular file (a named pipe passes
 `[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
