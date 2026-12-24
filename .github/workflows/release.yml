@@ -7,7 +7,8 @@ name: Release
 #      bucket/jvmup.json in frikit/homebrew-tap;
 #   3. verify: brew install frikit/tap/jvmup on macOS and Linux, and
 #      verify-scoop: scoop install frikit/jvmup on Windows; each checks that
-#      it prints the tagged version;
+#      it prints the tagged version (verify also accepts a later one, which
+#      a job that waited long for a runner finds in the tap);
 #   windows: unpack the windows/amd64 archive on Windows and check that
 #      jvmup.exe prints the version (after build; also on workflow_dispatch);
 #   verify-attestation: check the build attestation of every archive with
@@ -201,7 +202,14 @@ jobs:
           brew install frikit/tap/jvmup
           out=$("$(brew --prefix)/bin/jvmup" version)
           echo "$out"
-          test "$out" = "jvmup ${VERSION#v}"
+          want="${VERSION#v}" got="${out#jvmup }"
+          # A job that waited long for a runner finds a later release in the
+          # tap: that one's own run checks it. An older version still fails.
+          if [ "$got" != "$want" ]; then
+            newest=$(printf '%s\n' "$want" "$got" | sort -V | tail -n 1)
+            if ! [[ "$out" =~ ^jvmup\ [0-9]+\.[0-9]+\.[0-9]+$ ]] || [ "$newest" != "$got" ]; then exit 1; fi
+            echo "::notice::the tap already has jvmup $got; $want itself was not checked here"
+          fi
           brew test frikit/tap/jvmup
 
   verify-scoop:
