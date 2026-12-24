@@ -324,6 +324,8 @@ func TestMavenrcExitThatMayNotRun(t *testing.T) {
 		"in backquotes":            "X=`\nexit 0\n`\n",
 		"exec of a quoted target":  "exec 2>> \"$HOME/mvn rc.log\"\n",
 		"exec 2>&1":                "exec 2>&1\n",
+		"a continued . of a file":  "[ -n \"$X\" ] && \\\n. ~/.s\n",
+		"a . after a test":         "[ -n \"$X\" ] && . ~/.s\n",
 	} {
 		env, home, project := rcEvalEnv(t, "3.9.9", rc+after, map[string]string{".s": "exit 0\n"})
 		if env.rc.ended {
@@ -618,5 +620,43 @@ func TestMavenUnmaskedSecretsIFS(t *testing.T) {
 		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || !strings.HasPrefix(got[0], "~/.mavenrc line "+want) || strings.Contains(got[0], "s3cret")) {
 			t.Errorf("%q: %q, want %q", rc, got, want)
 		}
+	}
+}
+
+// The password in a file that a line sources after other commands or words, on
+// one line or two, is masked, and gets no cannot-mask warning (0.58.0 masked
+// it only on two lines). macOS's sh, dash and bash 5 source it in each of
+// these but the last five (#223).
+func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for rc, masked := range map[string]bool{
+		"[ -n \"$HOME\" ] && \\\n. ~/.s\n":          true,
+		"[ -n \"$HOME\" ] && . ~/.s\n":              true,
+		"[ -n \"$HOME\" ] &&\n. ~/.s\n":             true,
+		"[ -z \"$HOME\" ] || . ~/.s # mine\n":       true,
+		"true && \\\n. ~/.s\n":                      true,
+		"Y=1 \\\n. ~/.s\n":                          true,
+		"Y=1; . ~/.s\n":                             true,
+		"[ -d ~/ ] && [ -r ~/.s ] && . ~/.s\n":      true,
+		"[ -n \"$HOME\" ] && \\\n[ 1 ] && . ~/.s\n": true,
+		"X=\"a\n && . ~/.s\"\n":                     false,
+		"# x && . ~/.s\n":                           false,
+		"grep . ~/.s\n":                             false,
+		"true && grep -c . ~/.s\n":                  false,
+		"cat f | . ~/.s\n":                          false,
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
+		if got := env.unmaskedSecrets(project); masked && len(got) != 0 {
+			t.Errorf("%q: %q", rc, got)
+		}
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("the value is s3cret-223"); (got == "the value is ***") != masked {
+			t.Errorf("%q: %q", rc, got)
+		}
+		redact.ForgetSecrets()
 	}
 }

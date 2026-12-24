@@ -833,9 +833,18 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// misread is set after a quote that does not end: jvmup no longer knows
 	// where one starts, and joins no lines for them.
 	misread := false
-	for next := 0; next < len(lines); {
-		i, raw := next, lines[next]
-		next++
+	// tail is the . FILE at the end of line tailOf, read after the rest of it
+	// (shellSourceTail).
+	tail, tailOf := "", 0
+	for next := 0; next < len(lines) || tail != ""; {
+		var i int
+		var raw string
+		if tail != "" {
+			i, raw, tail = tailOf, tail, ""
+		} else {
+			i, raw = next, lines[next]
+			next++
+		}
 		if len(heredocs) > 0 {
 			end := raw
 			if heredocs[0].tabs {
@@ -872,6 +881,12 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					// An exit there ends this file too (#188).
 					stopped = rc.ended
 					continue
+				}
+			} else if head, last, found := shellSourceTail(line); found {
+				// [ -n "$X" ] && . FILE, also on two lines: the file may run,
+				// so what it sets counts as doubtful, and is masked.
+				if file, _, ok := shellSourced(rc, last, lookup); ok && file != "" && regularFile(file) {
+					line, tail, tailOf, open = head, last, i, true
 				}
 			}
 		}
@@ -1844,6 +1859,33 @@ func MavenGetenv(dir string, l MavenLauncher, name string) string {
 // the shell knows whether the file is read.
 var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?\.\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
 
+// shellTailSource finds a . FILE at the end of a line, after other words.
+var shellTailSource = regexp.MustCompile(`^(?s:(.*\S))\s+(\.\s+[^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
+
+// shellBeforeCommand matches a text after which a command starts: a &&, a ||
+// or a ;, or assignments and words that stand before a command. The . in
+// grep . FILE is no command.
+var shellBeforeCommand = regexp.MustCompile(`(?:&&|\|\||;|(?:^|&&|\|\||;)\s*(?:(?:!|time|command|builtin|[A-Za-z_][A-Za-z0-9_]*\+?=[^\s;&|]*)\s*)+)$`)
+
+// shellSourceTail splits a line that ends in a . FILE that is a command of
+// its own into what is before it and the . FILE (#223).
+func shellSourceTail(line string) (head, source string, ok bool) {
+	m := shellTailSource.FindStringSubmatch(line)
+	if m == nil {
+		return "", "", false
+	}
+	if _, quote := shellGoesOn(m[1]); quote || !shellBeforeCommand.MatchString(m[1]) {
+		return "", "", false
+	}
+	return m[1], m[2], true
+}
+
+// regularFile reports whether file is one readSourced reads.
+func regularFile(file string) bool {
+	info, err := os.Stat(file)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= 1<<20
+}
+
 // shellSourced reads a line of an rc file that sources a file (a line
 // shellSourceLine matches): file is the file the shell reads, "" when a
 // test before it fails, so the line does nothing; display the file as
@@ -1912,7 +1954,7 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 // (a pipe would not end), is larger than 1 MiB or cannot be read, or after
 // 16 such files (a file that sources itself).
 func readSourced(rc *mavenrc, display, file string, lookup func(string) string) bool {
-	if info, err := os.Stat(file); rc.sourced >= 16 || err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	if rc.sourced >= 16 || !regularFile(file) {
 		return false
 	}
 	data, err := os.ReadFile(file)
