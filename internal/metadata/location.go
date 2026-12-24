@@ -31,6 +31,14 @@ type locationKey struct{}
 type locationCreds struct {
 	mu sync.Mutex
 	by map[string]server
+	// kept, when set, is the repository's store below this lookup's own, of
+	// which own, the repository's scheme, host and port, is not read:
+	// Gradle with a user and password in the repository's URL, which
+	// HttpClient puts there again at each request (ProtocolExec), so that
+	// they answer a 401 there after a redirect without userinfo (observed
+	// with 9.9.4) (#226).
+	kept *locationCreds
+	own  string
 	// preempted holds what went at once to each scheme, host and port
 	// (locationKeep's cachedForBuild and cachedForRepository).
 	preempted map[string]server
@@ -80,6 +88,9 @@ func (l *locationCreds) add(to *url.URL, loc string) (server, bool) {
 	if !ok {
 		return server{}, false
 	}
+	if l.kept != nil {
+		l.kept.add(to, loc)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.by == nil {
@@ -109,9 +120,9 @@ const (
 	// cachedForBuild and cachedForRepository: Maven's native transport
 	// caches Basic authentication for a scheme, host and port once
 	// credentials there were accepted (an answer other than 401;
-	// HttpClient's AuthCache), for the whole build in 3.9 and per
-	// repository in 3.10 and 4, which forget it when they get a 401; 3.9
-	// does not (#221). A later
+	// HttpClient's AuthCache), for the whole build in 3.9, and in 4 before
+	// rc-6 (nativeByHost), and per repository in 3.10 and 4, which forget it
+	// when they get a 401; the others do not (#221, #226). A later
 	// redirect whose Location has userinfo for it sends that userinfo with
 	// the first request; the userinfo itself is not kept, so a Location
 	// without one gets nothing there.
@@ -260,8 +271,8 @@ func (c *Client) keepPreempted(req *http.Request, w wire) error {
 // the Location that led to the file, and forgets the host when the
 // repository refuses it; jvmup asks for no checksum, and lets them go first
 // on the redirect, the userinfo after a 401 there (observed with 3.10.3)
-// (#187), JVMUP_REPO_<ID>_* and Maven 4's too (#221). An Authorization header of the repository's own goes in
-// their place, and HttpClient leaves it.
+// (#187), JVMUP_REPO_<ID>_* too (#221). An Authorization header of the
+// repository's own goes in their place, and HttpClient leaves it.
 func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred server, l *locationCreds, answered bool) {
 	k := cacheKey(w, repo, u)
 	// Wagon with usePreemptive puts the host in the AuthCache of each
@@ -354,6 +365,9 @@ func (l *locationCreds) forURL(u *url.URL) (server, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cred, ok := l.by[originKey(u)]
+	if !ok && l.kept != nil && originKey(u) != l.own {
+		return l.kept.forURL(u)
+	}
 	return cred, ok
 }
 

@@ -1668,6 +1668,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		cred.afterBasic = false
 	}
 	locations := c.locationsFor(w, repo)
+	if usedUserinfo && w.locationKept == keptForRepository {
+		locations = &locationCreds{kept: locations, own: originKey(u)}
+	}
 	ctx = context.WithValue(ctx, locationKey{}, locations)
 	if w.location == locationHTTPClient {
 		// One count of redirects, and one list of where they went, for the
@@ -1721,16 +1724,17 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// (#221).
 	redirected := effectiveURL(resp, u).String() != u.String()
 	if fromLocation, at, ok := locationChallenge(w, resp, u, locations, ownAnswers && !held && redirected); ok && (redirected || !usedUserinfo) {
-		if !held || usedUserinfo || !ownAnswers || w.locationKept != cachedForRepository || !sameOrigin(at, u) {
+		if !held || usedUserinfo || !ownAnswers || !w.ownBeforeLocation || !sameOrigin(at, u) {
 			return c.answerLocation(ctx, w, repo, resp, fromLocation, at, locations)
 		}
-		// Maven 3.10 puts the repository's own credentials in HttpClient's
-		// credentials provider when it is first asked for some, in place of
+		// Maven 3.10, Maven 4 from rc-7 and JBang put the repository's own
+		// credentials in HttpClient's credentials provider when it is first asked for some, in place of
 		// a Location's userinfo for the repository's host and port that came
 		// before: the 401 gets them, below, and that userinfo never goes
-		// (observed with Maven 3.10.2 and 3.10.3; 3.8.8 and 3.9.11 send the
-		// userinfo, and so does 3.10.3 when the own ones are the URL's
-		// userinfo) (#187, #221).
+		// (observed with Maven 3.10.2, 3.10.3 and 4.0.0-rc-7 and JBang
+		// 0.145.0; 3.8.8, 3.9.11 and 4.0.0-rc-6 send the userinfo, and so
+		// does 3.10.3 when the own ones are the URL's userinfo) (#187, #221,
+		// #226).
 		locations.forget(at)
 	}
 	// A Location's userinfo that went at once (preemptLocation): a 401

@@ -161,6 +161,24 @@ func TestLocationUserinfoAndServerCredentials(t *testing.T) {
 		}},
 		{"3.10.2", "3.10.2", "", []lookup{
 			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale own", true}, first("loc")}},
+		// Maven 4's native transport as 3.10, but rc-6 sends the userinfo
+		// where the repository never asked, and rc-5's, not its default, as
+		// 3.9 (observed) (#226).
+		{"4.0.0-rc-7", "4.0.0-rc-7", "", []lookup{
+			first("loc"),
+			{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 own, a /auth-tok/loc2 tok", true}}},
+		{"4.0.0-rc-7 not asked", "4.0.0-rc-7", "", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc own", false},
+			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale own", true}}},
+		{"4.0.0-rc-6 not asked", "4.0.0-rc-6", "", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true}}},
+		{"4.0.0-rc-5 native", "4.0.0-rc-5", "-Dmaven.resolver.transport=apache", []lookup{
+			first("loc"),
+			{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true}}},
+		{"4.0.0-rc-5 native not asked", "4.0.0-rc-5", "-Dmaven.resolver.transport=apache", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true}}},
+		{"4.0.0-rc-7 elsewhere", "4.0.0-rc-7", "", elsewhere},
+		{"4.0.0-rc-5 native elsewhere", "4.0.0-rc-5", "-Dmaven.resolver.transport=apache", elsewhere},
 		{"3.8.8 elsewhere", "3.8.8", "", elsewhere},
 		{"3.9.11 elsewhere", "3.9.11", "", elsewhere},
 		{"3.10.3 elsewhere", "3.10.3", "", elsewhere},
@@ -320,8 +338,8 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		{"3.10.3 url", "maven", "3.10.3", "", "url", []lookup{held("loc"), first("loc2")}},
 		// Alone: the next lookup of these gets the userinfo at once.
 		{"3.10.3 url not asked", "maven", "3.10.3", "", "url", notAsked[:1]},
-		// Maven 4 waits for the repository's 401 first; jvmup does not.
-		{"4.0.0-rc-7 server", "maven", "4.0.0-rc-7", "", "server", []lookup{first("loc"), first("loc2")}},
+		{"4.0.0-rc-7 env", "maven", "4.0.0-rc-7", "", "env", env},
+		{"4.0.0-rc-7 url", "maven", "4.0.0-rc-7", "", "url", []lookup{held("loc"), first("loc2")}},
 		{"leiningen", "leiningen", "", "", "build", []lookup{held("loc"), held("loc2")}},
 		{"leiningen url", "leiningen", "", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
 		// The Clojure CLI sends the userinfo at once on the second lookup's
@@ -329,6 +347,15 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		{"clojure", "clojure", "", "", "server", []lookup{held("loc"), first("loc2")}},
 		{"clojure url", "clojure", "", "", "url", []lookup{held("loc"), first("loc2")}},
 		{"jbang", "scripts", "", "", "server", []lookup{held("loc")}},
+		// The server's credentials answer the first 401 after a redirect of
+		// a repository that never asks, as in Maven 3.10 (observed with
+		// 0.145.0); for Kotlin scripts, over resolver 1.9, the userinfo, as
+		// in Maven 3.9 (not measured) (#226).
+		{"jbang not asked", "scripts", "", "", "server", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc own", false}}},
+		{"jbang not asked, stale", "scripts", "", "", "server", []lookup{
+			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale own", true}}},
+		{"kotlin not asked", "scripts", "", "", "server", notAsked[:1]},
 		// Gradle sends the userinfo at once to the repository itself on the
 		// second lookup, if it comes after the first, and fails on its 401;
 		// jvmup sends the own ones.
@@ -336,6 +363,15 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		// The Location's userinfo, which Gradle keeps for the repository,
 		// does not answer the repository's own 401 in place of its URL's.
 		{"gradle url", "gradle", "9.9.4", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
+		// The URL's own also answer a 401 there after a later redirect
+		// without userinfo, while the Location's stays for another port
+		// (observed with 9.9.4) (#226).
+		{"gradle url, then no userinfo", "gradle", "9.9.4", "", "url", []lookup{
+			notAsked[0],
+			{"open/plain", "a /open/plain -, a /auth-own/plain -, a /auth-own/plain own", true},
+			{"open/chain", "a /open/chain -, a /hop/chain -, a /auth-tok/chain -, a /auth-tok/chain tok", true},
+			{"open/other", "a /open/other -, b /auth-tok/other -, b /auth-tok/other tok", true},
+			{"open/otherplain", "a /open/otherplain -, b /auth-own/otherplain -, b /auth-own/otherplain tok", false}}},
 		{"gradle BasicAuthentication", "gradle", "9.9.4", "", "basic", []lookup{
 			{"ask/loc", "a /ask/loc own, a /auth-tok/loc own", false}}},
 	} {
@@ -365,12 +401,16 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 				writeFile(t, project+"/.mvn/maven.config", tc.config+"\n")
 			}
 			c := NewClient(opts)
+			client := ""
+			if strings.HasPrefix(tc.name, "jbang") {
+				client = model.ClientJBang
+			}
 			for _, l := range tc.lookups {
 				mode, group, _ := strings.Cut(l.path, "/")
 				h.mu.Lock()
 				h.got = nil
 				h.mu.Unlock()
-				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: base + "/" + mode + "/"}, group, "p")
+				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: base + "/" + mode + "/", Client: client}, group, "p")
 				h.mu.Lock()
 				got := slices.Clone(h.got)
 				h.mu.Unlock()
