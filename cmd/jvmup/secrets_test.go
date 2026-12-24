@@ -250,7 +250,7 @@ func TestUserWithoutPasswordKeepsRepositories(t *testing.T) {
 	}
 	r := cli(t, "export", "--command", mvn, dir)
 	if !strings.Contains(r.stdout, `"id": "jenkins-releases"`) || !strings.Contains(r.stdout, repo.URL+"/jenkins/releases/") ||
-		strings.Contains(r.stdout+r.stderr, "223") || strings.Contains(r.stdout, "@") {
+		strings.Contains(r.stdout+r.stderr, "T0ken") || strings.Contains(r.stdout+r.stderr, "s3cret") || strings.Contains(r.stdout, "@") {
 		t.Fatalf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 	saved := filepath.Join(t.TempDir(), "model.json")
