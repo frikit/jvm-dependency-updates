@@ -338,6 +338,8 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 		rc   string
 		warn bool
 		bash bool
+		// masked is whether the password is masked although jvmup warns.
+		masked bool
 	}{
 		{rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret-216}\n"},
 		{rc: ": \"${MAVEN_OPTS=-Drepo.password=s3cret-216}\"\n"},
@@ -351,6 +353,11 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 		{rc: "[ -n \"$HOME\" ] && . ~/.s\n"},
 		{rc: "F=.a\nF=.s; . \"$HOME/$F\"\n"},
 		{rc: "HOME=\"$HOME/alt\" && . ~/.b\n", warn: true},
+		// (#232)
+		{rc: "[ -s \"$HOME/.s\" ] && \\. \"$HOME/.s\"  # This loads it\n"},
+		{rc: "true && . ~/.s >/dev/null\n"},
+		{rc: "F=$(echo .s)\nF=.a . \"$HOME/$F\"\n", warn: true},
+		{rc: "if [ -f ~/.s ]; then\n. ~/.s\nfi\n", warn: true, masked: true},
 	} {
 		const sourced = "MAVEN_OPTS=-Drepo.password=s3cret-216\n"
 		e2eHome(t, map[string]string{".mavenrc": tc.rc, ".a": "Z=1\n", ".b": "Z=1\n", ".s": sourced, "alt/.b": sourced})
@@ -366,7 +373,7 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 			if warned := strings.Contains(all, "jvmup cannot mask its value in Maven's output"); warned != tc.warn {
 				t.Errorf("%q, %q: warned %v\n%s", tc.rc, args, warned, all)
 			}
-			if !tc.warn && (strings.Contains(all, "s3cret-216") || !strings.Contains(all, "the value is ***")) {
+			if (!tc.warn || tc.masked) && (strings.Contains(all, "s3cret-216") || !strings.Contains(all, "the value is ***")) {
 				t.Errorf("%q, %q:\n%s", tc.rc, args, all)
 			}
 		}

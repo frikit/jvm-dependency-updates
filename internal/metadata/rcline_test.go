@@ -657,8 +657,9 @@ func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
 		"X=\"a\n && . ~/.s\"\n":                        false,
 		"# x && . ~/.s\n":                              false,
 		"grep . ~/.s\n":                                false,
+		"grep \\. ~/.s\n":                              false,
+		"cat f | grep . ~/.s\n":                        false,
 		"true && grep -c . ~/.s\n":                     false,
-		"cat f | . ~/.s\n":                             false,
 	} {
 		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
 		if got := env.unmaskedSecrets(project); masked && len(got) != 0 {
@@ -715,4 +716,105 @@ func TestMavenrcSourcedNameChangedOnTheLine(t *testing.T) {
 		}
 		redact.ForgetSecrets()
 	}
+}
+
+// The other ways to write a line that sources a file: \. (as nvm's installer
+// does) or the . in quotes, a test that the file is not empty, redirections
+// that cannot fail. Its password is masked, without the cannot-mask warning.
+// The shells read the file in each (macOS's sh, dash and bash 5) (#232).
+func TestMavenrcSourcedOtherForms(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for _, rc := range []string{
+		"\\. ~/.s\n",
+		"\".\" ~/.s\n",
+		"'.' \"$HOME/.s\"\n",
+		"[ -s \"$HOME/.s\" ] && \\. \"$HOME/.s\"  # This loads it\n",
+		"test -s ~/.s && . ~/.s\n",
+		"[ -n \"$HOME\" ] && \\. ~/.s\n",
+		"Y=1 \\. ~/.s\n",
+		". ~/.s >/dev/null\n",
+		". ~/.s 2> /dev/null # quiet\n",
+		". ~/.s >/dev/null 2>&1\n",
+		">/dev/null . ~/.s </dev/null\n",
+		"true && . ~/.s >/dev/null\n",
+		"[ -f ~/.s ] && \\. ~/.s 2>/dev/null\n",
+		". \"$HOME/my file\"\n",
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
+			".s": "MAVEN_OPTS=-Drepo.password=s3cret-232\n", "my file": "MAVEN_OPTS=-Drepo.password=s3cret-232\n"})
+		if got := env.unmaskedSecrets(project); len(got) != 0 {
+			t.Errorf("%q: %q", rc, got)
+		}
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("the value is s3cret-232"); got != "the value is ***" {
+			t.Errorf("%q: %q", rc, got)
+		}
+		redact.ForgetSecrets()
+	}
+	// An empty file fails the test -s, and nothing is sourced.
+	env, _, _ := rcEvalEnv(t, "3.9.9", "MAVEN_OPTS=-Xmx1g\n[ -s ~/.e ] && . ~/.e\n", map[string]string{".e": ""})
+	if env.rc.unknown != "" || env.rc.vars["MAVEN_OPTS"] != "-Xmx1g" {
+		t.Errorf("empty file: %q, %q", env.rc.unknown, env.rc.vars["MAVEN_OPTS"])
+	}
+}
+
+// A line that sources a file and that jvmup does not read for certain: the
+// password in the file it knows is masked, and the line gets the cannot-mask
+// warning. What the file sets is not used for the lookups (#232).
+func TestMavenrcSourcedInBlocks(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const secret = "P=s3cret-232\nMAVEN_OPTS=\"-Drepo.password=$P\"\nMAVEN_ARGS=-Dx=y\n"
+	for rc, masked := range map[string]bool{
+		// The shell expands $F before the assignment on the line.
+		"F=$(echo .s)\nF=.a . \"$HOME/$F\"\n":               false,
+		"read F < ~/.n\nF=.a . ~/$F\n":                      false,
+		"P=$(echo $HOME/.s)\nP=$HOME/.a \\. \"$P\"\n":       false,
+		"if [ -f ~/.s ]; then\n  . ~/.s\nfi\n":              true,
+		"if [ -f ~/.s ]; then . ~/.s; fi\n":                 true,
+		"if true; then\n:\nelse\n\\. ~/.s >/dev/null\nfi\n": true,
+		"for f in 1; do\n. ~/.s\ndone\n":                    true,
+		"case $HOME in\n/*) . ~/.s ;;\nesac\n":              true,
+		"{ . ~/.s; }\n":                                     true,
+		"{\n. ~/.s\n}\n":                                    true,
+		"f() {\n. ~/.s\n}\nf\n":                             true,
+		"f() { command . ~/.s; }; f\n":                      true,
+		". ~/.s; true\n":                                    true,
+		". ~/.s || true\n":                                  true,
+		". ~/.s >/nodir/log\n":                              true,
+		". ~/.s word\n":                                     true,
+		"if true; then\n. ~/.o\nfi\n":                       true,
+		// zsh and bash's lastpipe run the last command of a pipeline in the
+		// shell itself.
+		"cat f | . ~/.s\n": true,
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".a": "Z=1\n", ".n": ".s\n", ".s": secret, ".o": "true && . ~/.s\n"})
+		if got := env.unmaskedSecrets(project); len(got) == 0 || strings.Contains(strings.Join(got, ""), "s3cret") {
+			t.Errorf("%q: warnings %q", rc, got)
+		}
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("the value is s3cret-232"); (got == "the value is ***") != masked {
+			t.Errorf("%q: %q, want masked %v", rc, got, masked)
+		}
+		redact.ForgetSecrets()
+	}
+	// In a block, as an assignment there: masked, not used.
+	env, _, _ := rcEvalEnv(t, "3.9.9", "MAVEN_ARGS=-B\nif false; then\n. ~/.s\nfi\n", map[string]string{".s": secret})
+	if got := env.rc.vars["MAVEN_ARGS"]; got != "-B" {
+		t.Errorf("MAVEN_ARGS %q", got)
+	}
+	// A function that is never called gets no warning for the file it names.
+	env, _, project := rcEvalEnv(t, "3.9.9", "f() {\n. ~/.s\n}\n", map[string]string{".s": "MAVEN_OPTS=$(cat f)\n"})
+	if got := env.unmaskedSecrets(project); len(got) != 0 || env.rc.unknown != "" {
+		t.Errorf("function not called: %q, %q", got, env.rc.unknown)
+	}
+	// A file that sources itself in a block ends.
+	rcEvalEnv(t, "3.9.9", "if true; then\n. ~/.r\n. ~/.r\nfi\n", map[string]string{".r": "if true; then\n. ~/.r\n. ~/.r\nfi\n. ~/.r\n. ~/.r\n"})
 }

@@ -503,9 +503,9 @@ first request (observed with Maven 3.9.11, 3.10.3, 4.0.0-rc-7 and rc-6, and
 rc-5 with `maven.resolver.transport=apache`, through a logging server).
 Wagon waits for that 401 anew for each file, and so does Maven
 4's JDK transport for each request (see Maven's resolver options and
-[Maven's retries](#maven)). For a Maven whose version jvmup does not
-know, and for 4.0.0-alpha-1 to alpha-8 (which wait as Maven 3.9 does), it
-sends them with the first request. Only the tool's own
+[Maven's retries](#maven)). In two cases jvmup sends them with the first
+request although Maven waits for the 401: when it does not know the version
+of Maven, and for 4.0.0-alpha-1 to alpha-8. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -588,12 +588,22 @@ skipped, not run: a `return` or `exit` in one does not end the file. A
 skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS`,
 `MAVEN_BASEDIR` or `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
 not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
-`~/.groovy/startup`), a line that only sources a file with `.` by a path
-jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test
-that it exists or can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which
+`~/.groovy/startup`), a line that sources a file with `.` (also written
+`\.`, as nvm's installer does) by a path
+jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also with its output
+sent to `/dev/null`, or after a test
+that it exists, can be read or is not empty: `[ -f ~/.secrets ] && . ~/.secrets`, which
 does nothing when the test fails) is read as that file's lines, in its
 place, up to 16 files of at most 1 MiB each; a `return` there ends only
-that file, as in the shell. A path without a `/`, which the shell looks up
+that file, as in the shell. So is a `. FILE` at the end of a line, after
+other commands (`[ -n "$CI" ] && . ~/.secrets`), but as one that may not run.
+jvmup reads some files only to mask the passwords in them, up to 16 more:
+those a line sources in a condition, a loop, a `{ }` group or a function, or
+before other commands (`. ~/.secrets; true`). What such a file sets is not
+used for the lookups, and the line counts as below. So does one whose file
+jvmup is not sure of: the path is made from a variable that an earlier line,
+or the same one, may have changed (`HOME` for `~`), or a redirection to
+another file, which may fail. A path without a `/`, which the shell looks up
 in `PATH`, a relative one, one made from a variable jvmup does not know, a
 file it cannot read, one that is not a regular file (a named pipe passes
 `[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
