@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"fmt"
+	"hash/maphash"
 	"maps"
 	"os"
 	"os/exec"
@@ -196,6 +197,9 @@ type mavenrc struct {
 	// functions are the functions the files define: a call runs a body
 	// jvmup skipped, also in a file other than the one that defines it.
 	functions map[string]bool
+	// state stands for vars and functions as they are: the same ones give the
+	// same number (setVar, addFunction).
+	state uint64
 	// sourced counts the files read in place of the . that names them
 	// (readSourced), and reads every file a . names, also those read only for
 	// their passwords (maskSourced), for one limit (#236).
@@ -238,7 +242,49 @@ type rcReads struct {
 	// masked are the reads for passwords done, by the file and what its
 	// lines read of the shell's state (maskSourced): whether each left HOME
 	// changed (mavenrc.home, mavenrc.homeInBody).
-	masked map[string][2]bool
+	masked map[rcMaskedRead][2]bool
+}
+
+// rcMaskedRead is a file read for its passwords, with what its lines read of
+// the shell's state.
+type rcMaskedRead struct {
+	file  string
+	state uint64 // mavenrc.state
+	home  bool   // mavenrc.homeDoubt
+}
+
+// rcSeed is the seed of mavenrc.state.
+var rcSeed = maphash.MakeSeed()
+
+// rcHash is the part of mavenrc.state of one variable (kind v) or function (f).
+func rcHash(kind byte, name, value string) uint64 {
+	var h maphash.Hash
+	h.SetSeed(rcSeed)
+	h.WriteByte(kind)
+	h.WriteString(name)
+	h.WriteByte(0)
+	h.WriteString(value)
+	return h.Sum64()
+}
+
+// setVar gives a variable a value.
+func (rc *mavenrc) setVar(name, value string) {
+	if old, ok := rc.vars[name]; ok {
+		if old == value {
+			return
+		}
+		rc.state ^= rcHash('v', name, old)
+	}
+	rc.state ^= rcHash('v', name, value)
+	rc.vars[name] = value
+}
+
+// addFunction notes that the files define a function, or an alias.
+func (rc *mavenrc) addFunction(name string) {
+	if !rc.functions[name] {
+		rc.state ^= rcHash('f', name, "")
+		rc.functions[name] = true
+	}
 }
 
 // The most files that the rc files source which jvmup reads, all together,
@@ -649,7 +695,7 @@ func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) m
 // as they are, and its lines get no warning. home and homeInBody are those of
 // mavenrc after the file.
 func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) (home, homeInBody bool) {
-	dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions),
+	dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions), state: rc.state,
 		sourced: rc.sourced, reads: rc.reads, home: rc.homeDoubt()}
 	readShellRC(&dead, name, text, func(name string) string {
 		if v, ok := dead.vars[name]; ok {
@@ -874,7 +920,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		rc.functions = map[string]bool{}
 	}
 	if rc.reads == nil {
-		rc.reads = &rcReads{seen: map[string]bool{}, masked: map[string][2]bool{}}
+		rc.reads = &rcReads{seen: map[string]bool{}, masked: map[rcMaskedRead][2]bool{}}
 	}
 	if rc.history == nil {
 		rc.history = map[string][]string{}
@@ -1024,7 +1070,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		words := shellCommandWords(line)
 		ran := !stopped
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
-			functions[m[1]+m[2]], own[m[1]+m[2]] = true, true
+			rc.addFunction(m[1] + m[2])
+			own[m[1]+m[2]] = true
 		}
 		redirects, command := shellExecKind(line)
 		commands := line
@@ -1192,7 +1239,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		var fromUnknown, secretUnknown, secretDoubt []string
 		launcherDoubt := false
 		for _, a := range assigns {
-			rc.vars[a[0]] = a[1]
+			rc.setVar(a[0], a[1])
 			rc.home = rc.home || a[0] == "HOME"
 			rc.history[a[0]] = append(rc.history[a[0]], a[1])
 			// After a line that goes on (&&, $( at its end), this one may
@@ -2227,14 +2274,14 @@ func maskSourced(rc *mavenrc, line string, body, plain bool, lookup func(string)
 		if !ok {
 			continue
 		}
-		state := fmt.Sprintf("%q %q %v %v", file, rc.vars, rc.functions, rc.homeDoubt())
-		after, done := rc.reads.masked[state]
+		read := rcMaskedRead{file, rc.state, rc.homeDoubt()}
+		after, done := rc.reads.masked[read]
 		if !done {
 			if text, ok := rc.reads.read(file); ok {
 				// Also while it is read: a file that sources itself.
-				rc.reads.masked[state] = after
+				rc.reads.masked[read] = after
 				after[0], after[1] = maskShellRC(rc, display, text, lookup)
-				rc.reads.masked[state] = after
+				rc.reads.masked[read] = after
 			} else if _, err := os.Stat(file); err == nil {
 				after[0] = true
 			}
@@ -2258,11 +2305,11 @@ var shellUnquoted = strings.NewReplacer(`\`, "", `"`, "", "'", "")
 var shellFunctionLine = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\(\)[ \t]*\{$`)
 
 // shellPlainFunction reports whether line starts the body of a function whose
-// calls jvmup finds: its name is a plain one, not that of test, which
-// shellSourceOf reads as the command.
+// calls jvmup finds: its name is a plain one, not that of test or command,
+// which jvmup reads as the shell's own ([ -f FILE ], command -v NAME).
 func shellPlainFunction(line string) bool {
 	m := shellFunctionLine.FindStringSubmatch(line)
-	return m != nil && m[1] != "test"
+	return m != nil && m[1] != "test" && m[1] != "command"
 }
 
 // shellPlainArguments matches a command that sets nothing and whose arguments
@@ -2582,7 +2629,7 @@ func (rc *mavenrc) indirectSets(line string, body bool, lookup func(string) stri
 		case name == "alias":
 			for _, a := range args {
 				if n, _, _, assigns := shellSetTarget(a); assigns {
-					rc.functions[n] = true
+					rc.addFunction(n)
 				}
 			}
 		case namer:

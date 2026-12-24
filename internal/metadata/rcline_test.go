@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -879,6 +881,44 @@ func TestMavenrcSourcedReadsLimited(t *testing.T) {
 	}
 }
 
+// Reading a line that sources a file in a block takes as long however many
+// variables the lines before it set: this took minutes when each such line
+// wrote them all out (#236).
+func TestMavenrcManySourcingLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	var rc strings.Builder
+	for i := range 12000 {
+		fmt.Fprintf(&rc, "V%d=1\n", i)
+	}
+	rc.WriteString("if true; then\n" + strings.Repeat(". ~/.a\n", 18000) + "fi\n")
+	start := time.Now()
+	env, _, _ := rcEvalEnv(t, "3.9.9", rc.String(), map[string]string{".a": "Z=1\n"})
+	if d := time.Since(start); d > 20*time.Second || env.rc.reads.files != 1 {
+		t.Errorf("%v, %d files read", d, env.rc.reads.files)
+	}
+	// The state tells the variables apart, not the way they got their values.
+	one, two := &mavenrc{vars: map[string]string{}, functions: map[string]bool{}}, &mavenrc{vars: map[string]string{}, functions: map[string]bool{}}
+	one.setVar("A", "1")
+	one.setVar("B", "2")
+	two.setVar("A", "2")
+	two.setVar("B", "1")
+	if one.state == two.state {
+		t.Error("A=1 B=2 and A=2 B=1 have the same state")
+	}
+	two.setVar("B", "2")
+	two.setVar("A", "1")
+	if one.state != two.state {
+		t.Error("the same variables have two states")
+	}
+	two.addFunction("A")
+	two.addFunction("A")
+	if one.state == two.state {
+		t.Error("a function does not change the state")
+	}
+}
+
 // What a function that is never called sets, and what stands as text after
 // true or echo, leaves the name of a sourced file as it is: no cannot-mask
 // warning. A call of the function, or a line that may be one, keeps it, also
@@ -903,6 +943,8 @@ func TestMavenrcSourcedNameKept(t *testing.T) {
 		"my+f() {\nHOME=\"$HOME/alt\"\n}\nmy+f\n" + set + ". ~/.s\n":                   true,
 		"my+f() {\n. ~/.x\n}\nmy+f\n" + set + ". ~/.s\n":                               true,
 		"test() {\nHOME=\"$HOME/alt\"\n}\ntest -f ~/.s && . ~/.s\n" + set + ". ~/.s\n": true,
+		"command() {\nHOME=\"$HOME/alt\"\n}\ncommand -v java\n" + set + ". ~/.s\n":     true,
+		"command() {\n. ~/.x\n}\ncommand -V java\n" + set + ". ~/.s\n":                 true,
 		"if true; then\n. ~/.x\nfi\n" + set + ". ~/.s\n":                               true,
 		"f() {\n. ~/.x\n}\nif true; then\n. ~/.x\nfi\n" + set + ". ~/.s\n":             true,
 		"true() { F=.s; }\ntrue F=.a\n" + set + ". \"$HOME/$F\"\n":                     true,
