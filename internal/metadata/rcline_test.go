@@ -671,3 +671,34 @@ func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
 		redact.ForgetSecrets()
 	}
 }
+
+// A line that changes the variable in the name of the file it sources: the
+// password in the file the shell reads is masked, or gets the cannot-mask
+// warning (#223).
+func TestMavenrcSourcedNameChangedOnTheLine(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for rc, masked := range map[string]bool{
+		"F=.a\nF=.s; . \"$HOME/$F\"\n":                     true,
+		"F=.a\nexport F=.s; . \"$HOME/$F\"\n":              true,
+		"F=.a\nF=.s && . \"$HOME/$F\"\n":                   false,
+		"F=.a\nF=.s && \\\n. \"$HOME/$F\"\n":               false,
+		"F=.s\nF=.a . \"$HOME/$F\"\n":                      true,
+		"F=.a\nF=$(echo .s); . \"$HOME/$F\"\n":             false,
+		"F=.a\n[ -n \"$HOME\" ] && F=.s; . \"$HOME/$F\"\n": false,
+		"F=.a\nread F < ~/.n; . \"$HOME/$F\"\n":            false,
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
+			".a": "Z=1\n", ".n": ".s\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
+		warned := len(env.unmaskedSecrets(project)) > 0
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		got := redact.Text("the value is s3cret-223") == "the value is ***"
+		if masked && !got || !got && !warned {
+			t.Errorf("%q: masked %v, warned %v", rc, got, warned)
+		}
+		redact.ForgetSecrets()
+	}
+}

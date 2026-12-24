@@ -867,9 +867,18 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		open = open || shellOpenAtEnd(line)
 		// A tail is read also in a block that the rest of its line opens.
 		if rc.tool == "" && (len(blocks) == 0 || isTail) && !stopped && len(heredocs) == 0 {
-			file, display, ok := tailFile, tailName, isTail
-			if !isTail {
-				file, display, ok = shellSourced(rc, line, lookup)
+			file, display, ok := shellSourced(rc, line, lookup)
+			// The rest of a tail's line may have changed a variable in the
+			// file's name: F=.b; . "$HOME/$F" reads the new one's file, but
+			// F=.b . "$HOME/$F" the old one's. Both are read then. When
+			// jvmup cannot tell the new one, the . is also handled below as
+			// one it does not read.
+			if isTail && (!ok || file != tailFile) {
+				ended := rc.ended
+				readSourced(rc, tailName, tailFile, lookup)
+				rc.ended = ended
+				rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
+				rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
 			}
 			if ok {
 				// . file, which runs the file's lines in this shell: jvmup
@@ -888,7 +897,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					stopped = rc.ended
 					continue
 				}
-			} else {
+			} else if !isTail {
 				// [ -n "$X" ] && . FILE, also on two lines: the file may run,
 				// so what it sets counts as doubtful, and is masked. So does
 				// any . FILE alone on the last of the lines joined, whatever
@@ -903,7 +912,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				}
 				if found {
 					if file, display, ok := shellSourced(rc, last, lookup); ok && file != "" && regularFile(file) {
-						line, tail, tailOf, open = strings.TrimSpace(head), last, i, true
+						line, tail, tailOf, open = strings.TrimSpace(head), last, next-1, true
 						tailFile, tailName = file, display
 					}
 				}
