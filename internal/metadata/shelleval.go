@@ -182,8 +182,9 @@ func (st *evalState) eval(s, dir string) (r evalResult) {
 	}
 }
 
-// assignment finds the ${NAME:=word} and ${NAME=word} of a word.
-var assignment = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*):?=`)
+// assignment finds the ${NAME:=word} and ${NAME=word} of a word, also of an
+// element of an array, ${NAME[0]:=word} (bash; #223).
+var assignment = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?:?=`)
 
 // What evalWord made of a word.
 const (

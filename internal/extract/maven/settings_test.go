@@ -143,8 +143,10 @@ func ptr(s string) *string { return &s }
 // The Maven that jvmup runs finds MAVEN_ARGS empty in an rc file only when
 // the user's own does. Set to only the settings options that jvmup takes out
 // of it, the variable is still set: an rc file's default does not apply, which
-// may hold a password. Not set, with the settings from the rc file, it is
-// still empty where the file tests it (#216).
+// may hold a password. Not set, or set to nothing, with the settings from
+// the rc file, it is so where the file tests it too (#216, #223). The
+// launchers of Maven 3.9.16 and 3.10.3 gave Maven the same arguments under
+// jvmup as from the user for rc lines of each kind.
 func TestMavenArgsEmptyAsForTheUser(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("a shell rc file")
@@ -152,7 +154,7 @@ func TestMavenArgsEmptyAsForTheUser(t *testing.T) {
 	root := t.TempDir()
 	script := filepath.Join(root, "mvn")
 	writeFile(t, script, `#!/bin/sh
-if [ -z "$MAVEN_ARGS" ]; then echo empty; fi
+if [ -z "$MAVEN_ARGS" ]; then echo "empty${MAVEN_ARGS-,not-set}"; fi
 : ${MAVEN_ARGS:=-Drepo.password=dummy-216}
 for a in $MAVEN_ARGS "$@"; do echo "$a"; done
 `, 0700)
@@ -161,8 +163,12 @@ for a in $MAVEN_ARGS "$@"; do echo "$a"; done
 		{"-s ci.xml", "", flags},
 		{"-s ci.xml -Pci", "-Pci", "-Pci " + flags},
 		{"", "", "empty -Drepo.password=dummy-216 " + flags},
+		{"<unset>", "", "empty,not-set -Drepo.password=dummy-216 " + flags},
 	} {
 		t.Setenv("MAVEN_ARGS", tc.env)
+		if tc.env == "<unset>" {
+			os.Unsetenv("MAVEN_ARGS")
+		}
 		out, err := mavenCmd(t.Context(), root, script, metadata.MavenSettings{Args: []string{"-s", "ci.xml"}, MavenArgs: tc.rest}, "GOAL").Output()
 		if got := strings.Join(strings.Fields(string(out)), " "); err != nil || got != tc.want {
 			t.Errorf("MAVEN_ARGS %q: %q, %v; want %q", tc.env, got, err, tc.want)

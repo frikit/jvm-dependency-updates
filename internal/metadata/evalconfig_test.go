@@ -345,7 +345,7 @@ func TestMavenSettingsPathAfterUnreadLine(t *testing.T) {
 	mvnw := filepath.Join(project, "mvnw")
 	writeFiles(t, project, map[string]string{"mvnw": "exec java " + wrapperMainClass + "\n"})
 	env.config = true
-	wrc := readMavenrcOf(os.Getenv, "linux", mvnw)
+	wrc := readMavenrcOf(os.LookupEnv, "linux", mvnw)
 	env.rc = &wrc
 	env.getenv = func(k string) string {
 		if v, ok := wrc.vars[k]; ok {

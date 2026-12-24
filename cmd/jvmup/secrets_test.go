@@ -226,7 +226,7 @@ func TestUserWithoutPasswordKeepsCoordinates(t *testing.T) {
 // A password that ~/.mavenrc gives MAVEN_OPTS through a default assignment is
 // masked where Maven prints the value alone, and one given through a name or
 // a command jvmup does not read gets the warning, in check and in export
-// (#216).
+// (#216), whatever the version of Maven, known or not.
 func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("~/.mavenrc")
@@ -236,9 +236,15 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	mvn := filepath.Join(bin, "mvn")
-	if err := os.WriteFile(mvn, []byte("#!/bin/sh\n. \"$HOME/.mavenrc\"\n"+
-		"case \" $* \" in *\" -v \"*) echo 'Apache Maven 3.9.9'; exit 0;; esac\necho \"[ERROR] the value is ${MAVEN_OPTS#*=}\"\nexit 1\n"), 0o700); err != nil {
+	// mvn-unknown names no version, as a Maven whose JVM does not start
+	// (#223).
+	script := "#!/bin/sh\n. \"$HOME/.mavenrc\"\n" +
+		"case \" $* \" in *\" -v \"*) echo 'Apache Maven 3.9.9'; exit 0;; esac\necho \"[ERROR] the value is ${MAVEN_OPTS#*=}\"\nexit 1\n"
+	mvn, unknown := filepath.Join(bin, "mvn"), filepath.Join(bin, "mvn-unknown")
+	if err := os.WriteFile(mvn, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unknown, []byte(strings.Replace(script, "echo 'Apache Maven 3.9.9'; exit 0", "exit 1", 1)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -248,13 +254,16 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 		{rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret-216}\n"},
 		{rc: ": \"${MAVEN_OPTS=-Drepo.password=s3cret-216}\"\n"},
 		{rc: "N=MAVEN_OPTS\nexport $N=-Drepo.password=s3cret-216\n", warn: true},
-		{rc: "export \"MAVEN_OPTS=-Drepo.password=s3cret-216\"\n", warn: true},
+		{rc: "export \"MAVEN_OPTS=-Drepo.password=s3cret-216\"\n"},
+		{rc: ": ${MAVEN_OPTS[0]:=-Drepo.password=s3cret-216}\n"},
+		{rc: "export \\\n$N=-Drepo.password=s3cret-216\n", warn: true},
 	} {
 		e2eHome(t, map[string]string{".mavenrc": tc.rc})
 		unsetenv(t, "MAVEN_OPTS")
 		unsetenv(t, "MAVEN_SKIP_RC")
-		for _, args := range [][]string{{"export"}, {"check"}, {"check", "--format", "json"}} {
-			r := cli(t, append(args, "--command", mvn, dir)...)
+		for _, args := range [][]string{{"export", "--command", mvn}, {"check", "--command", mvn}, {"check", "--format", "json", "--command", mvn},
+			{"export", "--command", unknown}, {"check", "--command", unknown}} {
+			r := cli(t, append(args, dir)...)
 			all := r.stdout + r.stderr
 			if warned := strings.Contains(all, "jvmup cannot mask its value in Maven's output"); warned != tc.warn {
 				t.Errorf("%q, %q: warned %v\n%s", tc.rc, args, warned, all)

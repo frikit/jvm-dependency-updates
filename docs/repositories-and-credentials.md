@@ -541,13 +541,15 @@ runs `bin/mvn`, the files its `mvnw` sources); else the script `--command` names
 else that of the `mvn` on `PATH`. A model checked later has no command,
 so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
-nothing but assign variables (`NAME=value`, `export NAME=value`, several
+nothing but assign variables (`NAME=value`, `export NAME=value`,
+`export "NAME=value"`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block. The command `:` with `${NAME:=word}` or `${NAME=word}`
+outside any block. A line that goes on on the next one (a `\` at its end, or
+quotes or a `${` it does not end) counts with it as one line. The command `:` with `${NAME:=word}` or `${NAME=word}`
 in its arguments, in double quotes or not (`: ${MAVEN_OPTS:=-Xmx1g}`),
 counts as such a line, and assigns when the shell would: when `NAME` is not
-set, or for `:=` empty (one exported empty counts as not set for `=` too;
-observed with macOS's `sh` and `dash`). A word the two shells read
+set, or for `:=` empty (observed with macOS's `sh` and `dash`; one exported
+empty is set for `=`). A word the two shells read
 differently (`\}` in it, or a quote in one that is itself in double quotes)
 is not read. In the batch files jvmup reads only what it is
 certain of: blank lines, `rem`, `::`, `@echo off`, a plain
@@ -570,8 +572,8 @@ included (it still masks the values they give); `return` ends only its
 own file (observed with the scripts of Maven 3.9.9 and 4.0.0-rc-7 under
 `sh` and `dash`). jvmup takes a line for such an end only when it is
 certain the line runs on its own: alone on its line, outside any block,
-and not after a line that goes on (a `\` at its end, `&&`, `||` or `|`
-at its end, or an open quote, `$(` or backquote); else, and for `exec`
+and not after a line that goes on (`&&`, `||` or `|`
+at its end, or an open `$(` or backquote); else, and for `exec`
 with anything it cannot read (`exec "$JAVA"`), it reads on and says the
 file may end there (the scripts of 3.9.9 and rc-7 under `sh` and `dash`
 ran the lines after `[ -n "$X" ] && \` and `exit 0`, `false &&` and
@@ -627,7 +629,10 @@ to ask and always reads the files.
 files it reads itself. `-s` and `-gs` found in `MAVEN_ARGS` are passed to
 Maven on the command line (Maven before 3.9 ignores `MAVEN_ARGS`) and taken
 out of the `MAVEN_ARGS` that Maven sees, so Maven 3.9 and later, which keep
-the first value of an option, never get two. Options in
+the first value of an option, never get two. When an rc file names them and
+the environment has no `MAVEN_ARGS`, or an empty one, jvmup leaves the
+variable as it is, so that a line of the file that tests it
+(`${MAVEN_ARGS+x}`) does what it does in your own Maven. Options in
 `.mvn/maven.config` are left to Maven, which reads that file itself.
 
 **The JAR-based Maven wrapper.** maven-wrapper has two kinds of `mvnw`
@@ -835,17 +840,37 @@ JAR-based wrapper) from a command substitution
 (`MAVEN_OPTS="-Dx.password=$(pass x)"`), `read`, `printf -v`, a variable jvmup does not
 know, `eval` or a sourced
 file it does not read, through a name it does not read
-(`export $N=...`, `export "MAVEN_OPTS=..."`, `export $(cat .env)`; the same
-for `readonly`, `declare`, `typeset`, `local` and `read`), or that sets a
+(`export $N=...`, `export $(cat .env)`, `export {A,B}=...`; the same
+for `readonly`, `declare`, `typeset`, `local`, `read` and `mapfile`), or that sets a
 password-like `-D` option to a value that is not plain text inside a
 condition, gets a warning naming the file and line (the scripts of Maven
 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave `java` the value of
-`$(...)` in such a line).
+`$(...)` in such a line). So does what may set any variable in a way jvmup
+does not follow:
+
+* a command it cannot tell (`$CMD ...` with a variable it does not know), an
+  alias or a function of the files, and a command it does not know that
+  names one of these variables as an argument (`exec env MAVEN_OPTS=... mvn`);
+* `declare` or `typeset` with an option such as `-n` (another name for a
+  variable) or `-l` (its value in lower case), and a `trap` on `DEBUG`,
+  `ERR` or `RETURN`: these hold for every line after them, so a later plain
+  assignment does not end the doubt;
+* a quote that does not end;
+* `IFS` set for the lines after it, when one of the variables names a
+  password or a token: the shell then splits them elsewhere than at white
+  space.
+
+`jvmup export` prints the same warnings. When jvmup does not know the
+version of Maven (`mvn -v` names none, as when its JVM does not start), it
+gives them too, and those of the `eval` of 4.0.0-rc-5 above, as Maven may be
+that one.
 
 What jvmup reads and masks of such a line:
 
 * jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`,
-  or the word of `${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
+  `"MAVEN_OPTS=word"` after `export` and the like,
+  or the word of `${MAVEN_OPTS:=word}` or `${MAVEN_OPTS[0]:=word}` anywhere
+  in the line) as one shell word,
   with the variables it reads expanded (`$P` also inside `'...'` in double
   quotes, which the shell expands) to the values they have where that line
   runs, not those a later line gives them (`PW=a`, `if ...; then
