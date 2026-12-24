@@ -296,12 +296,15 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		lookups []lookup
 	}{
 		{"3.8.8 env", "maven", "3.8.8", "", "env", env},
-		// Once the userinfo was accepted, Maven's cache holds the host.
-		{"3.9.11 env", "maven", "3.9.11", "", "env", []lookup{first("loc"), {"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true}}},
+		// Once the userinfo was accepted, Maven 3.9's cache holds the host,
+		// and it goes at once in place of the own ones, a stale one too, as
+		// for a server's.
+		{"3.9.11 env", "maven", "3.9.11", "", "env", []lookup{first("loc"),
+			{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true},
+			{"ask/stale", "a /ask/stale own, a /auth-own/stale stale", false}}},
 		{"3.9.11 env refused", "maven", "3.9.11", "", "env", env[2:]},
-		{"3.10.3 env", "maven", "3.10.3", "", "env", []lookup{first("loc"), {"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true}}},
-		{"3.10.3 env refused", "maven", "3.10.3", "", "env", env[2:]},
-		{"gradle env", "gradle", "9.9.4", "", "env", env[:1]},
+		{"3.10.3 env", "maven", "3.10.3", "", "env", env},
+		{"gradle env", "gradle", "9.9.4", "", "env", env[:4]},
 		{"clojure env", "clojure", "", "", "env", env},
 		{"3.8.8 usePreemptive", "maven", "3.8.8", "", "wagon", preemptive},
 		{"3.9.11 over Wagon usePreemptive", "maven", "3.9.11", "-Dmaven.resolver.transport=wagon", "wagon", preemptive},
@@ -315,9 +318,10 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		// Maven 3.10 sends the userinfo at once here; jvmup lets the own
 		// ones go first, as for a server's.
 		{"3.10.3 url", "maven", "3.10.3", "", "url", []lookup{held("loc"), first("loc2")}},
+		// Alone: the next lookup of these gets the userinfo at once.
 		{"3.10.3 url not asked", "maven", "3.10.3", "", "url", notAsked[:1]},
 		// Maven 4 waits for the repository's 401 first; jvmup does not.
-		{"4.0.0-rc-7 server", "maven", "4.0.0-rc-7", "", "server", []lookup{first("loc")}},
+		{"4.0.0-rc-7 server", "maven", "4.0.0-rc-7", "", "server", []lookup{first("loc"), first("loc2")}},
 		{"leiningen", "leiningen", "", "", "build", []lookup{held("loc"), held("loc2")}},
 		{"leiningen url", "leiningen", "", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
 		// The Clojure CLI sends the userinfo at once on the second lookup's
@@ -325,6 +329,9 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		{"clojure", "clojure", "", "", "server", []lookup{held("loc"), first("loc2")}},
 		{"clojure url", "clojure", "", "", "url", []lookup{held("loc"), first("loc2")}},
 		{"jbang", "scripts", "", "", "server", []lookup{held("loc")}},
+		// Gradle sends the userinfo at once to the repository itself on the
+		// second lookup, if it comes after the first, and fails on its 401;
+		// jvmup sends the own ones.
 		{"gradle", "gradle", "9.9.4", "", "build", []lookup{held("loc"), first("loc2")}},
 		// The Location's userinfo, which Gradle keeps for the repository,
 		// does not answer the repository's own 401 in place of its URL's.

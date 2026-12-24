@@ -2259,7 +2259,10 @@ and Gradle 9.9.4 against a local server):
   jvmup. `JVMUP_REPO_<ID>_*`, which no tool knows, go with the first
   request: they fill the cache only with `preemptiveAuth`, and stay on a
   redirect to the same host, whose userinfo answers a 401 to them there, as
-  for the tool's own credentials. An
+  for the tool's own credentials (in Maven 3.9, once such userinfo was
+  accepted there, it goes at once in their place). jvmup sends Maven 4's
+  with the first request too, so there the `Location`'s userinfo answers
+  the 401 also where rc-7 answers it with the repository's own. An
   `Authorization` header the repository configures stays on every such
   request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
@@ -2267,8 +2270,11 @@ and Gradle 9.9.4 against a local server):
   of the same repository that sent none, is answered with it, also after
   a redirect without userinfo and for the repository's own requests to
   that host; when the repository's URL has a user and password, those answer
-  its own 401 instead (observed). It never goes before the 401. jvmup does
-  the same for the gradle resolver of rules_jvm_external (not measured).
+  its own 401 instead (observed). It never goes before the 401, but to a
+  repository with `credentials` on whose own scheme, host and port it was
+  accepted: Gradle then sends it there in their place, and fails on the 401
+  (observed), while jvmup goes on with `credentials` that were accepted. The
+  gradle resolver of rules_jvm_external is read as Gradle (not measured).
 * Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing.
   With `usePreemptive` for the server, its username and password go with the
   first request, and a redirect to the same host whose `Location` has
@@ -2350,8 +2356,8 @@ server):
   does.
 * The other tools (bld, Amper, Buck2, and Please, which is written in Go)
   are not measured: jvmup reads the `Location` as Go's net/http does (the
-  first field, RFC 3986). Maven 4's native transport is not measured
-  either: jvmup reads its `Location` as Maven 3.10's Apache HttpClient
+  first field, RFC 3986). How Maven 4's native transport reads a `Location`
+  is not measured either: jvmup reads it as Maven 3.10's Apache HttpClient
   does, and its JDK transport's (4.0.0-alpha-9 to rc-5) as the JDK's
   HttpClient does.
 

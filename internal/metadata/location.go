@@ -260,14 +260,15 @@ func (c *Client) keepPreempted(req *http.Request, w wire) error {
 // the Location that led to the file, and forgets the host when the
 // repository refuses it; jvmup asks for no checksum, and lets them go first
 // on the redirect, the userinfo after a 401 there (observed with 3.10.3)
-// (#187). An Authorization header of the repository's own goes in
+// (#187), JVMUP_REPO_<ID>_* and Maven 4's too (#221). An Authorization header of the repository's own goes in
 // their place, and HttpClient leaves it.
 func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred server, l *locationCreds, answered bool) {
 	k := cacheKey(w, repo, u)
 	// Wagon with usePreemptive puts the host in the AuthCache of each
 	// request (observed with Maven 3.8.8, and 3.9.11 over Wagon) (#221).
 	wagon := w.wagonAuth && cred.wagonPreemptive()
-	if k == "" && !wagon || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() || answered && w.locationKept != cachedForBuild {
+	if k == "" && !wagon || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() ||
+		w.locationKept != cachedForBuild && !w.preemptiveAuth && !wagon {
 		return
 	}
 	if w.preemptiveAuth {
