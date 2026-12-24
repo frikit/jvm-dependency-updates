@@ -262,11 +262,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			p.Build = &model.BuildConfig{Credentials: c}
 		}
 	}
-	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok && !opts.SkipBuildConfig {
-		if p.Build == nil {
-			p.Build = &model.BuildConfig{}
+	if props, ok := extract.ReadProxyProperties(proxy); proxy != "" && ok {
+		p.Warnings = append(p.Warnings, extract.OldJavaWarning("sbt", extract.JavaVersion(props["java.home"]))...)
+		if !opts.SkipBuildConfig {
+			if p.Build == nil {
+				p.Build = &model.BuildConfig{}
+			}
+			p.Build.ProxyProperties = props
 		}
-		p.Build.ProxyProperties = props
 	}
 	var own map[string][]sbtCredential
 	if projectCreds != "" && !opts.SkipBuildConfig {

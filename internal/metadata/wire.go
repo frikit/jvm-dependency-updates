@@ -86,9 +86,15 @@ type wire struct {
 	// (locationUserinfo); without it, the tool never sends it.
 	locationAfterBasic bool
 	// locationAfterOwn says that this userinfo also goes after a 401 to the
-	// repository's own credentials, when they had answered the repository's
-	// 401 before the redirect (Maven before 4, Wagon and native) (#187).
+	// repository's own credentials, which stayed on the redirect that named
+	// it (Maven, Gradle, Leiningen, the Clojure CLI and JBang) (#187, #221).
 	locationAfterOwn bool
+	// ownBeforeLocation says that the repository's own credentials, held
+	// until a 401, answer the first one after a redirect to the
+	// repository's own scheme, host and port, not the userinfo of its
+	// Location (Client.getOnce): Maven 3.10, Maven 4 from rc-7 and JBang
+	// (#187, #226).
+	ownBeforeLocation bool
 	// location is how the tool's client reads a redirect's Location
 	// (locationReader), and locationKept how long it keeps what a
 	// Location's userinfo gave (locationKeep) (#161).
@@ -109,7 +115,7 @@ type wire struct {
 	prefersDigest bool
 	// configuredAfterBasic holds the username and password configured for
 	// the repository (Leiningen's :username and :password, a settings.xml
-	// server; Maven 3.9 and 3.10: forRepo) back until a 401 that asks for
+	// server; Maven 3.9 and later: forRepo) back until a 401 that asks for
 	// Basic authentication, with
 	// the server's headers on the request that waits for it
 	// (server.headersFirst); JVMUP_REPO_<ID>_* still go with the first
@@ -118,11 +124,11 @@ type wire struct {
 	// keepsAnswer says that once a 401 of the repository was answered with
 	// Basic authentication, the tool sends it at once with each later
 	// request to that repository, until one is refused (Client.getOnce):
-	// the Clojure CLI, JBang and Maven 3.9 and 3.10 (forRepo); Gradle for
+	// the Clojure CLI, JBang and Maven 3.9 and later (forRepo); Gradle for
 	// a repository with credentials of its own.
 	keepsAnswer bool
 	// answerByHost keeps that answer for every repository on the same
-	// scheme, host and port (Maven 3.9).
+	// scheme, host and port (Maven 3.9, and 4 before rc-6).
 	answerByHost bool
 	// maven holds the resolver configuration of a Maven 3.9 or later
 	// build, whose encoding depends on the repository (forRepo).
@@ -310,6 +316,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// and again after any later one from that host for the
 		// repository's lookups.
 		w.locationAfterBasic, w.location, w.locationKept = true, locationHTTPClient, keptForRepository
+		// Also after a 401 to the repository's own credentials (observed
+		// with 9.9.4) (#221).
+		w.locationAfterOwn = true
 		// It follows 10 redirects, and fails on the eleventh (observed
 		// with 9.9.4 through a logging server) (#153).
 		w.maxRedirects, w.limitsRedirects = 10, true
@@ -322,8 +331,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// repository's own host too: Apache HttpClient then picks from its
 		// credentials provider again, where the userinfo took their place
 		// (observed with 3.8.8, 3.9.11, 3.9.11 over Wagon, 3.10.2 and
-		// 3.10.3). Maven 4 is not measured (#187).
-		w.locationAfterOwn = toolVersion != "" && version.Compare(toolVersion, "4.0.0-alpha-1") < 0
+		// 3.10.3) (#187), and Maven 4 over its native transport (observed
+		// with 4.0.0-rc-7 and rc-6, and with rc-5, whose default is the JDK
+		// transport, with maven.resolver.transport=apache) (#221, #226).
+		native4 := version.Compare(toolVersion, "4.0.0-rc-6") >= 0 ||
+			nativeByHost(toolVersion) && o.mavenTransport.kind == transportNative
+		w.locationAfterOwn = toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0 || native4
 		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
 		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
 		// refuses: refusesQuery) appends the path to the URL as text;
@@ -380,13 +393,20 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.proxyOnce = o.mavenTransport.kind == transportNative
 			// Its AuthCache sends a Location's userinfo at once where one
 			// was accepted: for the whole build in 3.9, per repository in
-			// 3.10 (observed with 3.9.11 and 3.10.3). Maven 4 is not
-			// measured.
+			// 3.10 (observed with 3.9.11 and 3.10.3) and Maven 4 (observed
+			// with 4.0.0-rc-7) (#221).
 			switch {
 			case toolVersion != "" && version.Compare(toolVersion, "3.10.0") < 0:
 				w.locationKept = cachedForBuild
-			case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0:
+			case nativeByHost(toolVersion):
+				if native4 {
+					w.locationKept = cachedForBuild
+				}
+			case w.locationAfterOwn:
 				w.locationKept = cachedForRepository
+				// Maven 4.0.0-rc-6 (resolver 2.0.21) sends the Location's
+				// userinfo, as 3.9 does (observed) (#226).
+				w.ownBeforeLocation = toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0 || version.Compare(toolVersion, "4.0.0-rc-7") >= 0
 			}
 			if w.maven.jdk {
 				// Maven 4's JDK transport (4.0.0-alpha-9 to rc-5): the
@@ -489,8 +509,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.reader = readHTTPClient
 		// The same Apache HttpClient as Maven's native transport: a
 		// Location and its userinfo as Maven reads and sends them, within
-		// the lookup (not measured).
-		w.locationAfterBasic, w.location = true, locationHTTPClient
+		// the lookup, also after a 401 to the repository's own credentials
+		// (observed with Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 and
+		// JBang 0.145.0) (#221).
+		w.locationAfterBasic, w.location, w.locationAfterOwn = true, locationHTTPClient, true
 		// As Gradle's, their HttpClient answers a 401 with a Basic and a
 		// Digest challenge, in either order or with Digest first in one
 		// field, with Digest, and with Basic when the Digest challenge has
@@ -556,6 +578,14 @@ func (w *wire) resolverRedirects() {
 	w.maxRedirects, w.limitsRedirects = 5, true
 }
 
+// nativeByHost reports whether the native transport of Maven v is that of
+// Maven 4.0.0-alpha-9 to rc-5, which keeps the host in its AuthCache for the
+// whole build, also after a 401, as Maven 3.9 does (observed with rc-5 and
+// maven.resolver.transport=apache) (#226).
+func nativeByHost(v string) bool {
+	return v != "" && version.Compare(v, "4.0.0-alpha-9") >= 0 && version.Compare(v, "4.0.0-rc-6") < 0
+}
+
 // mavenWire is the configuration of maven-resolver that decides how Maven
 // 3.9 and later send credentials.
 type mavenWire struct {
@@ -589,9 +619,11 @@ func (w wire) forRepo(id string) wire {
 		return w
 	}
 	if m.wagon {
-		// Wagon keeps no Location's userinfo beyond the lookup (observed
-		// with Maven 3.8.8).
+		// Wagon keeps no Location's userinfo beyond the lookup, and sends it
+		// where the repository never asked (observed with Maven 3.8.8, and
+		// 3.9.11 over Wagon) (#226).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
+		w.ownBeforeLocation = false
 		w.wagonAuth = true
 		return w
 	}
@@ -622,21 +654,25 @@ func (w wire) forRepo(id string) wire {
 			w.basic = asciiBytes
 		}
 	}
-	// Without preemptiveAuth, the Apache HttpClient of Maven 3.9's and
-	// 3.10's transport holds a server's username and password back until a
-	// 401 that asks for Basic authentication, its <httpHeaders> going with
+	// Without preemptiveAuth, the Apache HttpClient of Maven 3.9's, 3.10's
+	// and 4's native transport holds a server's username and password back
+	// until a 401 that asks for Basic authentication, its <httpHeaders> going with
 	// the first request, answers a 401 that also offers Digest with Digest,
 	// and sends nothing to a 403 or a 401 without a challenge. Once it
-	// answered with Basic, it sends them at once: Maven 3.10 to that
-	// repository, Maven 3.9 to every repository on the same scheme, host
-	// and port, a Basic and Digest one too, each with its own credentials.
-	// The user and password of the URL wait the same way. With
-	// preemptiveAuth they go with the first request (observed with Maven
-	// 3.9.11 and 3.10.3 through a logging server) (#175). Its other
-	// transports, and Maven 4, are not measured.
-	if !preemptive && m.version != "" && version.Compare(m.version, "4.0.0-alpha-1") < 0 {
+	// answered with Basic, it sends them at once: Maven 3.10, and 4 from
+	// rc-6, to that repository, Maven 3.9, and 4 before rc-6, to every
+	// repository on the same scheme, host and port, a Basic and Digest one
+	// too, each with its own credentials. The user and password of the URL wait the same way. With
+	// preemptiveAuth they go with the first request (observed through a
+	// logging server with Maven 3.9.11 and 3.10.3 (#175), 4.0.0-rc-7 and
+	// rc-6, and rc-5 with maven.resolver.transport=apache (#226)). Maven 4.0.0-alpha-1 to alpha-8, over resolver 1.9, wait too,
+	// with the option names of 3.9, which jvmup does not read for them: it
+	// sends theirs with the first request, as those of a Maven whose version
+	// it does not know, whose option names it does not know either.
+	if !preemptive && m.version != "" &&
+		(version.Compare(m.version, "4.0.0-alpha-1") < 0 || version.Compare(m.version, "4.0.0-alpha-9") >= 0) {
 		w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
-		w.userinfoAfterBasic, w.answerByHost = true, resolver19
+		w.userinfoAfterBasic, w.answerByHost = true, resolver19 || nativeByHost(m.version)
 	}
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		w.preemptiveAuth = true
@@ -855,6 +891,9 @@ func (w wire) forRepository(repo model.Repository) wire {
 		// for #167), while Kotlin scripts (resolver 1.9.27, which has no
 		// such check) do (#181).
 		w.noDowngrade, w.jbang = true, true
+		// It answers as Maven 3.10 (observed), Kotlin scripts' resolver as
+		// 3.9 (not measured) (#226).
+		w.ownBeforeLocation = true
 	}
 	if repo.ReadByIvy() {
 		// Ivy's credentials wait for their realm (held && cred.ivy), and

@@ -6,6 +6,124 @@ change behaviour.
 
 ## Unreleased
 
+## 0.59.0 — 2026-12-24
+
+### Security
+
+- Maven's rc files: a password in `MAVEN_OPTS` or `MAVEN_ARGS` could reach
+  jvmup's output unmasked and without a warning when the file set it in a way
+  jvmup did not notice: a line that goes on on the next one, `export` behind
+  an assignment or a redirection, `declare -n`, an alias, `${!N:=...}`, a
+  `trap`, another `IFS` and the like. Such a line now gets the warning, in
+  `jvmup export` too (#223).
+- `: ${MAVEN_OPTS[0]:=-Drepo.password=...}` in Maven's rc files: the password
+  is masked (#223).
+- Maven's rc files: the password in a file that a line loads after other
+  commands (`[ -n "$X" ] && . ~/.secrets`) is masked (#223).
+- Maven: when `mvn -v` names no version, the warnings that jvmup cannot mask a
+  password are given too, and a value that the `eval` of Maven 4.0.0-rc-5
+  would give is masked (#223).
+- Maven's rc files: a password they give Maven in another variable than
+  `MAVEN_OPTS` and the like is masked in Maven's output, as one of your own
+  environment is: `export REPO_PASSWORD=...`, or a `-D` option in
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` or `_JAVA_OPTIONS`. When jvmup cannot
+  read the value (`export REPO_PASSWORD=$(pass x)`), it warns that it cannot
+  mask it (#227).
+
+### Changed
+
+- Maven 4 (4.0.0-rc-6 and later, its native transport): the userinfo of a
+  redirect's `Location` is sent as in Maven 3.10: once it was accepted, at
+  once with later redirects of that repository to that host (#221).
+- Maven 3.9: with `JVMUP_REPO_<ID>_*` or a user and password in the
+  repository's URL, once a `Location`'s userinfo was
+  accepted at the repository's own scheme, host and port, it is sent at once
+  with later such redirects, as with a `settings.xml` server's credentials
+  (#221).
+- A build whose sbt, Gradle, Mill or JeKa runs on a Java before 17 gets a
+  project warning too, as a Maven build does: the build is read, and its
+  versions are looked up as if the tool ran on Java 17. `jvmup export` now
+  gives the warning, for Maven too, and writes it into the model, so
+  `jvmup check --model` shows it, once, and never judges a model by the JDK
+  of the machine it runs on. Its text now ends "and looks versions up as if
+  Maven ran on Java 17" (before: "and checked the build as if ...") (#222).
+- The Maven plugin is compiled for Java 17 (before: 11), so it needs Maven to
+  run on Java 17 or later (#222).
+- The release workflow's Homebrew check passes when a later release is already
+  in the tap, instead of failing because its job waited too long for a runner
+  (#225).
+- Docs: the proxy rules of Leiningen and of `Proxy-Authorization` are split
+  into one item per rule, and `docs/architecture.md` names the statuses that
+  count as "not found" with rules_jvm_external 7.1 and later (#225).
+- Maven's rc files: `export "NAME=value"` and a line that goes on on the next
+  one (`\` at its end, or open quotes) are read as the shell reads them;
+  jvmup warned about them before (#223).
+- The warning about a line of an rc file that may set any variable (`eval`, a
+  file jvmup does not read) says that it may also be a variable of another
+  name than `MAVEN_OPTS` (#227).
+- Maven 4 (4.0.0-rc-6 and later, and the native transport of 4.0.0-alpha-9
+  to rc-5): the username and password of a `settings.xml` server or of the
+  repository's URL wait for a 401 that asks for Basic authentication, as in
+  Maven 4 and as jvmup did for Maven 3.9 and 3.10. A repository that answers
+  404 or 403 without them, or whose 401 also offers Digest, no longer gets
+  them: Maven finds nothing there either, and the report says so. With
+  `aether.transport.http.preemptiveAuth=true` they go with the first
+  request, and so do `JVMUP_REPO_<ID>_*` (#226).
+
+### Fixed
+
+- Redirects within the repository's own scheme, host and port: when the
+  target answers the repository's credentials with a 401, the userinfo of
+  the redirect's `Location` now answers it for Gradle, Leiningen, the
+  Clojure CLI, JBang and Kotlin scripts and Maven 4 (4.0.0-rc-6 and later)
+  too, and for the user
+  and password of the repository's URL and `JVMUP_REPO_<ID>_*` with any of
+  these tools and Maven 3. jvmup reported the 401 (#221).
+- Maven 3.8, and 3.9 over Wagon, with `usePreemptive`: such a redirect gets
+  its `Location`'s userinfo at once in place of the server's credentials, as
+  from Maven (#221).
+- Gradle: the userinfo of an earlier redirect's `Location` no longer answers
+  the repository's own 401 in place of the user and password of the
+  repository's URL (#221).
+- Tools over Apache HttpClient (Maven, Gradle, Leiningen, the Clojure CLI and
+  others): the redirects before and after an answered 401 count together
+  against the tool's limit, and a circular redirect is found across the 401,
+  as in the tool. jvmup counted from zero again and could follow more
+  redirects than the build (#221).
+- Maven 3.9: a 401 to a `Location`'s userinfo that was sent at once no longer
+  makes the next lookup wait for a 401 there again (#221).
+- The hint for a Gradle, sbt or Maven that is too old for the JDK it runs on
+  no longer advises a JDK older than 17, which jvmup does not support: it
+  names JDK 17 or later, or says to update the tool (#222).
+- Maven's rc files: a variable exported empty counts as set for
+  `${NAME=word}`, as in the shell (#223).
+- Maven: when an rc file names the settings (`-s`) and `MAVEN_ARGS` is not
+  set, it is not set for the Maven that jvmup runs either, so
+  `${MAVEN_ARGS+x}` in the file does what it does in your own Maven (#223).
+- `jvmup export` no longer masks a user name known without a password, when it
+  is an ordinary word such as `jenkins`, in the IDs, URLs and content filters
+  of repositories, so `jvmup check --model` finds them (#223).
+- Maven's rc files: `command -v java` and `command -V java` no longer give a
+  warning (#227).
+- `jvmup export` no longer masks a user name known without a password, when it
+  is an ordinary word such as `jenkins`, in the model's `root` and source
+  files, so `jvmup check --model` finds the project's `.mvn/maven.config` and
+  the settings it names (#227).
+- `jvmup export` no longer masks a user name known without a password, when it
+  is an ordinary word such as `jenkins`, in the coordinates of cross builds,
+  nor in a `root` or a source file whose path has an `@` elsewhere, as
+  Jenkins' `app@2` for a parallel build (#229).
+- Maven 4 from rc-7 and JBang: when a repository that asked for nothing
+  redirects within its own scheme, host and port and gets a 401 there, the
+  `settings.xml` server's credentials answer it, not the userinfo of the
+  redirect's `Location` (#226).
+- Maven 4.0.0-alpha-9 to rc-5 with the native transport: that userinfo is
+  sent as in Maven 3.9, also after a 401 to the repository's own credentials
+  (#226).
+- Gradle with a user and password in the repository's URL: they answer a 401
+  at the repository's own scheme, host and port after a redirect without
+  userinfo, not the userinfo of an earlier lookup's `Location` (#226).
+
 ## 0.58.0 — 2026-12-23
 
 ### Security

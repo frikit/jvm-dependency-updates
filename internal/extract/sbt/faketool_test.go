@@ -63,7 +63,8 @@ func fakeCredentials() int {
 }
 
 // fakeWrite writes JVMUP_FAKE_CONTENT to the path in the argument that starts
-// with JVMUP_FAKE_PREFIX and prints the path. With JVMUP_FAKE_LEAK set, it
+// with JVMUP_FAKE_PREFIX, and JVMUP_FAKE_PROXY, when set, to the proxy file
+// next to it, and prints the path. With JVMUP_FAKE_LEAK set, it
 // first starts a child that keeps stdout open and writes its PID there.
 func fakeWrite() int {
 	prefix := os.Getenv("JVMUP_FAKE_PREFIX")
@@ -72,6 +73,12 @@ func fakeWrite() int {
 			if err := os.WriteFile(out, []byte(os.Getenv("JVMUP_FAKE_CONTENT")), 0600); err != nil {
 				fmt.Fprintln(os.Stderr, err)
 				return 1
+			}
+			if proxy := os.Getenv("JVMUP_FAKE_PROXY"); proxy != "" {
+				if err := os.WriteFile(filepath.Join(filepath.Dir(out), "proxy.json"), []byte(proxy), 0600); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					return 1
+				}
 			}
 			fmt.Println(out)
 			if pidFile := os.Getenv("JVMUP_FAKE_LEAK"); pidFile != "" {

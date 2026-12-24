@@ -31,6 +31,14 @@ type locationKey struct{}
 type locationCreds struct {
 	mu sync.Mutex
 	by map[string]server
+	// kept, when set, is the repository's store below this lookup's own, of
+	// which own, the repository's scheme, host and port, is not read:
+	// Gradle with a user and password in the repository's URL, which
+	// HttpClient puts there again at each request (ProtocolExec), so that
+	// they answer a 401 there after a redirect without userinfo (observed
+	// with 9.9.4) (#226).
+	kept *locationCreds
+	own  string
 	// preempted holds what went at once to each scheme, host and port
 	// (locationKeep's cachedForBuild and cachedForRepository).
 	preempted map[string]server
@@ -80,6 +88,9 @@ func (l *locationCreds) add(to *url.URL, loc string) (server, bool) {
 	if !ok {
 		return server{}, false
 	}
+	if l.kept != nil {
+		l.kept.add(to, loc)
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.by == nil {
@@ -109,8 +120,9 @@ const (
 	// cachedForBuild and cachedForRepository: Maven's native transport
 	// caches Basic authentication for a scheme, host and port once
 	// credentials there were accepted (an answer other than 401;
-	// HttpClient's AuthCache), for the whole build in 3.9 and per
-	// repository in 3.10, and forgets it when they get a 401. A later
+	// HttpClient's AuthCache), for the whole build in 3.9, and in 4 before
+	// rc-6 (nativeByHost), and per repository in 3.10 and 4, which forget it
+	// when they get a 401; the others do not (#221, #226). A later
 	// redirect whose Location has userinfo for it sends that userinfo with
 	// the first request; the userinfo itself is not kept, so a Location
 	// without one gets nothing there.
@@ -154,7 +166,9 @@ func cacheKey(w wire, repo model.Repository, u *url.URL) string {
 }
 
 // noteLocationAuth records the answer to a Location's userinfo sent to u:
-// accepted when it is not a 401, else forgotten.
+// accepted when it is not a 401, else forgotten, but by Maven 3.9, whose
+// AuthSchemePool keeps the host for the build (observed with 3.9.11; from
+// the source of resolver 1.9.24) (#221).
 func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, status int) {
 	k := cacheKey(w, repo, u)
 	if k == "" {
@@ -163,7 +177,9 @@ func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, sta
 	c.locMu.Lock()
 	defer c.locMu.Unlock()
 	if status == http.StatusUnauthorized {
-		delete(c.locAccepted, k)
+		if w.locationKept != cachedForBuild {
+			delete(c.locAccepted, k)
+		}
 		return
 	}
 	if c.locAccepted == nil {
@@ -174,7 +190,7 @@ func (c *Client) noteLocationAuth(w wire, repo model.Repository, u *url.URL, sta
 
 // preemptLocation puts the userinfo cred of a redirect's Location on req,
 // the request the redirect leads to, when the tool sends it at once there
-// (cachedForBuild, cachedForRepository) and req carries no Authorization
+// (cachedForBuild, cachedForRepository, Wagon's usePreemptive) and req carries no Authorization
 // yet, or carries the repository's own credentials that went at once from
 // the cache to that host (ownFromCache): Apache HttpClient puts the
 // Location's userinfo in place of them for that host, and picks
@@ -184,7 +200,7 @@ func (c *Client) preemptLocation(req *http.Request, w wire, cred server) error {
 	repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository)
 	k := cacheKey(w, repo, req.URL)
 	l, _ := req.Context().Value(locationKey{}).(*locationCreds)
-	if k == "" || req.Header.Get("Authorization") != "" && !l.ownCached(req.URL) {
+	if req.Header.Get("Authorization") != "" && !l.ownCached(req.URL) {
 		return nil
 	}
 	c.locMu.Lock()
@@ -255,11 +271,15 @@ func (c *Client) keepPreempted(req *http.Request, w wire) error {
 // the Location that led to the file, and forgets the host when the
 // repository refuses it; jvmup asks for no checksum, and lets them go first
 // on the redirect, the userinfo after a 401 there (observed with 3.10.3)
-// (#187). An Authorization header of the repository's own goes in
-// their place, and HttpClient leaves it.
+// (#187), JVMUP_REPO_<ID>_* too (#221). An Authorization header of the
+// repository's own goes in their place, and HttpClient leaves it.
 func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred server, l *locationCreds, answered bool) {
 	k := cacheKey(w, repo, u)
-	if k == "" || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() || answered && w.locationKept != cachedForBuild {
+	// Wagon with usePreemptive puts the host in the AuthCache of each
+	// request (observed with Maven 3.8.8, and 3.9.11 over Wagon) (#221).
+	wagon := w.wagonAuth && cred.wagonPreemptive()
+	if k == "" && !wagon || cred.Username == "" || cred.held() || l == nil || cred.headerAuthorization() ||
+		w.locationKept != cachedForBuild && !w.preemptiveAuth && !wagon {
 		return
 	}
 	if w.preemptiveAuth {
@@ -269,7 +289,7 @@ func (c *Client) noteOwnSent(w wire, repo model.Repository, u *url.URL, cred ser
 	c.locMu.Lock()
 	cached := c.locAccepted[k]
 	c.locMu.Unlock()
-	if cached || answered {
+	if cached || answered || wagon {
 		l.mu.Lock()
 		l.ownFromCache = originKey(u)
 		l.mu.Unlock()
@@ -299,7 +319,8 @@ func (l *locationCreds) ownCached(u *url.URL) bool {
 
 // noteOwnAnswered records a 401 in resp, the answer to a request of u, to
 // the repository's own Basic credentials cred when they went at once from
-// Maven's AuthCache (noteOwnSent): it forgets the host (#176).
+// Maven's AuthCache (noteOwnSent): Maven 3.10 forgets the host (#176), 3.9
+// does not (observed with 3.9.11) (#221).
 // Credentials Maven does not know (JVMUP_REPO_<ID>_*) go with the first
 // request, and fill nothing: jvmup cannot tell whether the repository would
 // have asked.
@@ -344,6 +365,9 @@ func (l *locationCreds) forURL(u *url.URL) (server, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	cred, ok := l.by[originKey(u)]
+	if !ok && l.kept != nil && originKey(u) != l.own {
+		return l.kept.forURL(u)
+	}
 	return cred, ok
 }
 
@@ -355,8 +379,8 @@ func (l *locationCreds) forURL(u *url.URL) (server, bool) {
 // only the first scheme of each field). A Location with a password and no
 // user goes as :password (UsernamePasswordCredentials keeps the empty
 // user; not measured). With own, the request may have carried the
-// repository's own credentials, which answered a 401 before the redirect:
-// Maven answers the 401 to them with the userinfo (wire.locationAfterOwn),
+// repository's own credentials, which stayed on the redirect: the tool
+// answers the 401 to them with the userinfo (wire.locationAfterOwn),
 // but not one to a Location's userinfo that went at once.
 func locationChallenge(w wire, resp *http.Response, u *url.URL, l *locationCreds, own bool) (server, *url.URL, bool) {
 	if !w.locationAfterBasic || resp.StatusCode != http.StatusUnauthorized || resp.Request == nil {

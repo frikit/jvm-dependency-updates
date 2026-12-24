@@ -777,3 +777,52 @@ func TestCheckModelQueryCredentialsElsewhere(t *testing.T) {
 		}
 	}
 }
+
+// The warning about a Java before 17 comes from the export and travels in
+// the model: jvmup check --model shows it once, wherever it runs, and does
+// not judge a model by the JDK of this machine (#222).
+func TestOldJavaWarningInSavedModel(t *testing.T) {
+	const warning = "jvmup supports Java 17 and later"
+	repo := newFakeRepo(t, repoFiles(meta("org.apache.maven", "apache-maven", "3.9.16")))
+	e2eHome(t, map[string]string{".m2/settings.xml": settingsXML("", mirrorXML("all", "*", repo.URL+"/"))})
+	dir, jdk := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(jdk, "release"), []byte("JAVA_VERSION=\"11.0.33.1\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte("<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version></project>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A Maven wrapper that names its version: jvmup reads the Java version
+	// from JAVA_HOME. The script fails, so the POM file is read.
+	for name, content := range map[string]string{"mvnw": "#!/bin/sh\nexit 1\n", "mvnw.cmd": "@exit /b 1\r\n",
+		".mvn/wrapper/maven-wrapper.properties": "distributionUrl=https://repo.maven.apache.org/maven2/org/apache/maven/apache-maven/3.9.16/apache-maven-3.9.16-bin.zip\n"} {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("MAVEN_SKIP_RC", "true")
+	t.Setenv("JAVA_HOME", jdk)
+	exported := cli(t, "export", dir)
+	if got := strings.Count(exported.stdout, warning); got != 1 {
+		t.Fatalf("export: warning %d times:\n%s%s", got, exported.stdout, exported.stderr)
+	}
+	without := strings.ReplaceAll(exported.stdout, warning, "another warning")
+	for _, home := range []string{jdk, t.TempDir()} {
+		t.Setenv("JAVA_HOME", home)
+		for model, want := range map[string]int{exported.stdout: 1, without: 0} {
+			saved := filepath.Join(t.TempDir(), "model.json")
+			if err := os.WriteFile(saved, []byte(model), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for _, format := range []string{"text", "json"} {
+				if got := strings.Count(cli(t, "check", "--model", saved, "--format", format).stdout, warning); got != want {
+					t.Errorf("check --model, %s: warning %d times, want %d", format, got, want)
+				}
+			}
+		}
+	}
+}

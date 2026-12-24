@@ -130,13 +130,17 @@ func TestOldJavaWarning(t *testing.T) {
 		return n
 	}
 	for v, want := range map[string]int{"1.8.0_514": 1, "11.0.25": 1, "16": 1, "17.0.2": 0, "17-ea": 0, "21.0.13.1": 0, "25+36": 0, "": 0, "x": 0} {
-		for _, fail := range []string{"", "[ERROR] failed\n"} {
+		for _, tc := range []struct {
+			fail   string
+			export bool // jvmup export: no build config, the same warning (#222)
+		}{{"", false}, {"[ERROR] failed\n", false}, {"", true}, {"[ERROR] failed\n", true}} {
+			fail := tc.fail
 			root, command, _ := fakeMavenBuild(t, nil)
 			t.Setenv("JVMUP_FAKE_VERSION", "3.9.16")
 			t.Setenv("JVMUP_FAKE_SETTINGS", "<settings/>")
 			t.Setenv("JVMUP_FAKE_HOME", "/opt/maven\nJava version: "+v+", vendor: Example, runtime: /jdk")
 			t.Setenv("JVMUP_FAKE_FAIL", fail)
-			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command})
+			p, err := (Extractor{}).Extract(t.Context(), root, extract.Options{Command: command, SkipBuildConfig: tc.export})
 			var partial *extract.PartialError
 			if errors.As(err, &partial) == (fail == "") {
 				t.Fatalf("Java %q, failure %q: %v", v, fail, err)
@@ -144,8 +148,8 @@ func TestOldJavaWarning(t *testing.T) {
 			if partial != nil {
 				p = partial.Project
 			}
-			if n := warnings(p); n != want || p.Build.MavenJavaVersion != v {
-				t.Errorf("Java %q, failure %q: %d warnings, want %d; build config of Java %q; %q", v, fail, n, want, p.Build.MavenJavaVersion, p.Warnings)
+			if n := warnings(p); n != want || (p.Build == nil) != tc.export || p.Build != nil && p.Build.MavenJavaVersion != v {
+				t.Errorf("Java %q, failure %q, export %v: %d warnings, want %d; build config %v; %q", v, fail, tc.export, n, want, p.Build, p.Warnings)
 			}
 		}
 	}
@@ -153,9 +157,7 @@ func TestOldJavaWarning(t *testing.T) {
 	root, jdk := t.TempDir(), t.TempDir()
 	writeTree(t, jdk, map[string]string{"release": "JAVA_VERSION=\"1.8.0_514\"\n"})
 	t.Setenv("JAVA_HOME", jdk)
-	b := buildConfig(nil, nil, root, "./mvnw")
-	wrapperRuntime(b, nil, root, "3.9.16", "./mvnw")
-	if w := oldJavaWarning(b); len(w) != 1 || !strings.Contains(w[0], "Java 1.8.0_514;") {
+	if w := oldJavaWarning(nil, root, "3.9.16", "./mvnw"); len(w) != 1 || !strings.Contains(w[0], "Java 1.8.0_514;") {
 		t.Errorf("wrapper: %q", w)
 	}
 }

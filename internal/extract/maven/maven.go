@@ -110,17 +110,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// reading were taken before the version was known.
 		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
 			Build: &model.BuildConfig{MavenHome: launcher.Home, MavenCommand: command}})
-		unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
-		// With -v Maven's output follows on stderr: the warnings come
-		// before it, where they are read before what they warn about
-		// (#177). The model carries them too.
-		if opts.Log != nil {
-			for _, w := range unmasked {
-				fmt.Fprintln(opts.Log, "jvmup: warning:", w)
-				logged[w] = true
-				if opts.Warned != nil {
-					opts.Warned(w)
-				}
+	}
+	// Also for a Maven whose version is not known (#223).
+	unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
+	// With -v Maven's output follows on stderr: the warnings come before
+	// it, where they are read before what they warn about (#177). The model
+	// carries them too.
+	if opts.Log != nil {
+		for _, w := range unmasked {
+			fmt.Fprintln(opts.Log, "jvmup: warning:", w)
+			logged[w] = true
+			if opts.Warned != nil {
+				opts.Warned(w)
 			}
 		}
 	}
@@ -135,8 +136,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
 				wrapperRuntime(p.Build, rt, root, known, command)
-				p.Warnings = append(p.Warnings, oldJavaWarning(p.Build)...)
 			}
+			p.Warnings = append(p.Warnings, oldJavaWarning(rt, root, known, command)...)
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
 		}
@@ -213,8 +214,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
 		project.Build = buildConfig(data, rt, root, command)
 		wrapperRuntime(project.Build, rt, root, known, command)
-		project.Warnings = append(project.Warnings, oldJavaWarning(project.Build)...)
 	}
+	project.Warnings = append(project.Warnings, oldJavaWarning(rt, root, known, command)...)
 	return &project, nil
 }
 
@@ -270,29 +271,16 @@ func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command
 	b.MavenSystemProperties = runtimeProperties(fb, runtime.GOOS)
 }
 
-// oldJavaWarning is the project warning of a build whose Maven ran on a
-// Java before 17, the oldest whose rules jvmup follows; none otherwise.
-func oldJavaWarning(b *model.BuildConfig) []string {
+// oldJavaWarning is extract.OldJavaWarning for the Maven of this run, by the
+// version buildConfig and wrapperRuntime know. It starts nothing, so jvmup
+// export, which keeps no build config, asks it too.
+func oldJavaWarning(rt *mavenRuntime, root, known, command string) []string {
+	b := buildConfig(nil, rt, root, command)
+	wrapperRuntime(b, rt, root, known, command)
 	if b == nil {
 		return nil
 	}
-	if n := javaFeature(b.MavenJavaVersion); n == 0 || n >= 17 {
-		return nil
-	}
-	return []string{fmt.Sprintf("Maven runs on Java %s; jvmup supports Java 17 and later, and checked the build as if Maven ran on Java 17", b.MavenJavaVersion)}
-}
-
-// javaFeature is the feature release of a java.version: 21 of 21.0.13, 25
-// of 25-ea and 25+36, 1 of 1.8.0_402; 0 when it does not start with one.
-func javaFeature(v string) int {
-	if i := strings.IndexAny(v, ".-+"); i >= 0 {
-		v = v[:i]
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || v[0] == '0' {
-		return 0
-	}
-	return n
+	return extract.OldJavaWarning("Maven", b.MavenJavaVersion)
 }
 
 // runtimeProperties are the system properties of the JVM Maven ran in, on
@@ -325,7 +313,7 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	// Java 9 and later number the specification and class file versions
 	// after the feature release: 21.0.13 is specification 21, class 65.0
 	// (checked with JDK 21 and 25).
-	if n := javaFeature(rt.javaVersion); n >= 9 {
+	if n := extract.JavaFeature(rt.javaVersion); n >= 9 {
 		feature := strconv.Itoa(n)
 		props["java.specification.version"] = feature
 		props["java.vm.specification.version"] = feature
@@ -442,16 +430,18 @@ func findSettings(root, home, version string, rt *mavenRuntime, command string) 
 func mavenCmd(ctx context.Context, root, command string, settings metadata.MavenSettings, args ...string) *exec.Cmd {
 	all := append([]string{"-q", "-B"}, settings.Args...)
 	cmd := extract.Command(ctx, root, command, append(all, args...)...)
-	if len(settings.Args) > 0 {
-		// A space, not an empty value, when nothing is left of a variable
-		// that had one: an rc file's : ${MAVEN_ARGS:=...} would set an empty
-		// one, which it does not in the user's own Maven, and jvmup reads the
-		// file for that Maven. The launchers of Maven 3.9 and 3.10 make no
-		// argument of it (observed). Without a value of the environment's (an
-		// rc file named the settings) it stays empty, as an rc line that
-		// tests it finds it in the user's Maven (#216).
+	// Without a value in the environment an rc file named the settings, and
+	// sets MAVEN_ARGS for this Maven too: the variable stays as it is, empty
+	// or not set, as an rc line that tells the two apart finds it in the
+	// user's own Maven (#223).
+	if len(settings.Args) > 0 && os.Getenv("MAVEN_ARGS") != "" {
+		// A space, not an empty value, when nothing is left of it: an rc
+		// file's : ${MAVEN_ARGS:=...} would set an empty one, which it does
+		// not in the user's own Maven, and jvmup reads the file for that
+		// Maven. The launchers of Maven 3.9 and 3.10 make no argument of it
+		// (observed) (#216).
 		rest := settings.MavenArgs
-		if rest == "" && os.Getenv("MAVEN_ARGS") != "" {
+		if rest == "" {
 			rest = " "
 		}
 		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+rest)

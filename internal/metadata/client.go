@@ -293,7 +293,9 @@ func (c *Client) init() {
 		// is not among them, so a Location that names it again is
 		// followed once (observed with Maven 3.8.8 and 3.10.3 and Gradle
 		// 9.9.4: two requests, then a failure).
-		if t, ok := req.Context().Value(redirectTargetsKey{}).(*redirectTargets); ok {
+		followed := len(via)
+		if t := targetsOf(req.Context()); t != nil {
+			followed = t.follow()
 			to, circular := t.take(req.Response)
 			if circular {
 				restoreStatus(req.Response)
@@ -339,7 +341,7 @@ func (c *Client) init() {
 				return err
 			}
 		}
-		if w.limitsRedirects && len(via)+priorRedirects(req.Context()) > w.maxRedirects {
+		if w.limitsRedirects && followed > w.maxRedirects {
 			restoreStatus(req.Response)
 			return fmt.Errorf("too many redirects: %s follows %d at most", w.tool, w.maxRedirects)
 		}
@@ -347,7 +349,7 @@ func (c *Client) init() {
 		// answers (jdkHop); other clients each request's own. The JDK's
 		// HttpClient has a limit of its own (jdkClientStops), which may be
 		// above jvmup's.
-		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && !w.jdkClient() && len(via) >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
+		if repo, _ := req.Context().Value(repoCtxKey{}).(model.Repository); !w.limitsRedirects && !w.jdkClient() && followed >= c.maxRedirects(repo) || !jdkHop(req.Context(), c.maxRedirects(repo)) {
 			restoreStatus(req.Response)
 			return errors.New("too many redirects")
 		}
@@ -1654,15 +1656,29 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		answerKey = strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Hostname()) + ":" + urlPort(u)
 	}
 	keepsAnswer := cred.afterBasic && (w.keepsAnswer || c.opts.Tool == "gradle" && has)
-	// ownAnswers says that the repository's own credentials answer its 401,
-	// so that a redirect's Location may replace them (wire.locationAfterOwn).
-	ownAnswers := w.locationAfterOwn && cred.afterBasic && !usedUserinfo && !cred.headerAuthorization()
+	// ownAnswers says that a redirect's Location may replace the
+	// repository's own credentials (wire.locationAfterOwn), its URL's
+	// userinfo and JVMUP_REPO_<ID>_* included. Gradle's preemptive
+	// authentication (a BasicAuthentication) answers no 401 to them with
+	// the Location's userinfo (observed with 9.9.4) (#221).
+	ownAnswers := w.locationAfterOwn && cred.Username != "" && !cred.headerAuthorization() &&
+		(cred.afterBasic || c.opts.Tool != "gradle" || strings.HasPrefix(cred.source, "JVMUP_REPO_"))
 	_, answered := c.basicAnswered.Load(answerKey)
 	if answered = answered && keepsAnswer; answered {
 		cred.afterBasic = false
 	}
 	locations := c.locationsFor(w, repo)
+	if usedUserinfo && w.locationKept == keptForRepository {
+		locations = &locationCreds{kept: locations, own: originKey(u)}
+	}
 	ctx = context.WithValue(ctx, locationKey{}, locations)
+	if w.location == locationHTTPClient {
+		// One count of redirects, and one list of where they went, for the
+		// lookup's request and its answers to a 401 (observed with Maven
+		// 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7, Gradle 9.9.4 and Leiningen
+		// 2.13.1; Ivy from the source of HttpClient 4.5.14) (#221).
+		ctx = context.WithValue(ctx, redirectTargetsKey{}, &redirectTargets{})
+	}
 	c.noteOwnSent(w, repo, u, cred, locations, answered && ownAnswers)
 	held := cred.held()
 	if held {
@@ -1701,16 +1717,24 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// wins over the repository's credentials for that host and port
 	// (observed with Maven 3.10.3 and Gradle 9.9.4), and so on along a
 	// chain of such redirects (#151).
-	if fromLocation, at, ok := locationChallenge(w, resp, u, locations, ownAnswers && !held); ok {
-		if !ownAnswers || !held || w.locationKept != cachedForRepository || !sameOrigin(at, u) {
+	// The repository's own 401, before any redirect, is not a Location's to
+	// answer where the repository's URL has userinfo: HttpClient puts that
+	// in its credentials provider at each request (ProtocolExec; observed
+	// with Gradle 9.9.4, which keeps a Location's for the repository)
+	// (#221).
+	redirected := effectiveURL(resp, u).String() != u.String()
+	if fromLocation, at, ok := locationChallenge(w, resp, u, locations, ownAnswers && !held && redirected); ok && (redirected || !usedUserinfo) {
+		if !held || usedUserinfo || !ownAnswers || !w.ownBeforeLocation || !sameOrigin(at, u) {
 			return c.answerLocation(ctx, w, repo, resp, fromLocation, at, locations)
 		}
-		// Maven 3.10 puts the repository's own credentials in HttpClient's
-		// credentials provider when it is first asked for some, in place of
+		// Maven 3.10, Maven 4 from rc-7 and JBang put the repository's own
+		// credentials in HttpClient's credentials provider when it is first asked for some, in place of
 		// a Location's userinfo for the repository's host and port that came
 		// before: the 401 gets them, below, and that userinfo never goes
-		// (observed with Maven 3.10.2 and 3.10.3; 3.8.8 and 3.9.11 send the
-		// userinfo) (#187).
+		// (observed with Maven 3.10.2, 3.10.3 and 4.0.0-rc-7 and JBang
+		// 0.145.0; 3.8.8, 3.9.11 and 4.0.0-rc-6 send the userinfo, and so
+		// does 3.10.3 when the own ones are the URL's userinfo) (#187, #221,
+		// #226).
 		locations.forget(at)
 	}
 	// A Location's userinfo that went at once (preemptLocation): a 401
@@ -1938,7 +1962,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if resp, err = c.send(ctx, w, u, cred); err != nil {
+		if resp, err = c.send(startAgain(ctx), w, u, cred); err != nil {
 			return nil, "", err
 		}
 	case repo.Client == model.ClientIvyHTTPClient && resp.StatusCode == http.StatusUnauthorized && !cred.sends():
@@ -1953,7 +1977,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
-				if resp, err = c.send(ctx, w, u, rc); err != nil {
+				if resp, err = c.send(startAgain(ctx), w, u, rc); err != nil {
 					return nil, "", err
 				}
 				cred = rc
@@ -2007,7 +2031,7 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 				// This answer does not follow a redirect either (#115).
 				sendCtx = context.WithValue(ctx, jdkAnswerKey{}, true)
 			}
-			if resp, err = c.send(sendCtx, utf, u, cred); err != nil {
+			if resp, err = c.send(startAgain(sendCtx), utf, u, cred); err != nil {
 				return nil, "", err
 			}
 			w = utf
@@ -2450,7 +2474,7 @@ func (c *Client) sendOnce(ctx context.Context, w wire, u *url.URL, cred server, 
 	if manual, _ := ctx.Value(hopsKey{}).(bool); manual {
 		held = new([]string)
 		ctx = context.WithValue(ctx, heldLocationKey{}, held)
-	} else {
+	} else if targetsOf(ctx) == nil {
 		ctx = context.WithValue(ctx, redirectTargetsKey{}, &redirectTargets{})
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)

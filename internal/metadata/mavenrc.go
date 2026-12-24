@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // mavenrcSystemFiles are the system-wide files the mvn script sources
@@ -174,6 +176,10 @@ type mavenrc struct {
 	// single quotes only (#177).
 	maybe, certain map[string]bool
 	any            bool
+	// always is set once a line makes any later assignment set another
+	// variable or another value (declare -n, declare -l, a trap): no
+	// variable is in certain from then on (#223).
+	always bool
 	// anyWhere names the first line that may set any variable (file, line
 	// and why), "" when none does.
 	anyWhere string
@@ -181,6 +187,12 @@ type mavenrc struct {
 	// or Maven's command line (launcherVariables) in a way jvmup does not
 	// read (#177).
 	sets []rcSet
+	// secrets are the lines that may set another variable a password may
+	// reach Maven's output from (secretVariable) in a way jvmup does not
+	// read, one for each such variable (#227).
+	secrets []rcSet
+	// text is that of the shell rc files read, as mayExport reads it.
+	text string
 	// functions are the functions the files define: a call runs a body
 	// jvmup skipped, also in a file other than the one that defines it.
 	functions map[string]bool
@@ -198,6 +210,13 @@ type mavenrc struct {
 	// set or export a variable it does not name. mayTouch reads them.
 	undecided []string
 	anyName   bool
+	// ifs is the first line that sets IFS (file and line), "" when none does:
+	// the mvn script then splits the options elsewhere than at white space
+	// (#223).
+	ifs string
+	// inEnv tells whether the environment holds a variable, also set to
+	// nothing; nil when that is not known.
+	inEnv func(name string) bool
 	// defining are the shell rc files read so far that define functions.
 	defining []shellRCFile
 }
@@ -227,6 +246,9 @@ type rcSet struct {
 	// never runs, so it gets no warning, but jvmup masks the values it
 	// may give (#188).
 	unreached bool
+	// any is set for a line that may set any variable, whatever its name
+	// (#227).
+	any bool
 	// batch is set for a Windows batch file that holds a line jvmup does
 	// not read for certain (readBatchRC): text is then the whole file.
 	batch bool
@@ -327,28 +349,33 @@ func (rc *mavenrc) lookups(names []string, at map[string]rcValue, base func(stri
 	return out
 }
 
-// rcValues returns the variables text expands ($NAME, ${NAME...}) as rc
-// holds them now (rcValue).
+// rcValues returns the variables text expands ($NAME, ${NAME...}), and those
+// it adds to (NAME+=), as rc holds them now (rcValue).
 func (rc *mavenrc) rcValues(text string) map[string]rcValue {
 	out := map[string]rcValue{}
-	for _, m := range shellReadName.FindAllStringSubmatch(text, -1) {
-		n := m[1]
+	add := func(n string) {
 		v, set := rc.vars[n]
 		out[n] = rcValue{value: v, set: set, doubt: rc.maybe[n] || rc.doubtful(n)}
+	}
+	for _, m := range shellReadName.FindAllStringSubmatch(text, -1) {
+		add(m[1])
+	}
+	for _, a := range assignmentsOf(text, func(n string) bool { return slices.Contains(launcherVariables, n) || secretVariable(n) }) {
+		if a.adds {
+			add(a.name)
+		}
 	}
 	return out
 }
 
 // shellVars is lookup as the lines of a shell rc file see a variable: one a
-// line set, also to nothing, is set; one of the environment when it is not
-// empty (one exported empty counts as not set, so ${NAME=word} is read as an
-// assignment jvmup masks); one a line jvmup does not read may set is not
-// known.
+// line set, or the environment holds (rc.inEnv), is set, also to nothing;
+// one a line jvmup does not read may set is not known.
 func (rc *mavenrc) shellVars(lookup func(string) string) shellVars {
 	return func(name string) (string, bool, bool) {
 		_, set := rc.vars[name]
 		v := lookup(name)
-		return v, set || v != "", !rc.doubtful(name)
+		return v, set || v != "" || rc.inEnv != nil && rc.inEnv(name), !rc.doubtful(name)
 	}
 }
 
@@ -356,15 +383,28 @@ func (rc *mavenrc) shellVars(lookup func(string) string) shellVars {
 // java's or Maven's command line: an rc file that sets them sets options.
 var launcherVariables = []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS", "MAVEN_CONFIG"}
 
+// secretVariable reports whether a password may reach Maven's output from the
+// variable name of its environment, the launcher variables apart: its name
+// looks like that of a password or a token, or the JVM reads options from it,
+// whose -D options a build may print (JAVA_TOOL_OPTIONS, JDK_JAVA_OPTIONS and
+// _JAVA_OPTIONS; IBM_JAVA_OPTIONS and OPENJ9_JAVA_OPTIONS) (#227).
+func secretVariable(name string) bool {
+	return !slices.Contains(launcherVariables, name) && (redact.SecretName(name) || jvmOptionVariable(name))
+}
+
+func jvmOptionVariable(name string) bool {
+	return name == "JAVA_TOOL_OPTIONS" || strings.HasSuffix(name, "JAVA_OPTIONS")
+}
+
 // doubtful reports whether the rc files may set the variable name in a
 // way jvmup does not read (maybe, any).
 func (rc *mavenrc) doubtful(name string) bool {
-	return rc.maybe[name] || rc.any && !rc.certain[name]
+	return rc.maybe[name] || rc.any && (rc.always || !rc.certain[name])
 }
 
 // shellSetters are the commands whose arguments name variables they may
 // set or unset.
-var shellSetters = map[string]bool{"read": true, "for": true, "getopts": true, "mapfile": true, "readarray": true, "unset": true,
+var shellSetters = map[string]bool{"read": true, "for": true, "getopts": true, "mapfile": true, "readarray": true, "unset": true, "select": true,
 	"export": true, "readonly": true, "local": true, "declare": true, "typeset": true}
 
 // shellAnySetters are the commands after which any variable may be set.
@@ -379,7 +419,8 @@ var shellReadName = regexp.MustCompile(`\$\{?([A-Za-z_][A-Za-z0-9_]*)`)
 
 // shellMaybeSet returns the variables line may set, read as text: its
 // NAME= words, ${NAME:=word} and ${NAME=word}, and the names after read,
-// for, export and the like. It names more than the line sets, never fewer.
+// for, export and the like. It names more than the line sets; what it does
+// not find is for indirectSets.
 func shellMaybeSet(line string) []string {
 	var out []string
 	for _, m := range shellSetName.FindAllStringSubmatch(line, -1) {
@@ -390,7 +431,8 @@ func shellMaybeSet(line string) []string {
 	}
 	fields := strings.Fields(line)
 	for i, f := range fields {
-		if !shellSetters[strings.TrimLeft(f, "({!;&|")] {
+		// The command after a separator: true&&read P.
+		if !shellSetters[f[strings.LastIndexAny(f, "({!;&|")+1:]] {
 			continue
 		}
 		for _, a := range fields[i+1:] {
@@ -434,6 +476,26 @@ func (rc *mavenrc) mayTouch(name string) bool {
 	return slices.ContainsFunc(rc.undecided, wordPattern(name).MatchString)
 }
 
+// shellExportWords finds the commands that may export a variable they name, or
+// give it to a program; shellExportAll set -a, after which every assignment
+// exports.
+var (
+	shellExportWords = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])(?:export|declare|typeset|local|env|exec)(?:[^A-Za-z0-9_]|$)`)
+	shellExportAll   = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])set[ \t].*(?:-[A-Za-z]*a|allexport)`)
+)
+
+// mayExport reports whether the variable name, which the rc files set, may
+// reach the programs the mvn script runs: the environment holds it, or a line
+// of the files that names it, or all of them, may export it. It reads the
+// lines as text, without their quotes (#227).
+func (rc *mavenrc) mayExport(name string) bool {
+	if rc.any || rc.anyName || rc.inEnv == nil || rc.inEnv(name) || shellExportAll.MatchString(rc.text) {
+		return true
+	}
+	named := wordPattern(name)
+	return slices.ContainsFunc(strings.Split(rc.text, "\n"), func(l string) bool { return named.MatchString(l) && shellExportWords.MatchString(l) })
+}
+
 // wordPattern matches name as a word: not inside a longer name.
 func wordPattern(name string) *regexp.Regexp {
 	return regexp.MustCompile(`(^|[^A-Za-z0-9_])` + regexp.QuoteMeta(name) + `($|[^A-Za-z0-9_])`)
@@ -467,14 +529,21 @@ func (rc *mavenrc) markUnknown(where string) {
 // Anything else (conditions, commands, command substitution, functions)
 // is skipped, and a skipped line that names MAVEN_OPTS or MAVEN_ARGS gets
 // a warning, as does an assignment inside a block.
-func readMavenrc(getenv func(string) string, goos string) mavenrc {
-	return readMavenrcOf(getenv, goos, "")
+func readMavenrc(lookupEnv func(string) (string, bool), goos string) mavenrc {
+	return readMavenrcOf(lookupEnv, goos, "")
 }
 
 // readMavenrcOf is readMavenrc for the mvn script at script ("" for the
 // mvn on PATH), whose system rc files it reads.
-func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
-	rc := mavenrc{vars: map[string]string{}, config: wrapperMain(script)}
+func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) mavenrc {
+	getenv := func(name string) string {
+		v, _ := lookupEnv(name)
+		return v
+	}
+	rc := mavenrc{vars: map[string]string{}, config: wrapperMain(script), inEnv: func(name string) bool {
+		_, set := lookupEnv(name)
+		return set
+	}}
 	if getenv("MAVEN_SKIP_RC") != "" {
 		return rc
 	}
@@ -516,11 +585,15 @@ func readMavenrcOf(getenv func(string) string, goos, script string) mavenrc {
 		// The mvn script ended before: it sources no later file (#188).
 		// jvmup still masks the values the file gives the launcher
 		// variables, as it did before; masking more does no harm.
-		dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, history: rc.history, functions: maps.Clone(rc.functions)}
+		dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions)}
 		readShellRC(&dead, name, string(data), lookup)
 		for _, s := range dead.sets {
 			s.unreached = true
 			rc.sets = append(rc.sets, s)
+		}
+		for _, s := range dead.secrets {
+			s.unreached = true
+			rc.secrets = append(rc.secrets, s)
 		}
 		for _, n := range launcherVariables {
 			if v, ok := dead.vars[n]; ok && v != rc.vars[n] {
@@ -583,10 +656,12 @@ var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true,
 // the shell finds reserved words there: at the start, after ;, &, |, (
 // and ), and after a reserved word that starts a command (then, do, ...).
 // Quotes and escapes are skipped over; a # starting a word ends the line.
-// A function definition (name() or function name) gives "()".
+// A function definition (name() or function name) gives "()", and command -v
+// or -V, which only tells what a name is, "type" (#227).
 func shellCommandWords(line string) []string {
 	var out []string
 	atStart, inWord, name := true, false, false
+	i := 0
 	var word strings.Builder
 	endWord := func() {
 		if !inWord {
@@ -608,10 +683,13 @@ func shellCommandWords(line string) []string {
 			atStart, name = true, w == "function"
 			return
 		}
+		if w == "command" && asksCommand(line[i:]) {
+			w = "type"
+		}
 		out = append(out, w)
 		atStart = shellPrefixWords[w]
 	}
-	for i := 0; i < len(line); i++ {
+	for ; i < len(line); i++ {
 		c := line[i]
 		switch {
 		case c == ' ' || c == '\t':
@@ -661,6 +739,25 @@ func shellCommandWords(line string) []string {
 	return out
 }
 
+// asksCommand reports whether args, what follows the word command, make it tell
+// what a name is, without running it: -v or -V among its options, as written
+// (observed with macOS's sh, dash and bash 5: command -p -v export A=x sets
+// nothing, command -p export A=x and command -- export A=x do) (#227).
+func asksCommand(args string) bool {
+	for {
+		args = strings.TrimLeft(args, " \t")
+		n := shellWordLen(args)
+		o := strings.Trim(args[:n], `"'`)
+		if len(o) < 2 || o[0] != '-' || strings.Trim(o[1:], "pvV") != "" {
+			return false
+		}
+		if strings.ContainsAny(o, "vV") {
+			return true
+		}
+		args = args[n:]
+	}
+}
+
 // shellStop are commands after which the rest of the file may not run.
 var shellStop = map[string]bool{"return": true, "exit": true, "exec": true}
 
@@ -699,7 +796,8 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // are kept in rc.sets (#177).
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	if rc.maybe == nil {
-		rc.maybe, rc.certain = map[string]bool{}, map[string]bool{}
+		// What the shell sets itself, as read without a name does (#223).
+		rc.maybe, rc.certain = map[string]bool{"REPLY": true, "MAPFILE": true, "OPTARG": true, "BASH_REMATCH": true}, map[string]bool{}
 	}
 	if rc.functions == nil {
 		rc.functions = map[string]bool{}
@@ -731,7 +829,24 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// anyName is set when the file runs a command that may set a variable
 	// it does not name, also in a function body.
 	anyName := false
-	for i, raw := range strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n") {
+	rc.text += strings.NewReplacer("\r\n", "\n", "\\\n", "", "\\", "", `"`, "", "'", "").Replace(text) + "\n"
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	// misread is set after a quote that does not end: jvmup no longer knows
+	// where one starts, and joins no lines for them.
+	misread := false
+	// tail is the . FILE at the end of line tailOf, read after the rest of it
+	// (shellSourceTail): tailFile, shown as tailName, as known before the rest.
+	tail, tailOf, tailFile, tailName := "", 0, "", ""
+	for next := 0; next < len(lines) || tail != ""; {
+		var i int
+		var raw string
+		isTail := tail != ""
+		if isTail {
+			i, raw, tail = tailOf, tail, ""
+		} else {
+			i, raw = next, lines[next]
+			next++
+		}
 		if len(heredocs) > 0 {
 			end := raw
 			if heredocs[0].tabs {
@@ -742,15 +857,42 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 			continue
 		}
-		line := strings.TrimSpace(raw)
+		line, more, unended := shellWholeLine(raw, lines[next:], misread)
+		next += more
+		misread = misread || unended
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
 		heredocs = shellHeredocs(line)
-		wasOpen := open
+		wasOpen := open || isTail
 		open = open || shellOpenAtEnd(line)
-		if rc.tool == "" && len(blocks) == 0 && !stopped && len(heredocs) == 0 {
-			if file, display, ok := shellSourced(rc, line, lookup); ok {
+		if rc.tool == "" && !stopped && len(heredocs) == 0 {
+			var file, display string
+			var ok, doubt bool
+			if len(blocks) == 0 || isTail {
+				file, display, doubt, ok = shellSourced(rc, line, lookup)
+				// In a block the line may run at another time, or never.
+				doubt = doubt || len(blocks) > 0
+			}
+			// The rest of a tail's line may have changed a variable in the
+			// file's name: F=.b; . "$HOME/$F" reads the new one's file, but
+			// F=.b . "$HOME/$F" the old one's. Both are read then. When
+			// jvmup is not sure of the name, it reads the file it knows for
+			// its passwords, and handles the . below as one it does not read.
+			before := isTail && tailFile != "" && (!ok || file != tailFile)
+			if before || ok && doubt {
+				ended := rc.ended
+				if before {
+					readSourced(rc, tailName, tailFile, lookup)
+				}
+				if ok && doubt {
+					readSourced(rc, display, file, lookup)
+				}
+				rc.ended = ended
+				rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
+				rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
+			}
+			if ok && !doubt {
 				// . file, which runs the file's lines in this shell: jvmup
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
@@ -767,6 +909,25 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					stopped = rc.ended
 					continue
 				}
+			} else if !isTail {
+				// [ -n "$X" ] && . FILE, also on two lines: the file may run,
+				// so what it sets counts as doubtful, and is masked. So does
+				// any . FILE alone on the last of the lines joined, whatever
+				// is before it.
+				head, last, found := shellSourceTail(line)
+				if !found && more > 0 && !strings.Contains(line, "\n") {
+					last = strings.TrimSpace(lines[next-1])
+					// The \ stays: { with it opens no block here, inside
+					// which the file would not be read.
+					head, found = strings.CutSuffix(line, strings.TrimRight(lines[next-1], " \t"))
+					head += "\\"
+				}
+				if found {
+					if shellSourceLine.MatchString(last) {
+						line, tail, tailOf = strings.TrimSpace(head), last, next-1
+						tailFile, tailName, _, _ = shellSourced(rc, last, lookup)
+					}
+				}
 			}
 		}
 		block := len(blocks) > 0 || stopped
@@ -775,11 +936,21 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		again := inLoop(blocks, bodies)
 		before := rc.rcValues(line)
 		words := shellCommandWords(line)
+		ran := !stopped
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
 			functions[m[1]+m[2]], own[m[1]+m[2]] = true, true
 		}
 		redirects, command := shellExecKind(line)
-		indirect := shellIndirectSets(line, words)
+		commands := line
+		if k := strings.IndexByte(line, '`'); wasOpen && strings.Count(line, "`")%2 == 1 {
+			// The end of a `...` an earlier line opened.
+			commands = line[k+1:]
+		}
+		indirect := rc.indirectSets(commands, inBody(), lookup)
+		if unended && indirect.why == "" {
+			// Shells stop on a quote that never ends: jvmup misread it.
+			indirect.any, indirect.always, indirect.why = true, true, "a quote that does not end"
+		}
 		function := false
 		var doubts []string
 		// anySet is whether the line may set any variable.
@@ -787,7 +958,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	words:
 		for k, w := range words {
 			again = again || inLoop(blocks, bodies)
-			anyName = anyName || anyNameWords[w] || indirect.any
+			anyName = anyName || anyNameWords[w] || indirect.any || indirect.inBody
 			body := inBody()
 			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
 				doubts = append(doubts, "arithmetic")
@@ -814,7 +985,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			if body || stopped {
 				continue
 			}
-			anySet = anySet || shellAnySetters[w] || functions[w] || indirect.any && indirect.command == w
+			anySet = anySet || shellAnySetters[w] || functions[w]
 			switch {
 			case w == "\x00":
 				doubts = append(doubts, "an unbalanced quote")
@@ -841,8 +1012,6 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				// export NAME[=value]: shellAssignments reads it.
 			case shellUnknown[w]:
 				doubts = append(doubts, w)
-			case w == "printf" && indirect.command == w:
-				doubts = append(doubts, indirect.why)
 			case len(blocks) > 0 && shellAssignmentWord.MatchString(w):
 				doubts = append(doubts, "an assignment in a condition, loop or subshell")
 			case functions[w]:
@@ -850,6 +1019,15 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 		}
 		again = again || inLoop(blocks, bodies)
+		if indirect.any && ran {
+			anySet = true
+			if len(doubts) == 0 {
+				doubts = append(doubts, indirect.why)
+			}
+			rc.always = rc.always || indirect.always
+		} else if indirect.outside && ran && len(doubts) == 0 {
+			doubts = append(doubts, indirect.why)
+		}
 		var assigns [][2]string
 		var exports []string
 		ok := false
@@ -865,6 +1043,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			unknown = fmt.Sprintf("%s line %d (%s)", name, i+1, doubts[0])
 		}
 		where := fmt.Sprintf("%s line %d", name, i+1)
+		if rc.ifs == "" && ran && shellSetsIFS(line) {
+			rc.ifs = where
+		}
 		if !ok {
 			if rc.mentions(line) {
 				unread = append(unread, i+1)
@@ -875,12 +1056,16 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					rc.anyWhere = fmt.Sprintf("%s (%s)", where, firstAnySetter(words, functions, indirect))
 				}
 			}
-			if !stopped {
+			if !stopped || ran {
+				// Also a line that ends the script itself: exec with
+				// variables of its own before or among its words (#223).
 				set := append(shellMaybeSet(line), indirect.names...)
 				for _, n := range set {
 					rc.maybe[n] = true
 				}
-				rc.recordSet(rcSet{where: where, text: line, at: rc.rcValues(line), again: again}, set, anySet, words, indirect)
+				s := rcSet{where: where, text: line, at: rc.rcValues(line), again: again}
+				rc.recordSecrets(s, set, before, indirect)
+				rc.recordSet(s, set, anySet, words, indirect)
 				continue
 			}
 			// After an exit or a return the line does not run: jvmup masks
@@ -893,6 +1078,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			if len(rcAssignments(line)) > 0 {
 				rc.sets = append(rc.sets, rcSet{where: where, text: line, at: rc.rcValues(line), unreached: true})
 			}
+			rc.recordSecrets(rcSet{where: where, text: line, at: rc.rcValues(line), unreached: true}, shellMaybeSet(line), before, indirect)
 			continue
 		}
 		// A value made from a variable jvmup may not know is not known
@@ -902,16 +1088,22 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		reads := shellExpandedNames(line)
 		fromMaybe := slices.ContainsFunc(reads, func(n string) bool { return rc.maybe[n] })
 		fromAny := slices.ContainsFunc(reads, rc.doubtful)
-		var fromUnknown []string
+		var fromUnknown, secretUnknown []string
 		for _, a := range assigns {
 			rc.vars[a[0]] = a[1]
 			rc.history[a[0]] = append(rc.history[a[0]], a[1])
-			rc.maybe[a[0]] = fromMaybe
-			rc.certain[a[0]] = !fromAny
+			// After a line that goes on (&&, $( at its end), this one may
+			// not run: a doubt stays (#223).
+			rc.maybe[a[0]] = fromMaybe || wasOpen && rc.maybe[a[0]]
+			rc.certain[a[0]] = !fromAny && !wasOpen
 			if fromMaybe && slices.Contains(launcherVariables, a[0]) {
 				fromUnknown = append(fromUnknown, a[0])
 			}
+			if fromMaybe {
+				secretUnknown = append(secretUnknown, a[0])
+			}
 		}
+		rc.recordSecrets(rcSet{where: where, text: line, why: rcFromUnknown, at: rc.rcValues(line), again: again}, secretUnknown, before, indirect)
 		if len(fromUnknown) > 0 {
 			// The line's own assignments are read by what follows them on
 			// it: the values after it, but the launcher variables' before
@@ -1193,9 +1385,9 @@ func orList(names []string, word string) string {
 }
 
 // shellAssignments parses a line of only assignments ([export] NAME=value
-// ...), expanding $NAME and ${NAME} with vars and the line's earlier
-// assignments; exports are the names it exports. The command : with
-// ${NAME:=word} or ${NAME=word} in its arguments, in double quotes or not,
+// ..., also export "NAME=value"), expanding $NAME and ${NAME} with vars and
+// the line's earlier assignments; exports are the names it exports. The
+// command : with ${NAME:=word} or ${NAME=word} in its arguments, in double quotes or not,
 // assigns too, when the shell would: NAME is not set, or empty for :=
 // (evalWord; the same under macOS's sh and dash). It is not read when it
 // needs a variable vars does not know (#216). ok is false for any other line.
@@ -1237,6 +1429,13 @@ func shellAssignments(line string, vars shellVars) (out [][2]string, exports []s
 		}
 		if r, found := strings.CutPrefix(rest, "export "); found {
 			rest, exported = strings.TrimLeft(r, " \t"), true
+		}
+		if exported && len(rest) > 1 && (rest[0] == '"' || rest[0] == '\'') {
+			// export "NAME=value", the quotes around the whole word: as
+			// NAME="value" (#223).
+			if name, _, found := strings.Cut(rest[1:], "="); found && shellName(name) {
+				rest = name + "=" + rest[:1] + rest[len(name)+2:]
+			}
 		}
 		eq := strings.IndexByte(rest, '=')
 		if eq <= 0 || !shellName(rest[:eq]) {
@@ -1446,7 +1645,7 @@ func readBatchRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	}
 	rc.markUnknown(fmt.Sprintf("%s line %d (%s)", name, other, why))
 	if rc.tool == "" {
-		rc.sets = append(rc.sets, rcSet{where: fmt.Sprintf("%s line %d", name, other), text: text, why: why, names: slices.Clone(launcherVariables), batch: true})
+		rc.sets = append(rc.sets, rcSet{where: fmt.Sprintf("%s line %d", name, other), text: text, why: why, names: slices.Clone(launcherVariables), any: true, batch: true})
 	}
 }
 
@@ -1617,20 +1816,21 @@ func batchExpand(s string, get func(string) string) string {
 	}
 }
 
-// mavenrcGetenv is getenv with the variables the rc files set, as the
-// mvn script sees them.
-func mavenrcGetenv(getenv func(string) string, goos string) func(string) string {
-	return mavenrcGetenvOf(getenv, goos, "")
+// mavenrcGetenv is the environment lookupEnv reads with the variables the
+// rc files set, as the mvn script sees them.
+func mavenrcGetenv(lookupEnv func(string) (string, bool), goos string) func(string) string {
+	return mavenrcGetenvOf(lookupEnv, goos, "")
 }
 
 // mavenrcGetenvOf is mavenrcGetenv for the mvn script at script.
-func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(string) string {
+func mavenrcGetenvOf(lookupEnv func(string) (string, bool), goos, script string) func(string) string {
 	return func(name string) string {
-		rc := readMavenrcOf(getenv, goos, script)
+		rc := readMavenrcOf(lookupEnv, goos, script)
 		if v, ok := rc.vars[name]; ok && slices.Contains(rc.names(), name) {
 			return v
 		}
-		return getenv(name)
+		v, _ := lookupEnv(name)
+		return v
 	}
 }
 
@@ -1646,12 +1846,8 @@ func mavenrcGetenvOf(getenv func(string) string, goos, script string) func(strin
 // whose effect jvmup cannot tell may set, export or unset it (mayTouch):
 // a condition, unset, set -a, eval and the like.
 func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) func(string) (string, tri) {
-	getenv := func(name string) string {
-		v, _ := lookup(name)
-		return v
-	}
 	return func(name string) (string, tri) {
-		rc := readMavenrcOf(getenv, goos, script)
+		rc := readMavenrcOf(lookup, goos, script)
 		// On Unix the lines of a function no file calls do not count, and
 		// doubtful holds only for a variable a line jvmup reads assigns.
 		_, assigned := rc.vars[name]
@@ -1674,14 +1870,14 @@ func mavenrcLookupOf(lookup func(string) (string, bool), goos, script string) fu
 	}
 }
 
-// mavenrcShellOf is getenv with every variable the rc files of the mvn
+// mavenrcShellOf is lookup with every variable the rc files of the mvn
 // script at script set, also those they do not export: the script sources
 // them, so its own shell, and an eval in it, sees them all (#132).
 // lookup tells a variable of the environment set empty from one not set
 // (#144).
-func mavenrcShellOf(getenv func(string) string, lookup func(string) (string, bool), goos, script string) func(string) (string, bool) {
+func mavenrcShellOf(lookup func(string) (string, bool), goos, script string) func(string) (string, bool) {
 	return func(name string) (string, bool) {
-		if v, ok := readMavenrcOf(getenv, goos, script).vars[name]; ok {
+		if v, ok := readMavenrcOf(lookup, goos, script).vars[name]; ok {
 			return v, true
 		}
 		return lookup(name)
@@ -1703,53 +1899,113 @@ func MavenGetenv(dir string, l MavenLauncher, name string) string {
 // the shell knows whether the file is read.
 var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?\.\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
 
+// shellBeforeCommand are the words that may stand before a command and run
+// it in this shell.
+var shellBeforeCommand = map[string]bool{"!": true, "time": true, "command": true, "builtin": true, "eval": true}
+
+// shellSourceTail splits a line whose last command is a . FILE, after other
+// commands (&&, ||, ;), or after assignments and redirections of its own,
+// into what is before it and the . FILE (#223). The . in grep . FILE, in
+// quotes or in a comment is no command, and one after a | sets nothing here.
+func shellSourceTail(line string) (head, source string, ok bool) {
+	dot, args, first, end := -1, 0, true, len(line)
+	for i := 0; i < len(line); {
+		if m := shellRedirection.FindString(line[i:]); m != "" {
+			i += len(m)
+			i += shellWordLen(line[i:])
+			continue
+		}
+		switch c := line[i]; c {
+		case ' ', '\t', '\n':
+			i++
+			continue
+		case '#':
+			end, i = i, len(line)
+			continue
+		case ';', '&', '|', '(', ')':
+			dot, args, first = -1, 0, c == ';' || c == '&'
+			if i++; i < len(line) && line[i] == c {
+				i++
+				first = first || c == '|'
+			}
+			continue
+		}
+		n := shellWordLen(line[i:])
+		if n == 0 {
+			return "", "", false
+		}
+		switch word := line[i : i+n]; {
+		case dot >= 0:
+			args++
+		case first && word == ".":
+			dot = i
+		case !shellBeforeCommand[word] && !shellAssignmentWord.MatchString(word):
+			first = false
+		}
+		i += n
+	}
+	if dot <= 0 || args != 1 {
+		return "", "", false
+	}
+	return strings.TrimSpace(line[:dot]), strings.TrimSpace(line[dot:end]), true
+}
+
+// regularFile reports whether file is one readSourced reads.
+func regularFile(file string) bool {
+	info, err := os.Stat(file)
+	return err == nil && info.Mode().IsRegular() && info.Size() <= 1<<20
+}
+
 // shellSourced reads a line of an rc file that sources a file (a line
 // shellSourceLine matches): file is the file the shell reads, "" when a
 // test before it fails, so the line does nothing; display the file as
-// written. ok is false for another line, or one whose file jvmup cannot
-// tell: a name without a /, which the shell looks up in PATH, a relative
-// one, or one made from a variable jvmup does not know (#177).
-func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, display string, ok bool) {
+// written. doubt is set when the name is made from a variable that a line
+// jvmup does not read may have set. ok is false for another line, or one
+// whose file jvmup cannot tell: a name without a /, which the shell looks up
+// in PATH, or a relative one (#177).
+func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, display string, doubt, ok bool) {
 	m := shellSourceLine.FindStringSubmatch(line)
 	if m == nil {
-		return "", "", false
+		return "", "", false, false
 	}
 	test, tested := m[1]+m[3], m[2]+m[4]
 	word := m[5]
 	if tested != "" && tested != word {
-		return "", "", false
+		return "", "", false, false
 	}
 	for _, r := range shellReadName.FindAllStringSubmatch(word, -1) {
 		if rc.doubtful(r[1]) {
-			return "", "", false
+			doubt = true
 		}
 	}
 	// A leading ~/ is HOME; ~user is not read.
 	value, rest := "", word
 	if strings.HasPrefix(word, "~/") {
 		if value = lookup("HOME"); value == "" {
-			return "", "", false
+			return "", "", false, false
 		}
-		rest = word[1:]
+		// bash 5 keeps the old ~ after a line that sets HOME; other shells
+		// do not.
+		rest, doubt = word[1:], doubt || rc.maybe["HOME"] || len(rc.history["HOME"]) > 0
 	} else if strings.HasPrefix(word, "~") {
-		return "", "", false
+		return "", "", false, false
 	}
 	v, n, ok := shellWord(rest, lookup)
 	if !ok || n != len(rest) {
-		return "", "", false
+		return "", "", false, false
 	}
 	value += v
 	// Named in warnings without its quotes.
 	display = strings.NewReplacer(`"`, "", "'", "").Replace(word)
 	if !filepath.IsAbs(value) {
-		return "", "", false
+		return "", "", false, false
 	}
 	if test != "" {
 		info, err := os.Stat(value)
 		if err == nil && !info.Mode().IsRegular() && test != "f" {
 			// A pipe or a device passes the test, and the shell then reads
 			// it: jvmup does not, nor opens it, which may not return (#177).
-			return "", "", false
+			return "", "", false, false
 		}
 		exists := err == nil && info.Mode().IsRegular()
 		if exists && test == "r" {
@@ -1760,10 +2016,10 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 			}
 		}
 		if !exists {
-			return "", display, true
+			return "", display, doubt, true
 		}
 	}
-	return value, display, true
+	return value, display, doubt, true
 }
 
 // readSourced reads the rc file at file, sourced from another as display,
@@ -1771,7 +2027,7 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 // (a pipe would not end), is larger than 1 MiB or cannot be read, or after
 // 16 such files (a file that sources itself).
 func readSourced(rc *mavenrc, display, file string, lookup func(string) string) bool {
-	if info, err := os.Stat(file); rc.sourced >= 16 || err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+	if rc.sourced >= 16 || !regularFile(file) {
 		return false
 	}
 	data, err := os.ReadFile(file)
@@ -1783,84 +2039,422 @@ func readSourced(rc *mavenrc, display, file string, lookup func(string) string) 
 	return true
 }
 
-// indirectSet is what a line sets through a command whose argument names
-// the variable in a way shellMaybeSet does not read: names are the names it
-// can tell, any is set when one is made by an expansion, command is the
-// command, and why says how.
-type indirectSet struct {
-	names        []string
-	any          bool
-	command, why string
+// shellWholeLine joins raw, a line of a shell file, with those of rest, the
+// lines after it, that it goes on on: after a \ at its end, which the shell
+// takes out with the line's end, and up to the quote that ends one it opens
+// (#223). more is the number of lines joined. unended is set, and nothing is
+// joined, when no quote ends it within 200 lines, or at once when misread is
+// set. After a && \ or the like a new command starts, as without the \: that
+// line is read on its own.
+func shellWholeLine(raw string, rest []string, misread bool) (line string, more int, unended bool) {
+	line = raw
+	for {
+		slash, quote := shellGoesOn(line)
+		switch {
+		case slash && !quote && shellCommandEnd.MatchString(line) && !shellInSubstitution(line):
+			return strings.TrimSpace(line), more, false
+		case slash && more < len(rest):
+			line = line[:len(line)-1] + rest[more]
+		case quote && !misread && more < min(len(rest), 200):
+			line += "\n" + rest[more]
+		case quote:
+			return strings.TrimSpace(raw), 0, true
+		default:
+			return strings.TrimSpace(line), more, false
+		}
+		more++
+	}
 }
 
-// indirectSetter finds the commands of a line that set a variable their
-// arguments name.
-var indirectSetter = regexp.MustCompile(`(?:^|[\s;&|({!])(export|readonly|declare|typeset|local|read|printf)[ \t]+`)
+// shellCommandEnd matches a line whose \ at the end stands between commands.
+var shellCommandEnd = regexp.MustCompile(`(?:&&|\|\||;|(?:^|[\s;&|])\{)\s*\\$`)
 
-// shellIndirectSets finds what line sets through a name that is not written
-// out: export $N=word, export "$N=word", export $(cat f), readonly, declare,
-// typeset and local alike, read $N and printf -v $N (any variable), and
-// printf -v NAME, export "NAME=word" and declare NAME[0]=word (NAME). words
-// are the command words of the line, so that text in quotes is no command.
-// macOS's sh (bash 3.2) sets the variable for each but the element of an
-// array with printf; dash for export, readonly and read (#216).
-func shellIndirectSets(line string, words []string) indirectSet {
-	var out indirectSet
-	add := func(command, word, why string) {
-		name, dynamic, plain, assigns := shellSetTarget(word)
-		takes := command == "printf" || command == "read" // no =value
-		if !dynamic && (!shellName(name) || plain && command != "printf" || !takes && !assigns) {
-			return
-		}
-		if dynamic {
-			out.any = true
-		} else {
-			out.names = append(out.names, name)
-		}
-		if out.command == "" || dynamic {
-			out.command, out.why = command, why
+// shellInSubstitution reports whether line, which goes on after a \, ends in
+// a $(...) or `...`: a quote added there would else be an open one.
+func shellInSubstitution(line string) bool {
+	_, quote := shellGoesOn(line[:len(line)-1] + `"`)
+	return !quote
+}
+
+// shellGoesOn reports how line goes on on the next one: slash after a \ at
+// its end, quote in quotes or a ${...} it does not end. A $(...) or `...` it
+// does not end counts as neither: its lines are read one by one.
+func shellGoesOn(line string) (slash, quote bool) {
+	for i := 0; i < len(line); {
+		switch c := line[i]; {
+		case c == '#' && (i == 0 || strings.IndexByte(" \t;&|()", line[i-1]) >= 0):
+			return false, false
+		case c == '\\' && i+1 == len(line):
+			return true, false
+		case c == '\\':
+			i += 2
+		default:
+			j := skipQuoted(line, i)
+			if j < 0 {
+				end := len(line) - len(strings.TrimRight(line, `\`))
+				return c != '\'' && end%2 == 1, c != '`' && !strings.HasPrefix(line[i:], "$(")
+			}
+			i = j
 		}
 	}
-	for _, m := range indirectSetter.FindAllStringSubmatchIndex(line, -1) {
-		command, rest := line[m[2]:m[3]], line[m[1]:]
-		if !slices.Contains(words, command) {
+	return false, false
+}
+
+// shellIFS finds where a word IFS= or IFS+= may start.
+var shellIFS = regexp.MustCompile(`(?:^|[\s;&|({])IFS\+?=`)
+
+// shellNamesIFS finds IFS among the words of a command that sets the
+// variables it names, quoted or not: export "IFS=,", read IFS.
+var shellNamesIFS = regexp.MustCompile(`(?:^|[\s;&|({])(?:export|readonly|declare|typeset|local|read)(?:\s[^;&|]*?)?[\s"'\\]IFS(?:\+?=|["'\s;&|)}]|$)`)
+
+// shellSpecialBuiltins are the commands after which sh and dash keep the
+// assignments before them on the line (POSIX; bash does not).
+var shellSpecialBuiltins = map[string]bool{":": true, ".": true, "break": true, "continue": true, "eval": true, "exec": true, "exit": true, "export": true,
+	"readonly": true, "return": true, "set": true, "shift": true, "times": true, "trap": true, "unset": true}
+
+// shellSetsIFS reports whether line sets IFS for the lines after it, not for
+// one command only (IFS= read -r l).
+func shellSetsIFS(line string) bool {
+	if shellNamesIFS.MatchString(line) {
+		return true
+	}
+	for _, m := range shellIFS.FindAllStringIndex(line, -1) {
+		rest := line[m[1]:]
+		for {
+			rest = strings.TrimLeft(rest[shellWordLen(rest):], " \t")
+			// Another assignment (IFS=, X=1) is no command yet.
+			if !shellAssignmentWord.MatchString(rest) {
+				break
+			}
+		}
+		if rest == "" || strings.IndexByte("\n;&|)}#", rest[0]) >= 0 || shellSpecialBuiltins[rest[:shellWordLen(rest)]] {
+			return true
+		}
+	}
+	return false
+}
+
+// shellCommand is a simple command of a line of a shell file: its words as
+// written, without the assignments before them and the redirections. body is
+// set for one in the body of a function.
+type shellCommand struct {
+	words []string
+	body  bool
+}
+
+// shellRedirection matches a redirection at the start of a text, up to its
+// target.
+var shellRedirection = regexp.MustCompile(`^(?:[0-9]+|\{[A-Za-z_][A-Za-z0-9_]*\})?(?:&>>?|<<<|<<-?|<>|>>|>\||>&|<&|<|>)[ \t]*`)
+
+// shellCommands returns the simple commands of line, in order; body is
+// whether the line starts in the body of a function. It leaves out those of
+// $(...) and `...`, the last one of a (...) and those before a |, which run
+// in a shell of their own, and the patterns of a case.
+func shellCommands(line string, body bool) []shellCommand {
+	var out []shellCommand
+	var words []string
+	function, depth := false, 0
+	if body {
+		depth = 1
+	}
+	end := func() {
+		if len(words) > 0 {
+			out = append(out, shellCommand{words, body})
+		}
+		words = nil
+	}
+	for i := 0; i < len(line); {
+		if m := shellRedirection.FindString(line[i:]); m != "" {
+			i += len(m)
+			if i < len(line) && line[i] == '(' {
+				// <(command)
+				if j := skipQuoted("$"+line[i:], 0); j > 0 {
+					i += j - 1
+				} else {
+					i = len(line)
+				}
+			} else {
+				i += shellWordLen(line[i:])
+			}
 			continue
 		}
-		var args []string
-		for rest = strings.TrimLeft(rest, " \t"); rest != "" && strings.IndexByte(";&|)}<>#", rest[0]) < 0; rest = strings.TrimLeft(rest, " \t") {
-			n := wordEnd(rest)
-			args = append(args, rest[:n])
-			rest = rest[n:]
-		}
-		for i := 0; i < len(args); i++ {
-			a := args[i]
-			switch {
-			case command == "printf":
-				// Only its first option names a variable: -v NAME, -vNAME.
-				if name, ok := strings.CutPrefix(a, "-v"); ok && i == 0 && name != "" {
-					add(command, name, "printf -v")
-				} else if ok && i == 0 && len(args) > 1 {
-					add(command, args[1], "printf -v")
-				}
-				i = len(args)
-			case strings.HasPrefix(a, "-"):
-				// An option of read with a value of its own (a prompt).
-				if command == "read" && strings.IndexByte("ptnNdui", a[len(a)-1]) >= 0 {
-					i++
-				}
-			default:
-				add(command, a, command+" with a name jvmup does not read")
+		switch c := line[i]; {
+		case c == ' ' || c == '\t':
+			i++
+			continue
+		case c == '#':
+			end()
+			return out
+		case c == '(':
+			if j := i + 1 + len(line[i+1:]) - len(strings.TrimLeft(line[i+1:], " \t")); j < len(line) && line[j] == ')' && len(words) < 2 {
+				// name () starts a function.
+				words, function, i = nil, true, j+1
+				continue
 			}
+			end()
+			i++
+			continue
+		case c == ')' || c == '|' && !strings.HasPrefix(line[i:], "||"):
+			words = nil
+			i++
+			continue
+		case c == '|':
+			end()
+			i += 2
+			continue
+		case strings.IndexByte("\n;&|", c) >= 0:
+			end()
+			i++
+			continue
+		}
+		n := max(shellWordLen(line[i:]), 1)
+		w := line[i : i+n]
+		i += n
+		if len(words) == 0 {
+			switch {
+			case w == "{":
+				body, function = body || function, false
+				if body {
+					depth++
+				}
+				continue
+			case w == "}":
+				depth--
+				body = body && depth > 0
+				continue
+			case shellPrefixWords[w] || w == "time" || w == "-p" || shellBlockWords[w] < 0 || shellAssignmentWord.MatchString(w):
+				continue
+			}
+		} else if len(words) == 1 && words[0] == "function" {
+			words, function = nil, true
+			continue
+		}
+		words = append(words, w)
+	}
+	end()
+	return out
+}
+
+// shellWordLen is the length of the word at the start of s: up to unquoted
+// white space or what ends a command or starts a redirection, past quotes,
+// expansions and the (...) of an array.
+func shellWordLen(s string) int {
+	for i := 0; i < len(s); {
+		switch c := s[i]; {
+		case c == '(' && i > 0 && s[i-1] == '=':
+			j := skipQuoted("$"+s[i:], 0)
+			if j < 0 {
+				return len(s)
+			}
+			i += j - 1
+		case strings.IndexByte(" \t\n;&|()<>", c) >= 0:
+			return i
+		case c == '\\':
+			i += 2
+		default:
+			if i = skipQuoted(s, i); i < 0 {
+				return len(s)
+			}
+		}
+	}
+	return len(s)
+}
+
+// indirectSet is what a line sets in a way shellMaybeSet does not read:
+// names are the names jvmup can tell, any is set when it may set any
+// variable, always when it may do so for every line after it too
+// (mavenrc.always), outside when it does so outside a function's body,
+// inBody when it may set any variable within one, and why says how.
+type indirectSet struct {
+	names                        []string
+	any, always, outside, inBody bool
+	why                          string
+}
+
+// shellIndirectName finds ${!NAME:=word} and ${!NAME=word}, which set the
+// variable whose name NAME holds (bash; not macOS's sh).
+var shellIndirectName = regexp.MustCompile(`\$\{![A-Za-z_][A-Za-z0-9_]*(?:\[[^\]]*\])?:?=`)
+
+// shellNamers are the commands that set the variables their arguments name,
+// true for those that take no =value.
+var shellNamers = map[string]bool{"export": false, "readonly": false, "declare": false, "typeset": false, "local": false,
+	"read": true, "mapfile": true, "readarray": true, "getopts": true, "printf": true}
+
+// shellValueOptions are the options of shellNamers that take a value of
+// their own, such as a prompt.
+var shellValueOptions = map[string]string{"read": "ptnNdui", "mapfile": "dnOsuCc", "readarray": "dnOsuCc"}
+
+// shellAttributes are the options of declare, typeset and local that leave
+// the values assigned later as they are.
+const shellAttributes = "aAfFgIprtx"
+
+// shellPrinters are commands that set no variable their arguments name.
+var shellPrinters = map[string]bool{"echo": true, "printf": true, "[": true, "[[": true, "test": true, ":": true, "true": true, "false": true,
+	"unset": true, "grep": true, "logger": true, "printenv": true}
+
+// indirectSets finds what line sets through a command that names the
+// variable in a way shellMaybeSet does not read, wherever the command stands
+// (A=1 export ..., >f export ..., "export" ...):
+//
+//   - a name that is not written out: export $N=word, export "$N=word",
+//     export $(cat f), export {A,B}=word, and readonly, declare, typeset,
+//     local, read, mapfile and printf -v alike: any variable;
+//   - a name written with other quotes than around the whole word, or
+//     printf -v NAME: that one;
+//   - a reference or a conversion of values (declare -n R=NAME, declare -l
+//     NAME) or a trap: any variable, now or later (always);
+//   - a command that may be any (a name made by an expansion, unless jvmup
+//     knows the variables in it and they make another command, or a path), a
+//     function or an alias of the files, eval and the like: any variable;
+//   - a launcher variable that is an argument of a command jvmup does not
+//     know: that one, so that a form not listed here gets a warning too.
+//
+// macOS's sh (bash 3.2) sets the variable for each but the element of an
+// array with printf, ${!N:=word}, mapfile and declare -n and -l, which
+// bash 5 does; dash for export, readonly, read and those of no builtin
+// (#216, #223). An alias the line defines goes to rc.functions.
+func (rc *mavenrc) indirectSets(line string, body bool, lookup func(string) string) indirectSet {
+	var out indirectSet
+	for _, c := range shellCommands(line, body) {
+		found := func(names []string, any, always bool, why string) {
+			out.names = append(out.names, names...)
+			if any && c.body {
+				out.inBody = true
+				return
+			}
+			out.outside = out.outside || !c.body
+			if out.why == "" || any && !out.any {
+				out.why = why
+			}
+			out.any, out.always = out.any || any, out.always || always
+		}
+		name, known := rc.commandName(c.words[0], lookup)
+		args := c.words[1:]
+		if !known {
+			found(nil, true, false, "a command jvmup does not know")
+			continue
+		}
+		if name != c.words[0] && strings.Contains(c.words[0], "$") && (shellUnknown[name] || name == "printf") {
+			found(nil, true, false, name)
+			continue
+		}
+		takes, namer := shellNamers[name]
+		switch {
+		case name == "command" && asksCommand(strings.Join(args, " ")):
+			// It sets nothing.
+		case shellAnySetters[name]:
+			later := func(a string) bool {
+				return a == "DEBUG" || a == "ERR" || a == "RETURN" || strings.ContainsAny(a, "$`\"'\\")
+			}
+			found(nil, true, name == "trap" && len(args) > 1 && slices.ContainsFunc(args[1:], later), name)
+		case rc.functions[name]:
+			found(nil, true, false, "a call of the function "+name)
+		case name == "alias":
+			for _, a := range args {
+				if n, _, _, assigns := shellSetTarget(a); assigns {
+					rc.functions[n] = true
+				}
+			}
+		case namer:
+			why := name + " with a name jvmup does not read"
+			if name == "printf" {
+				// Only its first option names a variable: -v NAME, -vNAME.
+				why = "printf -v"
+				if len(args) == 0 || !strings.HasPrefix(args[0], "-v") {
+					continue
+				}
+				if args[0] = strings.TrimPrefix(args[0], "-v"); args[0] == "" {
+					args = args[1:]
+				}
+				args = args[:min(len(args), 1)]
+			}
+			if name == "getopts" {
+				// The letters, the name, then what it reads.
+				args = args[min(len(args), 1):min(len(args), 2)]
+			}
+			for i := 0; i < len(args); i++ {
+				a := args[i]
+				if len(a) > 1 && (a[0] == '-' || a[0] == '+') {
+					if strings.IndexByte(shellValueOptions[name], a[len(a)-1]) >= 0 {
+						i++
+					}
+					if (name == "declare" || name == "typeset" || name == "local") && strings.Trim(a[1:], shellAttributes) != "" {
+						found(nil, true, true, name+" with an option jvmup does not follow")
+					}
+					continue
+				}
+				n, dynamic, plain, assigns := shellSetTarget(a)
+				switch {
+				case dynamic:
+					found(nil, true, false, why)
+				case !shellName(n) || plain && name != "printf" || !takes && !assigns:
+					// The shell refuses it, shellMaybeSet finds it, or it is no
+					// assignment.
+				default:
+					found([]string{n}, false, false, why)
+				}
+			}
+		case shellPrinters[name] || strings.Contains(name, "/") || shellBlockWords[name] != 0:
+		default:
+			for _, a := range args {
+				if n, _, _, _ := shellSetTarget(a); slices.Contains(launcherVariables, n) {
+					// Most likely it sets nothing: only a warning (outside
+					// is not set).
+					out.names = append(out.names, n)
+					if out.why == "" {
+						out.why = "a command that names it"
+					}
+				}
+			}
+		}
+	}
+	if shellIndirectName.MatchString(line) {
+		if body {
+			out.inBody = true
+		} else {
+			out.any, out.outside, out.why = true, true, "${!NAME:=...}"
 		}
 	}
 	return out
 }
 
+// commandName is the name of the command that word, the first of a simple
+// command, runs: without its quotes, and with the variables in it. known is
+// false when jvmup cannot tell it; a word with a / outside its expansions
+// names a file, which sets nothing.
+func (rc *mavenrc) commandName(word string, lookup func(string) string) (name string, known bool) {
+	if !strings.ContainsAny(word, "$`\"'\\") {
+		return word, true
+	}
+	name, dynamic, _, _ := shellSetTarget(word)
+	if !dynamic {
+		return name, true
+	}
+	for i := 0; i < len(word); i++ {
+		if word[i] == '/' {
+			return word, true
+		}
+		if j := skipQuoted(word, i); (word[i] == '$' || word[i] == '`') && j > i {
+			i = j - 1
+		}
+	}
+	if slices.ContainsFunc(shellReadName.FindAllStringSubmatch(word, -1), func(m []string) bool { return rc.doubtful(m[1]) }) {
+		return "", false
+	}
+	v, n, ok := shellWord(word, lookup)
+	fields := strings.Fields(v)
+	if !ok || n != len(word) || len(fields) == 0 {
+		return "", false
+	}
+	return fields[0], true
+}
+
 // shellSetTarget reads the name that word, an argument NAME, NAME=value or
 // NAME+=value of export and the like, sets, its quotes removed and without
-// the subscript of an array: dynamic when an expansion makes the name or a
-// part of it, plain when it is written without quotes and subscript, assigns
-// when an = follows it.
+// the subscript of an array: dynamic when an expansion ({A,B} too) makes the
+// name or a part of it, plain when shellMaybeSet finds it (it is written
+// without a subscript, and without quotes but those around the whole word),
+// assigns when an = follows it.
 func shellSetTarget(word string) (name string, dynamic, plain, assigns bool) {
 	var b strings.Builder
 	plain = true
@@ -1872,11 +2466,11 @@ scan:
 			assigns = true
 			break scan
 		case quote != 0 && c == quote:
-			quote = 0
-		case (c == '$' || c == '`') && quote != '\'':
+			quote, plain = 0, false
+		case (c == '$' || c == '`') && quote != '\'', c == '{' && quote == 0:
 			return "", true, false, false
 		case quote == 0 && (c == '"' || c == '\''):
-			quote, plain = c, false
+			quote, plain = c, plain && i == 0
 		case c == '\\' && quote != '\'':
 			plain = false
 		default:
@@ -1906,7 +2500,7 @@ func firstAnySetter(words []string, functions map[string]bool, indirect indirect
 }
 
 // shellReaders are the commands that set a variable from their input.
-var shellReaders = map[string]bool{"read": true, "mapfile": true, "readarray": true, "getopts": true, "for": true}
+var shellReaders = map[string]bool{"read": true, "mapfile": true, "readarray": true, "getopts": true, "for": true, "select": true}
 
 // inLoop reports whether blocks, the blocks still open (bodies: whether
 // each is a function's body), hold a loop or a function body, whose lines
@@ -1915,6 +2509,12 @@ func inLoop(blocks []string, bodies []bool) bool {
 	return slices.Contains(bodies, true) || slices.ContainsFunc(blocks, func(b string) bool {
 		return slices.Contains(shellOpeners["done"], b)
 	})
+}
+
+// shellPrintsOnly reports whether every command of line, outside $(...), is
+// one of shellPrinters: a NAME= in quotes there is text.
+func shellPrintsOnly(line string) bool {
+	return !slices.ContainsFunc(shellCommands(line, false), func(c shellCommand) bool { return !shellPrinters[c.words[0]] })
 }
 
 // recordSet records the line s (where, text, at, again), which jvmup does
@@ -1942,8 +2542,52 @@ func (rc *mavenrc) recordSet(s rcSet, set []string, anySet bool, words []string,
 	case strings.Contains(line, "$(") || strings.Contains(line, "`"):
 		why = "a command substitution"
 	}
-	s.why, s.names = why, names
+	s.why, s.names, s.any = why, names, anySet
 	rc.sets = append(rc.sets, s)
+}
+
+// recordSecrets records the line s for each variable of set, those it may
+// set, that a password may reach Maven's output from (secretVariable). why
+// says how the line sets it when jvmup knows no value it gives, and is empty
+// when jvmup may read it (rcSecretValues). before are the variables before
+// the line (#227).
+func (rc *mavenrc) recordSecrets(s rcSet, set []string, before map[string]rcValue, indirect indirectSet) {
+	if rc.tool != "" {
+		return
+	}
+	for i, n := range set {
+		if !secretVariable(n) || slices.Contains(set[:i], n) {
+			continue
+		}
+		one := s
+		one.names, one.at = []string{n}, maps.Clone(s.at)
+		if v, ok := before[n]; ok {
+			one.at[n] = v
+		}
+		switch {
+		case s.why != "":
+		case slices.Contains(indirect.names, n):
+			one.why = indirect.why
+		case shellReads(s.text, n):
+			one.why = "read"
+		}
+		rc.secrets = append(rc.secrets, one)
+	}
+}
+
+// shellReads reports whether a command of line sets the variable name from
+// its input or a list (shellReaders).
+func shellReads(line, name string) bool {
+	return slices.ContainsFunc(shellCommands(line, false), func(c shellCommand) bool {
+		args := c.words[1:]
+		if c.words[0] == "for" || c.words[0] == "select" {
+			args = args[:min(len(args), 1)]
+		}
+		return shellReaders[c.words[0]] && slices.ContainsFunc(args, func(a string) bool {
+			n, _, _, _ := shellSetTarget(a)
+			return n == name
+		})
+	})
 }
 
 // shellExpandedNames returns the names of the variables a line of

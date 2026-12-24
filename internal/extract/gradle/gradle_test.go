@@ -1198,3 +1198,43 @@ func TestMaskBuildReadsLinkedIncludedBuild(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// A build whose Gradle runs on a Java before 17 gets one project warning,
+// by the release file of its java.home, with jvmup export too, which keeps
+// no build config (#222).
+func TestOldJavaWarning(t *testing.T) {
+	jdk, dir := t.TempDir(), t.TempDir()
+	writeFile(t, filepath.Join(jdk, "release"), "JAVA_VERSION=\"11.0.33.1\"\n")
+	exported, err := json.Marshal(map[string]any{"schemaVersion": 1, "tool": "gradle", "toolVersion": "8.14.4", "root": dir,
+		"modules": []any{map[string]any{"name": ":", "repositories": []any{}, "dependencies": []any{}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := fakeTool(t, "write", "-Djvmup.out=", string(exported))
+	for home, want := range map[string]int{jdk: 1, t.TempDir(): 0} {
+		proxy, err := json.Marshal(map[string]string{"java.home": home})
+		if err != nil {
+			t.Fatal(err)
+		}
+		files, err := json.Marshal(map[string]string{"proxy.json": string(proxy)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("JVMUP_FAKE_NESTED", string(files))
+		for _, export := range []bool{false, true} {
+			p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{Command: command, SkipBuildConfig: export})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, w := range p.Warnings {
+				if strings.HasPrefix(w, "Gradle runs on Java 11.0.33.1; ") {
+					n++
+				}
+			}
+			if n != want || (p.Build == nil) != export {
+				t.Errorf("export %v: %d warnings, want %d; build config %v; %q", export, n, want, p.Build, p.Warnings)
+			}
+		}
+	}
+}

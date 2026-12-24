@@ -56,6 +56,63 @@ func MarkProject(p *model.Project) *model.Project {
 	return &out
 }
 
+// MarkExport is MarkProject for the model that jvmup export prints, with the
+// IDs, URLs and content filters of its repositories marked too (#223), and
+// its folder and the files of its declarations, so that a check of the model
+// finds them (#227). A report, whose repositories nothing
+// reads back, leaves those masked.
+func MarkExport(p *model.Project) *model.Project {
+	out := MarkProject(p)
+	redact.Path(&out.Root)
+	for i := range out.Modules {
+		m := &out.Modules[i]
+		markSources(m.Dependencies)
+		m.CrossBuilds = slices.Clone(m.CrossBuilds)
+		for k := range m.CrossBuilds {
+			c := &m.CrossBuilds[k]
+			c.Dependencies = slices.Clone(c.Dependencies)
+			for d := range c.Dependencies {
+				markDependency(&c.Dependencies[d])
+			}
+			markSources(c.Dependencies)
+		}
+		m.Repositories, m.PluginRepositories = markRepositories(m.Repositories), markRepositories(m.PluginRepositories)
+	}
+	return out
+}
+
+// markSources marks the files of deps, whose slice is a copy.
+func markSources(deps []model.Dependency) {
+	for i := range deps {
+		if deps[i].Source != nil {
+			s := *deps[i].Source
+			redact.Path(&s.File)
+			deps[i].Source = &s
+		}
+	}
+}
+
+func markRepositories(repos []model.Repository) []model.Repository {
+	out := slices.Clone(repos)
+	for i := range out {
+		redact.RepositoryText(&out[i].ID)
+		redact.RepositoryText(&out[i].URL)
+		if out[i].Content == nil {
+			continue
+		}
+		c := *out[i].Content
+		for _, rules := range []*[]model.ContentRule{&c.Include, &c.Exclude, &c.Versioned} {
+			*rules = slices.Clone(*rules)
+			for k := range *rules {
+				redact.RepositoryText(&(*rules)[k].Group)
+				redact.RepositoryText(&(*rules)[k].Artifact)
+			}
+		}
+		out[i].Content = &c
+	}
+	return out
+}
+
 func markDependency(d *model.Dependency) {
 	redact.Coordinate(&d.Group, &d.Artifact, &d.Name)
 	redact.Coordinate(&d.Version)

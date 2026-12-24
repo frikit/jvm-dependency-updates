@@ -1224,8 +1224,7 @@ func TestMavenTransportForURL(t *testing.T) {
 }
 
 // One rc-5 build reads a repository with a query with the native
-// transport (Basic in the first request, the query left out, its retries)
-// and the others with the JDK transport (Basic after a 401), also through
+// transport (the query left out, its retries) and the others with the JDK transport (Basic after a 401), also through
 // a mirror: the URL Maven reads is the mirror's (observed with rc-5
 // through a logging server: http://host/m2?x=1 read as /m2/g/a/..., Basic
 // with each request after the 401 of Maven's own .meta/prefixes.txt)
@@ -1258,9 +1257,9 @@ func TestMavenTransportPerRepository(t *testing.T) {
 		want              []string
 	}{
 		{"plain", srv.URL + "/m2/", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
-		{"a query", srv.URL + "/m2?x=1", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
-		{"an empty query", srv.URL + "/m2?", "", []string{"/m2/g/a/maven-metadata.xml " + basic}},
-		{"a mirror with a query", srv.URL + "/m2/", srv.URL + "/mirror?x=1", []string{"/mirror/g/a/maven-metadata.xml " + basic}},
+		{"a query", srv.URL + "/m2?x=1", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
+		{"an empty query", srv.URL + "/m2?", "", []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic}},
+		{"a mirror with a query", srv.URL + "/m2/", srv.URL + "/mirror?x=1", []string{"/mirror/g/a/maven-metadata.xml ", "/mirror/g/a/maven-metadata.xml " + basic}},
 		{"a plain mirror", srv.URL + "/m2?x=1", srv.URL + "/mirror/", []string{"/mirror/g/a/maven-metadata.xml ", "/mirror/g/a/maven-metadata.xml " + basic}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1335,7 +1334,7 @@ func TestMavenTransportQueryCredentials(t *testing.T) {
 	}
 	mu.Lock()
 	defer mu.Unlock()
-	if want := []string{"/m2/g/a/maven-metadata.xml " + basic, "/m2/g/a/1/a-1.pom " + basic}; !slices.Equal(seen, want) {
+	if want := []string{"/m2/g/a/maven-metadata.xml ", "/m2/g/a/maven-metadata.xml " + basic, "/m2/g/a/1/a-1.pom " + basic}; !slices.Equal(seen, want) {
 		t.Errorf("the server saw %q, want %q", seen, want)
 	}
 	pol := mavenRetrier(mavenTransportOf("4.0.0-rc-5", nil, nil, nil), nil, nil)

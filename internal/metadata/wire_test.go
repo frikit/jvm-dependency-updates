@@ -263,6 +263,39 @@ func TestMavenForRepo(t *testing.T) {
 	}
 }
 
+// Which Maven versions' native transport holds the repository's credentials
+// for a 401, and keeps an answer by host (observed with 3.9.11, 3.10.3,
+// 4.0.0-rc-7, rc-6 and rc-5; alpha-13 holds them, its cache by host taken
+// from rc-5). Those of a version jvmup does not know go with
+// the first request, so that a repository that answers 404 without them is
+// read, and so do those of Maven 4 over resolver 1.9 (#226).
+func TestMavenHoldsCredentials(t *testing.T) {
+	apache := map[string]string{"maven.resolver.transport": "apache"}
+	for _, tc := range []struct {
+		version      string
+		props        map[string]string
+		held, byHost bool
+	}{
+		{version: "3.9.11", held: true, byHost: true},
+		{version: "3.10.3", held: true},
+		{version: "4.0.0-alpha-8"},
+		{version: "4.0.0-alpha-13", props: apache, held: true, byHost: true},
+		{version: "4.0.0-rc-5", props: apache, held: true, byHost: true},
+		{version: "4.0.0-rc-6", held: true},
+		{version: "4.0.0-rc-7", held: true},
+		{version: "4.0.0-rc-7", props: map[string]string{"aether.transport.http.preemptiveAuth.corp": "true"}},
+		{version: "4.0.0-rc-7", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, held: true},
+		{version: "4.0.0", held: true},
+		{version: ""},
+	} {
+		w := wireFor("maven", tc.version, wireOptions{maven: tc.props, mavenTransport: mavenTransportOf(tc.version, tc.props, nil, nil)}).forRepo("corp")
+		if w.configuredAfterBasic != tc.held || w.userinfoAfterBasic != tc.held || w.keepsAnswer != tc.held || w.answerByHost != tc.byHost {
+			t.Errorf("%q %v: held %v, userinfo %v, kept %v, by host %v; want held %v, by host %v", tc.version, tc.props,
+				w.configuredAfterBasic, w.userinfoAfterBasic, w.keepsAnswer, w.answerByHost, tc.held, tc.byHost)
+		}
+	}
+}
+
 // The resolver's options come from the JVM's system properties and, over
 // them, from .mvn/maven.config and MAVEN_ARGS.
 func TestMavenResolverProperties(t *testing.T) {
@@ -1256,8 +1289,8 @@ func TestChallengeCharsetRedirectBudget(t *testing.T) {
 // 401, ISO-8859-1 or the challenge's UTF-8, and a header's é as ?; it
 // routes through the JVM's proxy without useSystemProperties, and not
 // through -DsocksProxyHost (observed with rc-5 on JDK 21 through a logging
-// server and proxy; rc-7, without a JDK transport, sends Basic at once)
-// (#125).
+// server and proxy; rc-7, without a JDK transport, waits for the 401 too)
+// (#125, #226).
 func TestMavenJDKTransportWire(t *testing.T) {
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
@@ -1270,7 +1303,7 @@ func TestMavenJDKTransportWire(t *testing.T) {
 		{"ISO-8859-1 after the 401", "4.0.0-rc-5", "", `Basic realm="r"`, []string{"", "753a70e9"}, "743f"},
 		{"credentialEncoding is not read", "4.0.0-rc-5", "-Daether.transport.http.credentialEncoding=UTF-8", `Basic realm="r"`, []string{"", "753a70e9"}, "743f"},
 		{"UTF-8 when the 401 asks for it", "4.0.0-rc-5", "", `Basic realm="r", charset="UTF-8"`, []string{"", "753a70c3a9"}, "743f"},
-		{"rc-7: the native transport", "4.0.0-rc-7", "", `Basic realm="r"`, []string{"753a70e9"}, "74e9"},
+		{"rc-7: the native transport", "4.0.0-rc-7", "", `Basic realm="r"`, []string{"", "753a70e9"}, "74e9"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("JAVA_TOOL_OPTIONS", tc.opts)

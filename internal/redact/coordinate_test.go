@@ -66,3 +66,57 @@ func TestCoordinate(t *testing.T) {
 		t.Errorf("nothing known: %q", got)
 	}
 }
+
+// The words of a repository's ID, URL and content filter stay when they hold
+// the user of a credential without a password; any other secret in them, the
+// query and what may be user information are masked (#223).
+func TestRepositoryText(t *testing.T) {
+	ForgetSecrets()
+	t.Cleanup(ForgetSecrets)
+	Credentials("jenkins", "")
+	Credentials("Tok3nUser", "")
+	Credentials("deployer", "s3cretword")
+	for s, want := range map[string]string{
+		"jenkins-releases": "jenkins-releases",
+		"jenkins releases": "jenkins releases",
+		"https://repo.jenkins-ci.example:8443/jenkins/m2/": "https://repo.jenkins-ci.example:8443/jenkins/m2/",
+		"https://repo.example/m2?as=jenkins#jenkins":       "https://repo.example/m2?as=***#***",
+		"https://jenkins@repo.example/jenkins":             "https://***@repo.example/***",
+		"https://repo.example/Tok3nUser/jenkins/":          "https://repo.example/***/jenkins/",
+		"https://repo.example/s3cretword/jenkins/":         "https://repo.example/***/jenkins/",
+		`io\.jenkins\..*`: `io\.jenkins\..*`,
+		"plain":           "plain",
+	} {
+		got := s
+		RepositoryText(&got)
+		if got = Shown(Values(got)); got != want {
+			t.Errorf("%s: %s, want %s", s, got, want)
+		}
+	}
+}
+
+// A path keeps a user name that is an ordinary word, also with an @ in it,
+// but for the word right before the @ (#229).
+func TestPath(t *testing.T) {
+	ForgetSecrets()
+	t.Cleanup(ForgetSecrets)
+	Credentials("jenkins", "")
+	Credentials("Tok3nUser", "")
+	Credentials("deployer", "s3cretword")
+	for s, want := range map[string]string{
+		"/var/lib/jenkins/workspace/app@2":       "/var/lib/jenkins/workspace/app@2",
+		"/home/jenkins@corp/jenkins":             "/home/***@corp/jenkins",
+		`C:\Users\jenkins\app@2\@tmp`:            `C:\Users\jenkins\app@2\@tmp`,
+		"/home/jenkins/s3cretword@2/x":           "/home/jenkins/***@2/x",
+		"/home/Tok3nUser/jenkins":                "/home/***/jenkins",
+		"https://jenkins@repo.example/a":         "https://***@repo.example/a",
+		"https://repo.example/jenkins?q=jenkins": "https://repo.example/jenkins?q=***",
+		"/srv/app@2":                             "/srv/app@2",
+	} {
+		got := s
+		Path(&got)
+		if got = Shown(Values(got)); got != want {
+			t.Errorf("%s: %s, want %s", s, got, want)
+		}
+	}
+}

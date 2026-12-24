@@ -80,3 +80,29 @@ func TestJavaHome(t *testing.T) {
 		})
 	}
 }
+
+// A build whose jeka launcher picks a JDK before 17 gets one project
+// warning, by that JDK's release file, with jvmup export too, which keeps
+// no build config (#222).
+func TestOldJavaWarning(t *testing.T) {
+	for version, want := range map[string]int{"11.0.33.1": 1, "17.0.17": 0, "": 0} {
+		dir, jdk := t.TempDir(), t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "jeka.properties"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if version != "" {
+			if err := os.WriteFile(filepath.Join(jdk, "release"), []byte("JAVA_VERSION=\""+version+"\"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, export := range []bool{false, true} {
+			p, err := Extractor{os: "linux"}.extract(dir, extract.Options{SkipBuildConfig: export}, t.TempDir(), []string{"JEKA_JDK_HOME=" + jdk})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Warnings) != want || want == 1 && !strings.HasPrefix(p.Warnings[0], "JeKa runs on Java 11.0.33.1; ") || (p.Build == nil) != export {
+				t.Errorf("Java %q, export %v: build config %v, warnings %q", version, export, p.Build, p.Warnings)
+			}
+		}
+	}
+}

@@ -67,3 +67,53 @@ func TestMarkCoordinates(t *testing.T) {
 		t.Errorf("%+v", got)
 	}
 }
+
+// An exported model keeps such a user name in the IDs, URLs and content
+// filters of its repositories too (#223), and in its folder and the files of
+// its declarations (#227), not in its messages, nor in a folder with an @; any
+// other secret stays masked there. The model given is left as it is.
+func TestMarkExport(t *testing.T) {
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	redact.Credentials("jenkins", "")
+	repo := func(id string) model.Repository {
+		return model.Repository{ID: id, URL: "https://repo.example/jenkins/", Content: &model.RepositoryContent{
+			Include:   []model.ContentRule{{Group: "io.jenkins", Artifact: "jenkins-api"}},
+			Exclude:   []model.ContentRule{{Group: `io\.jenkins\..*`, Match: model.MatchRegex}},
+			Versioned: []model.ContentRule{{Group: "org.jenkins"}}}}
+	}
+	source := []model.Dependency{{Group: "io.jenkins", Artifact: "jenkins-lib", Version: "1", Source: &model.Source{File: "/home/jenkins/app/build.gradle", Line: 3}}}
+	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "gradle", Root: "/home/jenkins/my app", Modules: []model.Module{{Name: "app",
+		Dependencies: source, CrossBuilds: []model.CrossBuild{{ScalaVersion: "3.3.7", Dependencies: source}},
+		Repositories: []model.Repository{repo("jenkins-libs"), {ID: "plain", URL: "https://repo.example/m2/"}}, PluginRepositories: []model.Repository{repo("jenkins-plugins")}}}}
+	before, _ := json.Marshal(p)
+	marked, err := json.Marshal(MarkExport(p))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := redact.Shown(string(redact.JSON(marked))); got != string(before) {
+		t.Errorf("%s\nwant %s", got, before)
+	}
+	if after, _ := json.Marshal(p); string(after) != string(before) {
+		t.Errorf("changed: %s", after)
+	}
+	redact.Credentials("T0ken-227", "")
+	redact.Secret("sesame")
+	for root, want := range map[string]string{"/home/jenkins/T0ken-227/app": "/home/jenkins/***/app", "/home/jenkins/sesame": "/home/jenkins/***",
+		"/home/jenkins@corp/app":           "/home/***@corp/app",
+		"/var/lib/jenkins/workspace/app@2": "/var/lib/jenkins/workspace/app@2", "/home/jenkins/sesame@2/app": "/home/jenkins/***@2/app",
+		"https://jenkins@repo.example/jenkins": "https://***@repo.example/***", `C:\Users\jenkins\app`: `C:\Users\jenkins\app`} {
+		q := *p
+		q.Root = root
+		marked, _ := json.Marshal(MarkExport(&q))
+		var got model.Project
+		if err := json.Unmarshal([]byte(redact.Shown(string(redact.JSON(marked)))), &got); err != nil || got.Root != want {
+			t.Errorf("%s: %q, want %q (%v)", root, got.Root, want, err)
+		}
+	}
+	p.Warnings = []string{"no answer for jenkins"}
+	marked, _ = json.Marshal(MarkExport(p))
+	if got := redact.Shown(string(redact.JSON(marked))); !strings.Contains(got, `"no answer for ***"`) {
+		t.Error(got)
+	}
+}

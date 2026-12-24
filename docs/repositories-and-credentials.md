@@ -489,20 +489,23 @@ For the Clojure CLI and JBang, a server's username and password wait for a
 401 that asks for Basic authentication, its `<httpHeaders>` going with the
 first request, as the tools send them (see
 [userinfo in repository URLs](#userinfo-in-repository-urls)).
-So do Maven 3.9's and 3.10's own transport, without `preemptiveAuth`
+So does the native transport of Maven 3.9, 3.10 and 4, without `preemptiveAuth`
 ([Maven's resolver options](#non-ascii-characters-on-the-wire)): a 401
 that also offers Digest is answered with Digest, which jvmup cannot send,
 and a 403, a 404 or a 401 without a challenge gets nothing. Once a 401 was
-answered with Basic authentication, Maven 3.10 sends the credentials at
-once with the later requests to that repository, and Maven 3.9 with the
-later requests to every repository on the same scheme, host and port,
+answered with Basic authentication, Maven 3.10 and Maven 4 from rc-6 send
+the credentials at once with the later requests to that repository, and
+Maven 3.9 and 4.0.0-alpha-9 to rc-5 with the later requests to every
+repository on the same scheme, host and port,
 each with its own server's credentials, also to one whose 401 offers
 Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
-first request (observed with Maven 3.9.11 and 3.10.3 through a logging
-server). Wagon waits for that 401 anew for each file, and so does Maven
+first request (observed with Maven 3.9.11, 3.10.3, 4.0.0-rc-7 and rc-6, and
+rc-5 with `maven.resolver.transport=apache`, through a logging server).
+Wagon waits for that 401 anew for each file, and so does Maven
 4's JDK transport for each request (see Maven's resolver options and
-[Maven's retries](#maven)); Maven 4's native transport sends them with
-the first request. Only the tool's own
+[Maven's retries](#maven)). For a Maven whose version jvmup does not
+know, and for 4.0.0-alpha-1 to alpha-8 (which wait as Maven 3.9 does), it
+sends them with the first request. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -541,13 +544,15 @@ runs `bin/mvn`, the files its `mvnw` sources); else the script `--command` names
 else that of the `mvn` on `PATH`. A model checked later has no command,
 so a wrapper in the project counts as the one that runs. The scripts
 differ only for Homebrew on Apple silicon. From each file it takes only lines that do
-nothing but assign variables (`NAME=value`, `export NAME=value`, several
+nothing but assign variables (`NAME=value`, `export NAME=value`,
+`export "NAME=value"`, several
 on a line; single and double quotes, `\` escapes, `$NAME` and `${NAME}`)
-outside any block. The command `:` with `${NAME:=word}` or `${NAME=word}`
+outside any block. A line that goes on on the next one (a `\` at its end, or
+quotes or a `${` it does not end) counts with it as one line. The command `:` with `${NAME:=word}` or `${NAME=word}`
 in its arguments, in double quotes or not (`: ${MAVEN_OPTS:=-Xmx1g}`),
 counts as such a line, and assigns when the shell would: when `NAME` is not
-set, or for `:=` empty (one exported empty counts as not set for `=` too;
-observed with macOS's `sh` and `dash`). A word the two shells read
+set, or for `:=` empty (observed with macOS's `sh` and `dash`; one exported
+empty is set for `=`). A word the two shells read
 differently (`\}` in it, or a quote in one that is itself in double quotes)
 is not read. In the batch files jvmup reads only what it is
 certain of: blank lines, `rem`, `::`, `@echo off`, a plain
@@ -570,8 +575,8 @@ included (it still masks the values they give); `return` ends only its
 own file (observed with the scripts of Maven 3.9.9 and 4.0.0-rc-7 under
 `sh` and `dash`). jvmup takes a line for such an end only when it is
 certain the line runs on its own: alone on its line, outside any block,
-and not after a line that goes on (a `\` at its end, `&&`, `||` or `|`
-at its end, or an open quote, `$(` or backquote); else, and for `exec`
+and not after a line that goes on (`&&`, `||` or `|`
+at its end, or an open `$(` or backquote); else, and for `exec`
 with anything it cannot read (`exec "$JAVA"`), it reads on and says the
 file may end there (the scripts of 3.9.9 and rc-7 under `sh` and `dash`
 ran the lines after `[ -n "$X" ] && \` and `exit 0`, `false &&` and
@@ -627,7 +632,10 @@ to ask and always reads the files.
 files it reads itself. `-s` and `-gs` found in `MAVEN_ARGS` are passed to
 Maven on the command line (Maven before 3.9 ignores `MAVEN_ARGS`) and taken
 out of the `MAVEN_ARGS` that Maven sees, so Maven 3.9 and later, which keep
-the first value of an option, never get two. Options in
+the first value of an option, never get two. When an rc file names them and
+the environment has no `MAVEN_ARGS`, or an empty one, jvmup leaves the
+variable as it is, so that a line of the file that tests it
+(`${MAVEN_ARGS+x}`) does what it does in your own Maven. Options in
 `.mvn/maven.config` are left to Maven, which reads that file itself.
 
 **The JAR-based Maven wrapper.** maven-wrapper has two kinds of `mvnw`
@@ -835,17 +843,39 @@ JAR-based wrapper) from a command substitution
 (`MAVEN_OPTS="-Dx.password=$(pass x)"`), `read`, `printf -v`, a variable jvmup does not
 know, `eval` or a sourced
 file it does not read, through a name it does not read
-(`export $N=...`, `export "MAVEN_OPTS=..."`, `export $(cat .env)`; the same
-for `readonly`, `declare`, `typeset`, `local` and `read`), or that sets a
+(`export $N=...`, `export $(cat .env)`, `export {A,B}=...`; the same
+for `readonly`, `declare`, `typeset`, `local`, `read` and `mapfile`), or that sets a
 password-like `-D` option to a value that is not plain text inside a
 condition, gets a warning naming the file and line (the scripts of Maven
 3.8.8, 3.9.9, 3.10.3, 4.0.0-rc-5 and rc-7 gave `java` the value of
-`$(...)` in such a line).
+`$(...)` in such a line). So does what may set any variable in a way jvmup
+does not follow:
+
+* a command it cannot tell (`$CMD ...` with a variable it does not know), an
+  alias or a function of the files, and a command it does not know that
+  names one of these variables as an argument (`exec env MAVEN_OPTS=... mvn`);
+* `declare` or `typeset` with an option such as `-n` (another name for a
+  variable) or `-l` (its value in lower case), and a `trap` on `DEBUG`,
+  `ERR` or `RETURN`: these hold for every line after them, so a later plain
+  assignment does not end the doubt;
+* `command` and `builtin`, which run another command; `command -v` and
+  `command -V`, which only tell what a name is, give no warning;
+* a quote that does not end;
+* `IFS` set for the lines after it, when one of the variables names a
+  password or a token: the shell then splits them elsewhere than at white
+  space.
+
+`jvmup export` prints the same warnings. When jvmup does not know the
+version of Maven (`mvn -v` names none, as when its JVM does not start), it
+gives them too, and those of the `eval` of 4.0.0-rc-5 above, as Maven may be
+that one.
 
 What jvmup reads and masks of such a line:
 
 * jvmup reads the value such a line gives the variable (`MAVEN_OPTS=word`,
-  or the word of `${MAVEN_OPTS:=word}` anywhere in the line) as one shell word,
+  `"MAVEN_OPTS=word"` after `export` and the like,
+  or the word of `${MAVEN_OPTS:=word}` or `${MAVEN_OPTS[0]:=word}` anywhere
+  in the line) as one shell word,
   with the variables it reads expanded (`$P` also inside `'...'` in double
   quotes, which the shell expands) to the values they have where that line
   runs, not those a later line gives them (`PW=a`, `if ...; then
@@ -866,6 +896,27 @@ What jvmup reads and masks of such a line:
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
 plain text (there `-Drepo.password="a;b"` gives `a`, and runs `b`).
+
+**Other variables of the rc files.** The rc files may also give Maven a
+password in a variable of its environment. jvmup masks those as it masks the
+ones of its own environment ([below](#secrets-jvmup-knows)): the value of a
+variable whose name holds `password`, `token` or the like
+(`export REPO_PASSWORD=...`), and the password-like `-D` options in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` and any other
+`*_OPTS` or `*_OPTIONS` variable. It masks every value it can read, also one
+in a condition, a loop or a function, one set again later, and one not
+exported, which `MAVEN_OPTS` may hold. A line that may give a variable with
+such a name, or one the JVM reads options from, a value jvmup does not know
+(`export REPO_PASSWORD=$(pass x)`, `read`) gets the warning when the variable
+may reach Maven: the environment already holds it, or the files may export it.
+A line that may set any variable (`eval`, a sourced file jvmup does not read)
+has the warning about `MAVEN_OPTS` above, which says that it may be another
+variable; none when later lines set `MAVEN_OPTS`, `MAVEN_ARGS` and
+`MAVEN_DEBUG_OPTS`. In the batch files every value a `set` in the file gives
+such a variable is masked, and the warning is the one of the file (checked with
+Maven 3.9.16 and 3.10.3, whose messages printed `${env.REPO_PASSWORD}` and
+`${repo.password}`; which lines export a value, with macOS's `sh`, `dash` and
+bash 5).
 
 The Windows batch rc files get warnings too, and when in doubt jvmup
 warns. A file is unsure when it has any line jvmup is not certain of (see
@@ -2084,7 +2135,7 @@ jvmup does too:
   without the credentials with a file: what it has only for them is not
   found by the build either. So does jvmup for the other credentials a
   tool holds for a 401 that asks for Basic: those of the native transport
-  in Maven 3.9 and 3.10, of Leiningen, the Clojure CLI, JBang and Kotlin
+  in Maven 3.9 and later, of Leiningen, the Clojure CLI, JBang and Kotlin
   scripts, a URL's userinfo for Gradle, and `~/.netrc` for Bazel's
   resolvers. With Wagon,
   `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
@@ -2095,7 +2146,8 @@ jvmup does too:
   charset of the repository's and the proxy's credentials and of
   userinfo. Maven 3.10 ignores the 3.9 name. A charset other than UTF-8,
   ISO-8859-1 and US-ASCII (and their Java aliases) is not followed.
-* `preemptiveAuth` (the same two names) sends the repository's
+* `preemptiveAuth` (the same two names; Maven 4 reads the 3.10 one,
+  observed with 4.0.0-rc-7 and rc-6) sends the repository's
   credentials with the first request as US-ASCII, whatever
   `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
   (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
@@ -2138,7 +2190,10 @@ A 401 or 403 says what happened, never the secret:
 Credentials are only sent over the connection to that repository. On a
 redirect to another host, port or scheme they are dropped, headers from
 `<httpHeaders>` included, as Maven 3.10.3 drops those (Maven 3.8, through
-Wagon, sends them on to the other host; jvmup does not follow that). A
+Wagon, sends them on to the other host; jvmup does not follow that).
+Maven 3.9.11, Leiningen 2.13.1 and the Clojure CLI 1.12.8.1686 also send a
+`settings.xml` server's or configured username and password to another port
+of the same host name (observed); jvmup does not follow that either. A
 coursier entry with `pass-on-redirect=true` is passed on (to HTTPS, or to
 HTTP when `https-only=false`), and a coursier entry that matches the new
 host is used there, as coursier does.
@@ -2189,8 +2244,8 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
 * coursier never sends the userinfo of a `Location`, not even after a 401
   (observed with scala-cli 1.20.0), and neither does jvmup for these tools.
 * Maven and Gradle (Apache HttpClient) send it only when a request to the
-  scheme, host and port that `Location` names went without credentials (for
-  Maven also with the repository's own, see below) and got a 401 that asks
+  scheme, host and port that `Location` names went without credentials, or
+  with the repository's own, and got a 401 that asks
   for Basic authentication: the user and password
   percent-decoded, a user alone as `user:null`, in the charset the tool
   sends Basic authentication in, a password without a user as `:password`;
@@ -2199,12 +2254,19 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
   `Negotiate, Basic realm="r"` in one field asks for none) (observed with
   Maven 3.8.8 and 3.10.3 and Gradle 9.9.4 against a local server), and so
   does jvmup. The repository's credentials, once sent, go on with a
-  redirect to the same host and port, and that userinfo then waits; to
-  another host they do not go, and the userinfo answers that host's 401,
-  and so on along a chain of such redirects. jvmup does the same for
-  Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver
-  Ant Tasks and the gradle resolver of rules_jvm_external, over the same
-  client (not measured).
+  redirect to the same host and port, and that userinfo answers a 401 to
+  them there; to another host they do not go, and the userinfo answers that
+  host's 401, and so on along a chain of such redirects. So it is for
+  Leiningen, the Clojure CLI and JBang too, for configured credentials and
+  for the user and password of the repository's URL (observed with Maven
+  3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7, Gradle 9.9.4, Leiningen 2.13.1, the
+  Clojure CLI 1.12.8.1686 and JBang 0.145.0), and jvmup does the same, also
+  for Kotlin scripts, over the same client (not measured). Gradle does not
+  for a repository whose `authentication { }` has a `BasicAuthentication`:
+  a 401 to its credentials is final there (observed), for jvmup too. For the
+  Maven Resolver Ant Tasks and the gradle resolver of rules_jvm_external
+  (not measured), jvmup sends that userinfo only after a 401 to a request
+  without credentials.
 * Ivy, over the JDK or Apache HttpClient, and the JDK's clients never send
   it, not even after a 401 (observed with Ivy 2.6.0 and the HttpClient and
   HttpURLConnection of the JDK 21), and neither does jvmup for these, for
@@ -2215,12 +2277,15 @@ Within one build, what that userinfo gave stays, and
 jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
 and Gradle 9.9.4 against a local server):
 
-* Maven 3.9 and 3.10 (the native transport): once that userinfo was
+* Maven 3.9, 3.10 and 4 (the native transport; observed with 4.0.0-rc-7
+  too, which does all of this as 3.10; before rc-6 as 3.9, observed with
+  rc-5 and `maven.resolver.transport=apache`): once that userinfo was
   accepted at a scheme, host and port (an answer other than 401), a later
   redirect whose `Location` has userinfo for it sends that userinfo with
   the first request, without waiting for the 401; Maven 3.9 does this for
-  the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
-  it forgets the host, and whatever the answer, it is reported as the
+  the whole build, Maven 3.10 per repository (its ID and URL). After a 401
+  to it Maven 3.10 forgets the host, Maven 3.9 does not (observed with
+  3.9.11), and whatever the answer, it is reported as the
   answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
   nothing there. The repository's own credentials fill this cache too:
   Maven sends them after the repository's 401, or at once with
@@ -2232,29 +2297,49 @@ and Gradle 9.9.4 against a local server):
   and 3.10.3). In the lookup where they were accepted after the
   repository's 401, they stay on such a redirect, and the userinfo
   answers a 401 to them there (observed with Maven 3.8.8 too, over
-  Wagon). jvmup does the same for a server's username and password, with
-  one difference: Maven 3.10 forgets the host when the repository refuses
+  Wagon). jvmup does the same for a server's username and password and for
+  those of the repository's URL, with one difference: Maven 3.10 forgets the host when the repository refuses
   that userinfo for the file's checksum, which jvmup does not ask for, so
-  for 3.10 jvmup always lets them go first on such a redirect. A 401 to
-  them forgets the host.
+  for 3.10 jvmup always lets them go first on such a redirect. In Maven
+  3.10 a 401 to them forgets the host too.
 * When the redirect of a repository that asked for nothing gets a 401 at
   the repository's own scheme, host and port, Maven 3.8 and 3.9 answer it
-  with the `Location`'s userinfo, Maven 3.10 with the repository's own
-  credentials, if it has any, and none sends the other ones after a second
-  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2 and 3.10.3); so does
-  jvmup. `JVMUP_REPO_<ID>_*`, which Maven does not know, go with the first
+  with the `Location`'s userinfo, as does Maven 4 up to rc-6 (its native
+  transport), and Maven 3.10, Maven 4 from rc-7 and JBang with the
+  repository's own credentials, if a `settings.xml` server has any, and with
+  the `Location`'s userinfo if they are those of the repository's URL, and
+  none sends the other ones after a second
+  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2, 3.10.3, 4.0.0-rc-7, rc-6
+  and rc-5, and JBang 0.145.0); so does
+  jvmup. `JVMUP_REPO_<ID>_*`, which no tool knows, go with the first
   request: they fill the cache only with `preemptiveAuth`, and stay on a
-  redirect to the same host, whose userinfo then does not go. An
+  redirect to the same host, whose userinfo answers a 401 to them there, as
+  for the tool's own credentials (in Maven 3.9, once such userinfo was
+  accepted there, it goes at once in their place). An
   `Authorization` header the repository configures stays on every such
   request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
   a redirect without userinfo and for the repository's own requests to
-  that host. It never goes before the 401. jvmup does the same for the
-  gradle resolver of rules_jvm_external (not measured).
-* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing,
-  and neither does jvmup for the other tools (Maven 4 is not measured).
+  that host; when the repository's URL has a user and password, those answer
+  its own 401 instead, and one at that scheme, host and port after a
+  redirect without userinfo (observed). It never goes before the 401, but to a
+  repository with `credentials` on whose own scheme, host and port it was
+  accepted: Gradle then sends it there in their place, and fails on the 401
+  (observed), while jvmup goes on with `credentials` that were accepted. The
+  gradle resolver of rules_jvm_external is read as Gradle (not measured).
+* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing.
+  With `usePreemptive` for the server, its username and password go with the
+  first request, and a redirect to the same host whose `Location` has
+  userinfo sends that userinfo in their place, with the next redirect there
+  too; a 401 to it is final, and another host or port waits for its 401
+  (observed with 3.8.8 and with 3.9.11 over Wagon). So does jvmup.
+* For the other tools jvmup keeps nothing. Leiningen keeps nothing either
+  (observed). The Clojure CLI, once its credentials were accepted, sends the
+  userinfo at once in their place on a redirect to the same host (observed);
+  jvmup sends them first and the userinfo after a 401, which finds the same
+  files unless the `Location`'s userinfo is wrong.
 
 jvmup looks files up in parallel, so which lookup meets such a host first
 can differ from the build's order. Either way the userinfo is masked in
@@ -2325,8 +2410,8 @@ server):
   does.
 * The other tools (bld, Amper, Buck2, and Please, which is written in Go)
   are not measured: jvmup reads the `Location` as Go's net/http does (the
-  first field, RFC 3986). Maven 4's native transport is not measured
-  either: jvmup reads its `Location` as Maven 3.10's Apache HttpClient
+  first field, RFC 3986). How Maven 4's native transport reads a `Location`
+  is not measured either: jvmup reads it as Maven 3.10's Apache HttpClient
   does, and its JDK transport's (4.0.0-alpha-9 to rc-5) as the JDK's
   HttpClient does.
 
@@ -2338,7 +2423,10 @@ on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
 
 How many redirects a lookup follows is the tool's; the next one fails
-it, as it fails the build:
+it, as it fails the build. Apache HttpClient counts the redirects before
+and after a 401 it answers together, and compares where they go for the
+circular check, and so does jvmup (observed with Maven 3.8.8, 3.9.11,
+3.10.3 and 4.0.0-rc-7, Gradle 9.9.4 and Leiningen 2.13.1):
 
 | Tool | Redirects followed |
 |---|---|
@@ -2498,7 +2586,7 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; a `settings.xml` server for the repository wins (in 4.0.0-rc-6 and rc-5 the URL's does; jvmup sends the server's) |
 | Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are, after the 401; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
@@ -2517,8 +2605,8 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
-Leiningen, the Clojure CLI, JBang, Gradle, and Maven 3.9 and 3.10 without
-`preemptiveAuth`, send the userinfo after a 401
+Leiningen, the Clojure CLI, JBang, Gradle, and the native transport of
+Maven 3.9 and later without `preemptiveAuth`, send the userinfo after a 401
 whose `WWW-Authenticate` header starts with `Basic` and white space, as
 Apache HttpClient 4.5 reads it (also a Basic challenge without its end
 quote, not `Negotiate, Basic realm="x"` in one header), and only to the
@@ -2712,6 +2800,8 @@ they are). It reads them before the build tool runs:
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
+* for Maven, those of the variables its rc files set, by the same rules
+  ([MAVEN_ARGS](#4-maven-settingsxml-servers));
 * of every one of these credentials that has a user and no password (a
   `settings.xml` server or proxy with an empty `<password>`, an inline
   coursier `host user:`, an empty `.password` in `credentials.properties`,
@@ -2720,10 +2810,13 @@ they are). It reads them before the build tool runs:
   ordinary word (`jenkins`, `corp-deployer`: lower-case letters only, in
   parts joined by `.`, `-` or `_`) and no other secret has the same value,
   it stays in the coordinates and versions of the report and the exported
-  model (`io.jenkins.plugins:workflow-api`), and is masked everywhere else:
-  in URLs, messages, the build tool's output, module names and repository
-  names. A user with a digit or an upper-case letter may be a token, and is
-  masked in coordinates too;
+  model (`io.jenkins.plugins:workflow-api`), and in the IDs, URLs and content
+  filters of the exported model's repositories, its `root` and the files of
+  its declarations, so that `jvmup check --model` finds them (not in the
+  query of a URL, a URL with an `@`, or right before the `@` of a path). It
+  is masked everywhere else: in messages, the build tool's output, module
+  names, and the repository names and URLs of a report. A user with a digit
+  or an upper-case letter may be a token, and is masked in coordinates too;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,
   which sbt adds to every project, and of the files that
@@ -3373,61 +3466,69 @@ With a proxy it can use, jvmup takes the one the build tool would:
     (lower case; Windows ignores the case of variable names), for `http`
     and `https` repositories alike, and jvmup does the same:
     `https_proxy`, `HTTPS_PROXY` and `HTTP_PROXY` are not read for a
-    Leiningen build. Leiningen reads the value with `java.net.URL`, again
-    with `http://` in front when that fails (a value without a scheme,
-    `proxy.example.com:3128`), and keeps its host and port; the port is 80
-    when none is given, whatever the scheme, and the proxy is always
-    spoken to in plain HTTP. The user and password are taken as written,
-    without percent-decoding, split at every `:`: the user before the
-    first, the password up to the second (`u:p:q` sends `u:p`), and a user
-    without a password sends `null` as the password. They go in
-    ISO-8859-1 (`€` as `?`) only in answer to a 407, again on each new
-    connection (Leiningen opened one for every request). The hosts that go direct come from `http_no_proxy`, else from
-    `no_proxy`, split at `,` with `*` put before each entry (so
-    `example.com` also covers `repo.example.com`, and an empty entry
-    covers every host); the list is split at `|`, `*` matches any text and
-    the whole host must match, case ignored. Nothing is trimmed: in
-    `a, b` the second entry is ` b`, which no host matches. A value
-    Leiningen cannot read stops it before it resolves anything, whatever
-    the repository's host, and jvmup then fails every lookup: an
-    `http_proxy` that is no URL even with `http://` in front
-    (`proxy.example.com:abc`), or a host entry such as `(` that is no
-    regular expression. Each entry is a Java regular expression, and
-    Leiningen also reads what Go's `regexp` cannot: lookaround,
-    backreferences, possessive quantifiers (observed: `(?=repo)…`,
-    `r(e)p(o).cl\2jars.org` and `…or?+g` sent those hosts direct).
-    jvmup fails every lookup for an entry Java rejects as far as it can
-    tell without Java: parentheses or brackets that do not close (Java's
-    classes nest), a stray `)`, a trailing backslash, an escape Java
-    gives no meaning (`\i`) or that lacks what must follow it (`\x4`),
-    and a `{` that is no `{n}`, `{n,}` or `{n,m}` with n up to m (`{x}`,
-    `a{`, `a{2,1}`; observed: `{x}` and `a{` stop Leiningen with "Illegal
-    repetition"; the rest checked with JDK 21's `java.util.regex`). Any
-    other entry Go cannot read matches no host, so the hosts it may name
-    go through the proxy, and a warning names it: Leiningen may send them
-    direct, or stop if Java cannot read it either (`\p{Foo}`). jvmup sends
-    no repository credentials on that guess: while such an entry is set, a
-    lookup of a plain `http` repository that would send its credentials
-    through the proxy fails and names the entry; lookups without
-    credentials, and `https` ones, whose credentials only the repository
-    sees, go on. These messages quote an entry only when the whole list has
-    no `@`, `%`, `/`, `:` or `=` (but `(?:`, `(?=` and `(?<=`); any other
-    list may hold a user and password, so they give the entry's place in
-    it. In an
-    `http_proxy` whose user or password holds a `/`, `?` or `#`, Leiningen
-    takes what stands before that character for the host and port
-    (`http://user/x:pw@proxy.example`): jvmup sends nothing through such a
-    proxy, and its error leaves the value out. A proxy Leiningen cannot
-    connect to (two `@`, a `file:` URL, port 0 or out of range) fails only
-    the lookups that go through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
-    through a logging proxy, and read in `leiningen.core.classpath` and
-    maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
-    Clojure CLI take `-DsocksProxyHost` as JBang does, also to
-    `http_proxy`'s proxy, from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-    then the variable their script puts on `java`'s command line unquoted
-    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI),
-    then `_JAVA_OPTIONS` (observed with the `lein` script of 2.13.1 and the
-    `clojure` script of 1.12.8.1686 through a logging SOCKS proxy).
+    Leiningen build. All of this was observed with Leiningen 2.13.1 through
+    a logging proxy, and read in `leiningen.core.classpath` and
+    maven-resolver 1.9.25's `DefaultProxySelector`:
+    * **Host and port.** Leiningen reads the value with `java.net.URL`,
+      again with `http://` in front when that fails (a value without a
+      scheme, `proxy.example.com:3128`), and keeps its host and port; the
+      port is 80 when none is given, whatever the scheme, and the proxy is
+      always spoken to in plain HTTP.
+    * **User and password.** They are taken as written, without
+      percent-decoding, split at every `:`: the user before the first, the
+      password up to the second (`u:p:q` sends `u:p`), and a user without a
+      password sends `null` as the password. They go in ISO-8859-1 (`€` as
+      `?`) only in answer to a 407, again on each new connection (Leiningen
+      opened one for every request).
+    * **A `/`, `?` or `#` in the user or password.** Leiningen takes what
+      stands before that character for the host and port
+      (`http://user/x:pw@proxy.example`): jvmup sends nothing through such
+      a proxy, and its error leaves the value out.
+    * **Hosts that go direct.** They come from `http_no_proxy`, else from
+      `no_proxy`, split at `,` with `*` put before each entry (so
+      `example.com` also covers `repo.example.com`, and an empty entry
+      covers every host); the list is split at `|`, `*` matches any text
+      and the whole host must match, case ignored. Nothing is trimmed: in
+      `a, b` the second entry is ` b`, which no host matches.
+    * **Values that stop Leiningen.** A value it cannot read stops it before
+      it resolves anything, whatever the repository's host, and jvmup then
+      fails every lookup: an `http_proxy` that is no URL even with
+      `http://` in front (`proxy.example.com:abc`), or a host entry such as
+      `(` that is no regular expression.
+    * **Host entries are Java regular expressions.** Leiningen also reads
+      what Go's `regexp` cannot: lookaround, backreferences, possessive
+      quantifiers (observed: `(?=repo)…`, `r(e)p(o).cl\2jars.org` and
+      `…or?+g` sent those hosts direct). jvmup fails every lookup for an
+      entry Java rejects as far as it can tell without Java: parentheses or
+      brackets that do not close (Java's classes nest), a stray `)`, a
+      trailing backslash, an escape Java gives no meaning (`\i`) or that
+      lacks what must follow it (`\x4`), and a `{` that is no `{n}`, `{n,}`
+      or `{n,m}` with n up to m (`{x}`, `a{`, `a{2,1}`; observed: `{x}` and
+      `a{` stop Leiningen with "Illegal repetition"; the rest checked with
+      JDK 21's `java.util.regex`).
+    * **Entries jvmup cannot read.** Any other entry Go cannot read matches
+      no host, so the hosts it may name go through the proxy, and a warning
+      names it: Leiningen may send them direct, or stop if Java cannot read
+      it either (`\p{Foo}`). jvmup sends no repository credentials on that
+      guess: while such an entry is set, a lookup of a plain `http`
+      repository that would send its credentials through the proxy fails
+      and names the entry; lookups without credentials, and `https` ones,
+      whose credentials only the repository sees, go on.
+    * **What the messages quote.** An entry is quoted only when the whole
+      list has no `@`, `%`, `/`, `:` or `=` (but `(?:`, `(?=` and `(?<=`);
+      any other list may hold a user and password, so the messages give the
+      entry's place in it.
+    * **A proxy Leiningen cannot connect to** (two `@`, a `file:` URL, port
+      0 or out of range) fails only the lookups that go through it; hosts
+      that go direct are still asked.
+
+    Leiningen and the Clojure CLI take `-DsocksProxyHost` as JBang does,
+    also to `http_proxy`'s proxy, from `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS`, then the variable their script puts on `java`'s
+    command line unquoted (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS`
+    for the Clojure CLI), then `_JAVA_OPTIONS` (observed with the `lein`
+    script of 2.13.1 and the `clojure` script of 1.12.8.1686 through a
+    logging SOCKS proxy).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -3511,14 +3612,15 @@ Proxy credentials:
   * Mill (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and
     UTF-8 once the proxy's 407 challenge asks for `charset="UTF-8"` (of
     several Basic challenges, the last one, as `HttpURLConnection` keeps
-    it). The JDK answers each 407 in that 407's charset and keeps it for
-    the next requests: after a 407 for UTF-8, a later 407 that names no
-    charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
-    `HttpURLConnection` and `HttpClient`, through a logging proxy). For
-    Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to credentials
-    it sent once more only when that 407's charset changes their bytes,
-    never the same bytes twice in a row, where the tools repeat them while
-    the proxy keeps refusing.
+    it):
+    * The JDK answers each 407 in that 407's charset and keeps it for the
+      next requests: after a 407 for UTF-8, a later 407 that names no
+      charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
+      `HttpURLConnection` and `HttpClient`, through a logging proxy).
+    * For Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to
+      credentials it sent once more only when that 407's charset changes
+      their bytes, never the same bytes twice in a row, where the tools
+      repeat them while the proxy keeps refusing.
 
   Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or
   `HTTP_PROXY` are jvmup's own and go as UTF-8; Leiningen's `http_proxy`
@@ -4800,9 +4902,8 @@ decision:
   `settings.xml` proxy's wait for a 407. The native transport of these
   versions leaves the query out (observed with rc-5 through `mvn -X` and
   a logging server: `http://host/m2?x=1` read as `/m2/g/a/...`, with
-  Basic from the first request after Maven's own `.meta/prefixes.txt`,
-  as jvmup sends it). The proxies follow the transport that reads the
-  repository: for the native transport no JVM proxy unless
+  Basic after a 401, which Maven's own `.meta/prefixes.txt` gets first).
+  The proxies follow the transport that reads the repository: for the native transport no JVM proxy unless
   `useSystemProperties` asks for one, `-DsocksProxyHost`, and a
   `settings.xml` proxy's Basic credentials after its 407 on an https
   tunnel too (observed with rc-5 on JDK 21 through a logging proxy). A

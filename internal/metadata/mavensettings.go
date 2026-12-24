@@ -915,7 +915,15 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 	// MAVEN_CONFIG from them.
 	if e.base != nil {
 		launcher := mavenLauncher(dir, l, e)
-		e.getenv = mavenrcGetenvOf(e.base, e.goos, launcher)
+		lookup := e.lookupEnv
+		if lookup == nil {
+			base := e.base
+			lookup = func(name string) (string, bool) {
+				v := base(name)
+				return v, v != ""
+			}
+		}
+		e.getenv = mavenrcGetenvOf(lookup, e.goos, launcher)
 		if e.lookupEnv != nil {
 			e.lookup = mavenrcLookupOf(e.lookupEnv, e.goos, launcher)
 		}
@@ -923,20 +931,12 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 			// The wrapper's mvnw sources them too (maven-wrapper 3.3.2), and
 			// mvn.cmd and mvnw.cmd call the batch files: the lines jvmup
 			// does not read (MavenUnmaskedSecrets, #188).
-			rc := readMavenrcOf(e.base, e.goos, launcher)
+			rc := readMavenrcOf(lookup, e.goos, launcher)
 			e.rc = &rc
 		}
 		if e.goos != "windows" && !e.config {
-			lookup := e.lookupEnv
-			if lookup == nil {
-				base := e.base
-				lookup = func(name string) (string, bool) {
-					v := base(name)
-					return v, v != ""
-				}
-			}
-			e.shell = mavenrcShellOf(e.base, lookup, e.goos, launcher)
-			rc := readMavenrcOf(e.base, e.goos, launcher)
+			e.shell = mavenrcShellOf(lookup, e.goos, launcher)
+			rc := readMavenrcOf(lookup, e.goos, launcher)
 			e.rc = &rc
 			script := launcher
 			if script == "" {
@@ -956,7 +956,7 @@ func (e mavenEnv) forBuild(dir string, l MavenLauncher) mavenEnv {
 
 // defaultMavenEnv is the environment of the Maven that runs: its rc files
 // (readMavenrc) over the process environment.
-var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.Getenv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv,
+var defaultMavenEnv = mavenEnv{getenv: mavenrcGetenv(os.LookupEnv, runtime.GOOS), lookPath: exec.LookPath, goos: runtime.GOOS, base: os.Getenv, lookupEnv: os.LookupEnv,
 	lookup: mavenrcLookupOf(os.LookupEnv, runtime.GOOS, "")}
 
 // mavenHomeOf is the Maven installation of the build that opts describe,

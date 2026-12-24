@@ -341,7 +341,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		var b bytes.Buffer
 		enc := json.NewEncoder(&b)
 		enc.SetIndent("", "  ")
-		err := enc.Encode(report.MarkProject(p))
+		err := enc.Encode(report.MarkExport(p))
 		if err == nil {
 			_, err = io.WriteString(stdout, redact.Shown(string(redact.JSON(b.Bytes()))))
 		}
