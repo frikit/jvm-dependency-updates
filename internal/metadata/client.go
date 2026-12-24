@@ -1560,8 +1560,15 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		// asks for Basic authentication, with a DigestAuthentication alone
 		// too.
 		preemptive := c.opts.Tool == "gradle" && cred.build && cred.sends() && !cred.afterBasic
+		headers := cred.headers
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic && !preemptive
+		if w.maven != nil && w.userinfoFirst {
+			// The server's <httpHeaders> still go, from the first request on
+			// (observed with Maven 4.0.0-alpha-9, rc-5 and rc-6 over the
+			// native transport, also for a server without a username) (#230).
+			cred.headers, cred.headersFirst = headers, true
+		}
 	}
 	// Only the tool's own credentials wait: a settings.xml server's and
 	// those the build holds (Leiningen's :username and :password). jvmup's
