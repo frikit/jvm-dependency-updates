@@ -286,15 +286,21 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 	if err := os.WriteFile(unknown, []byte(strings.Replace(script, "echo 'Apache Maven 3.9.9'; exit 0", "exit 1", 1)), 0o700); err != nil {
 		t.Fatal(err)
 	}
+	// dash, the sh of many Linux systems, refuses an array element.
+	bash := filepath.Join(bin, "mvn-bash")
+	if err := os.WriteFile(bash, []byte(strings.Replace(script, "#!/bin/sh", "#!/bin/bash", 1)), 0o700); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		rc   string
 		warn bool
+		bash bool
 	}{
 		{rc: ": ${MAVEN_OPTS:=-Drepo.password=s3cret-216}\n"},
 		{rc: ": \"${MAVEN_OPTS=-Drepo.password=s3cret-216}\"\n"},
 		{rc: "N=MAVEN_OPTS\nexport $N=-Drepo.password=s3cret-216\n", warn: true},
 		{rc: "export \"MAVEN_OPTS=-Drepo.password=s3cret-216\"\n"},
-		{rc: ": ${MAVEN_OPTS[0]:=-Drepo.password=s3cret-216}\n"},
+		{rc: ": ${MAVEN_OPTS[0]:=-Drepo.password=s3cret-216}\n", bash: true},
 		{rc: "export \\\n$N=-Drepo.password=s3cret-216\n", warn: true},
 	} {
 		e2eHome(t, map[string]string{".mavenrc": tc.rc})
@@ -302,6 +308,9 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 		unsetenv(t, "MAVEN_SKIP_RC")
 		for _, args := range [][]string{{"export", "--command", mvn}, {"check", "--command", mvn}, {"check", "--format", "json", "--command", mvn},
 			{"export", "--command", unknown}, {"check", "--command", unknown}} {
+			if tc.bash {
+				args[len(args)-1] = bash
+			}
 			r := cli(t, append(args, dir)...)
 			all := r.stdout + r.stderr
 			if warned := strings.Contains(all, "jvmup cannot mask its value in Maven's output"); warned != tc.warn {

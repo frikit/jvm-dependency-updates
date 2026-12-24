@@ -1892,15 +1892,34 @@ func shellGoesOn(line string) (slash, quote bool) {
 	return false, false
 }
 
-// shellIFS finds where a word IFS= may start.
-var shellIFS = regexp.MustCompile(`(?:^|[\s;&|({])IFS=`)
+// shellIFS finds where a word IFS= or IFS+= may start.
+var shellIFS = regexp.MustCompile(`(?:^|[\s;&|({])IFS\+?=`)
+
+// shellNamesIFS finds IFS among the words of a command that sets the
+// variables it names, quoted or not: export "IFS=,", read IFS.
+var shellNamesIFS = regexp.MustCompile(`(?:^|[\s;&|({])(?:export|readonly|declare|typeset|local|read)(?:\s[^;&|]*?)?[\s"'\\]IFS(?:\+?=|["'\s;&|)}]|$)`)
+
+// shellSpecialBuiltins are the commands after which sh and dash keep the
+// assignments before them on the line (POSIX; bash does not).
+var shellSpecialBuiltins = map[string]bool{":": true, ".": true, "break": true, "continue": true, "eval": true, "exec": true, "exit": true, "export": true,
+	"readonly": true, "return": true, "set": true, "shift": true, "times": true, "trap": true, "unset": true}
 
 // shellSetsIFS reports whether line sets IFS for the lines after it, not for
 // one command only (IFS= read -r l).
 func shellSetsIFS(line string) bool {
+	if shellNamesIFS.MatchString(line) {
+		return true
+	}
 	for _, m := range shellIFS.FindAllStringIndex(line, -1) {
 		rest := line[m[1]:]
-		if rest = strings.TrimLeft(rest[shellWordLen(rest):], " \t"); rest == "" || strings.IndexByte("\n;&|)}#", rest[0]) >= 0 {
+		for {
+			rest = strings.TrimLeft(rest[shellWordLen(rest):], " \t")
+			// Another assignment (IFS=, X=1) is no command yet.
+			if !shellAssignmentWord.MatchString(rest) {
+				break
+			}
+		}
+		if rest == "" || strings.IndexByte("\n;&|)}#", rest[0]) >= 0 || shellSpecialBuiltins[rest[:shellWordLen(rest)]] {
 			return true
 		}
 	}

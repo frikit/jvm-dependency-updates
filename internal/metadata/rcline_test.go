@@ -598,6 +598,20 @@ func TestMavenUnmaskedSecretsIFS(t *testing.T) {
 		"while IFS= read -r l; do :; done <f\nMAVEN_OPTS=-Drepo.password=s3cret\n": "",
 		"IFS=, read A B <f\nMAVEN_OPTS=-Drepo.password=s3cret\n":                   "",
 		"IFS=:\nMAVEN_OPTS=-Xmx1g\n":                                               "",
+		// Other words on the line, and other ways to set it.
+		"IFS=, X=1\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n":        "1 sets IFS,",
+		"IFS=, MAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n":             "1 sets IFS,",
+		"X=1 IFS=, Y=\"a b\" # c\nMAVEN_OPTS=-Drepo.password=s3cret\n": "1 sets IFS,",
+		"IFS+=,\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n":           "1 sets IFS,",
+		"IFS=, :\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n":          "1 sets IFS,",
+		"IFS=, export X=1\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n": "1 sets IFS,",
+		"export \"IFS=,\"\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n": "1 sets IFS,",
+		"export X=1 'IFS=,'\nMAVEN_OPTS=-Drepo.password=s3cret\n":      "1 sets IFS,",
+		"IFS=, X=1 read A B <f\nMAVEN_OPTS=-Drepo.password=s3cret\n":   "",
+		"IFS=, Y=2 true; X=1\nMAVEN_OPTS=-Drepo.password=s3cret\n":     "",
+		"echo \"IFS=,\"\nMAVEN_OPTS=-Drepo.password=s3cret\n":          "",
+		"read IFS <f\nMAVEN_OPTS=-Xmx1g,-Drepo.password=s3cret\n":      "1 sets IFS,",
+		"unset IFS\nMAVEN_OPTS=-Drepo.password=s3cret\n":               "",
 	} {
 		env, _, project := rcEvalEnv(t, "3.9.9", rc, nil)
 		got := env.unmaskedSecrets(project)
