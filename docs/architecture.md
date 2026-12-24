@@ -441,11 +441,15 @@ what their build files read by name.
 
 * Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
   "not in this repository"; other HTTP errors, timeouts and network failures
-  are errors that are reported per repository. One exception: for a build
-  that jvmup reads itself, with the maven resolver of rules_jvm_external
-  7.1 or later, a 403, a 429, the last 3xx of a redirect chain and most
-  other statuses but some 5xx also count as "not in this repository",
-  with a warning, as they do for that resolver
+  are errors that are reported per repository. One exception: for a Bazel
+  build that jvmup reads itself, whose rules_jvm_external is known to be 7.1
+  or later and uses its maven resolver, a 403, a 429, the last 3xx of a
+  redirect chain and most other statuses also count as "not in this
+  repository", with a warning, as they do for that resolver. A 500, 502,
+  503, 504 or 407 stays an error, and so do most 401s: only one whose
+  challenges are all other than Basic, or that asks for Basic when no
+  credentials were sent and `~/.netrc` has no entry for the host, counts as
+  "not in this repository"
   ([retries](repositories-and-credentials.md#retries)). For a build that resolves
   with coursier (sbt, Mill, scala-cli, bleep, Pants, Bazel), an HTTP error
   or a network failure is asked again as the coursier of that tool's

@@ -503,9 +503,9 @@ first request (observed with Maven 3.9.11, 3.10.3, 4.0.0-rc-7 and rc-6, and
 rc-5 with `maven.resolver.transport=apache`, through a logging server).
 Wagon waits for that 401 anew for each file, and so does Maven
 4's JDK transport for each request (see Maven's resolver options and
-[Maven's retries](#maven)). For a Maven whose version jvmup does not
-know, and for 4.0.0-alpha-1 to alpha-8 (which wait as Maven 3.9 does), it
-sends them with the first request. Only the tool's own
+[Maven's retries](#maven)). In two cases jvmup sends them with the first
+request although Maven waits for the 401: when it does not know the version
+of Maven, and for 4.0.0-alpha-1 to alpha-8. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -588,12 +588,22 @@ skipped, not run: a `return` or `exit` in one does not end the file. A
 skipped line that names `MAVEN_OPTS`, `MAVEN_ARGS`, `MAVEN_DEBUG_OPTS`,
 `MAVEN_BASEDIR` or `JAVA_HOME` gets a warning, since Maven may then run with options jvmup did
 not see. In Maven's rc files (not in `~/.antrc`, `ant.conf` or
-`~/.groovy/startup`), a line that only sources a file with `.` by a path
-jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also after a test
-that it exists or can be read: `[ -f ~/.secrets ] && . ~/.secrets`, which
+`~/.groovy/startup`), a line that sources a file with `.` (also written
+`\.`, as nvm's installer does) by a path
+jvmup can tell (`. ~/.secrets`, `. "$HOME/.secrets"`, also with its output
+sent to `/dev/null`, or after a test
+that it exists, can be read or is not empty: `[ -f ~/.secrets ] && . ~/.secrets`, which
 does nothing when the test fails) is read as that file's lines, in its
 place, up to 16 files of at most 1 MiB each; a `return` there ends only
-that file, as in the shell. A path without a `/`, which the shell looks up
+that file, as in the shell. So is a `. FILE` at the end of a line, after
+other commands (`[ -n "$CI" ] && . ~/.secrets`), but as one that may not run.
+jvmup reads some files only to mask the passwords in them, up to 16 more:
+those a line sources in a condition, a loop, a `{ }` group or a function, or
+before other commands (`. ~/.secrets; true`). What such a file sets is not
+used for the lookups, and the line counts as below. So does one whose file
+jvmup is not sure of: the path is made from a variable that an earlier line,
+or the same one, may have changed (`HOME` for `~`), or a redirection to
+another file, which may fail. A path without a `/`, which the shell looks up
 in `PATH`, a relative one, one made from a variable jvmup does not know, a
 file it cannot read, one that is not a regular file (a named pipe passes
 `[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
@@ -2051,7 +2061,7 @@ too, and one that works works.
 | Tool | Basic authentication | Header values | How it was checked |
 |---|---|---|---|
 | Gradle (8.5, 9.9.4) | US-ASCII: every non-ASCII character is `?` | ISO-8859-1; U+0080–U+009F and characters above U+00FF are `?` (Apache HttpCore) | observed on the wire; source (`HttpClientConfigurer`) |
-| Maven 3.9 and later (3.9.11, 3.10.0, 3.10.1, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?`; its `credentialEncoding` when set (below) | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
+| Maven 3.9 and later (3.9.11, 3.10.0, 3.10.1, 3.10.3), and when the version is not known | ISO-8859-1: characters above U+00FF are `?`; its `credentialEncoding` when set; US-ASCII with `preemptiveAuth` before 3.10.3 and in 4.0.0-alpha-9 to rc-7 (below) | as Gradle (observed with 3.10.3) | observed on the wire; source (maven-resolver `credentialEncoding`) |
 | Maven before 3.9 (3.8.8), and Maven 3.9 and later with `-Dmaven.resolver.transport=wagon` (Wagon) | UTF-8 | as Gradle | observed on the wire |
 | JeKa (0.11.79) | UTF-8 | JDK HTTP client: over HTTP/1.1 each non-ASCII character is `?`; over HTTP/2 a character up to U+00FF is its ISO-8859-1 byte; a character above U+00FF fails the request | observed on the wire, over HTTP/1.1 and over TLS with and without HTTP/2 |
 | sbt, Mill, scala-cli, bleep, Pants (coursier) | UTF-8 | UTF-8 | observed on the wire (sbt 1.11.7, scala-cli 1.19.0); source (coursier 2.1.27) |
@@ -2141,18 +2151,22 @@ jvmup does too:
   `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
   request.
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
-  Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10; with
+  Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10 and 4; with
   `.<repository ID>` added for one repository, which wins) sets the
   charset of the repository's and the proxy's credentials and of
   userinfo. Maven 3.10 ignores the 3.9 name. A charset other than UTF-8,
   ISO-8859-1 and US-ASCII (and their Java aliases) is not followed.
-* `preemptiveAuth` (the same two names; Maven 4 reads the 3.10 one,
-  observed with 4.0.0-rc-7 and rc-6) sends the repository's
+* `preemptiveAuth` (the same two names; Maven 4 reads the 3.10 one from
+  4.0.0-alpha-9 on, observed up to rc-7) sends the repository's
   credentials with the first request as US-ASCII, whatever
-  `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
-  (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
-  The proxy's credentials are not affected (observed with 3.9.11, 3.9.16,
-  3.10.0, 3.10.1, 3.10.2 and 3.10.3).
+  `credentialEncoding` says, in Maven 3.9, in 3.10 before 3.10.3 and in
+  4.0.0-alpha-9 to rc-7 (maven-resolver before 2.0.27), so `é` goes as `?`;
+  Maven 3.10.3 keeps `credentialEncoding`, and jvmup takes a Maven 4 after
+  rc-7 to do so too. The proxy's credentials are not affected (observed
+  with 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3; the repository's
+  also with every Maven 4 from 4.0.0-alpha-9 to rc-7, up to rc-5 with
+  `maven.resolver.transport=apache`, as their JDK transport ignores the
+  option).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
@@ -2586,8 +2600,8 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; a `settings.xml` server for the repository wins (in 4.0.0-rc-6 and rc-5 the URL's does; jvmup sends the server's) |
-| Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; a `settings.xml` server for the repository (or for the mirror whose URL it is) wins in Maven 3.10 and in Maven 4 from rc-7, the URL's in 4.0.0-alpha-3 to rc-6, the server's `<httpHeaders>` going with it (observed with each of these versions, with `maven.resolver.transport=apache` for alpha-9 to rc-5; the headers with alpha-9, rc-5 and rc-6); in 3.9 the URL's does too (3.9.0, 3.9.9, 3.9.11, 3.9.16), but jvmup sends the server's |
+| Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401; a `settings.xml` server's go (alpha-9, rc-4, rc-5) |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are, after the 401; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
