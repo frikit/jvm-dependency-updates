@@ -63,7 +63,7 @@ func MarkProject(p *model.Project) *model.Project {
 // reads back, leaves those masked.
 func MarkExport(p *model.Project) *model.Project {
 	out := MarkProject(p)
-	redact.RepositoryText(&out.Root)
+	redact.Path(&out.Root)
 	for i := range out.Modules {
 		m := &out.Modules[i]
 		markSources(m.Dependencies)
@@ -71,6 +71,9 @@ func MarkExport(p *model.Project) *model.Project {
 		for k := range m.CrossBuilds {
 			c := &m.CrossBuilds[k]
 			c.Dependencies = slices.Clone(c.Dependencies)
+			for d := range c.Dependencies {
+				markDependency(&c.Dependencies[d])
+			}
 			markSources(c.Dependencies)
 		}
 		m.Repositories, m.PluginRepositories = markRepositories(m.Repositories), markRepositories(m.PluginRepositories)
@@ -83,7 +86,7 @@ func markSources(deps []model.Dependency) {
 	for i := range deps {
 		if deps[i].Source != nil {
 			s := *deps[i].Source
-			redact.RepositoryText(&s.File)
+			redact.Path(&s.File)
 			deps[i].Source = &s
 		}
 	}
