@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"net/url"
@@ -65,8 +66,9 @@ func RegisterSecrets(opts Options) {
 		// set without exporting them: the -D options as Maven and its JVM
 		// get them (#132, #164, #177). Of a value jvmup does not know,
 		// which MavenUnmaskedSecrets names, the text as written: jvmup may
-		// print it as the value (#164).
-		env.version = opts.ToolVersion
+		// print it as the value (#164). A Maven of no known version may be
+		// one of them (#223).
+		env.version = cmp.Or(opts.ToolVersion, unknownMaven)
 		if env.evalsOpts() {
 			m := env.evalScript(env.getenv("MAVEN_ARGS"), opts.ProjectDir)
 			for _, d := range m.defines() {
@@ -100,12 +102,31 @@ func RegisterSecrets(opts Options) {
 //     JAR-based wrapper) to a value jvmup does not know, for every Maven
 //     (#177).
 //
-// None when the script stops before Maven starts.
+// None when the script stops before Maven starts. For a Maven of no known
+// version ("") they are those of every Maven and those of unknownMaven
+// (#223).
 func MavenUnmaskedSecrets(dir, mavenVersion string, l MavenLauncher) []string {
 	env := defaultMavenEnv.forBuild(dir, l)
 	env.version = mavenVersion
-	return env.unmaskedSecrets(dir)
+	out := env.unmaskedSecrets(dir)
+	if mavenVersion == "" {
+		env.version = unknownMaven
+		for _, w := range env.unmaskedSecrets(dir) {
+			if rest, ok := strings.CutPrefix(w, "the mvn script of Maven "+unknownMaven+" "); ok {
+				w = "jvmup does not know the version of this Maven; if it is " + unknownMaven + ", its mvn script " + rest
+			}
+			if !slices.Contains(out, w) {
+				out = append(out, w)
+			}
+		}
+	}
+	return out
 }
+
+// unknownMaven is the Maven whose reading of the options a Maven of no known
+// version is taken to share, to mask them and to warn: its mvn script runs
+// all of them through eval.
+const unknownMaven = "4.0.0-rc-5"
 
 func (e mavenEnv) unmaskedSecrets(dir string) []string {
 	var out []string
@@ -203,7 +224,29 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		}
 		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives a -D option there a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, %s", s.where, orList(names, "or"), s.why, advice))
 	}
+	if e.rc != nil && e.rc.ifs != "" {
+		// jvmup splits the options at white space only.
+		var names []string
+		for _, n := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "MAVEN_DEBUG_OPTS"} {
+			if (n != "MAVEN_ARGS" || !e.config) && (namesSecret(e.shellValue(n)) ||
+				slices.ContainsFunc(e.rc.sets, func(s rcSet) bool { return slices.Contains(s.names, n) && namesSecret(s.text) })) {
+				names = append(names, n)
+			}
+		}
+		if len(names) > 0 {
+			add(fmt.Sprintf("%s sets IFS, at whose characters the shell then splits %s, where jvmup splits at white space: jvmup may not mask the value of a password or a token there in Maven's output; to have it masked, set IFS in a subshell or for one command only", e.rc.ifs, orList(names, "and")))
+		}
+	}
 	return out
+}
+
+// assignedName finds what stands before an = in options.
+var assignedName = regexp.MustCompile(`([A-Za-z0-9_.-]+)=`)
+
+// namesSecret reports whether text gives a value to an option whose name
+// looks like that of a password or a token.
+func namesSecret(text string) bool {
+	return slices.ContainsFunc(assignedName.FindAllStringSubmatch(text, -1), func(m []string) bool { return redact.SecretName(m[1]) })
 }
 
 // rcFromUnknown is the rcSet.why of a line jvmup reads whose value comes
@@ -224,23 +267,30 @@ func (e mavenEnv) rcSetRisky(s rcSet) bool {
 }
 
 // rcAssigned finds where a line of an rc file assigns a launcher variable
-// (also export NAME=, NAME+=, NAME[0]=); rcAssignments finds ${NAME:=word} too.
-var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)(?:\[[^\]]*\])?\+?=`)
+// (also export NAME=, "NAME=, NAME+=, NAME[0]=): the quote before the name,
+// the name and the +; rcAssignments finds ${NAME:=word} too.
+var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(["']?)(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)(?:\[[^\]]*\])?(\+?)=`)
 
 // rcAssignment is a place where a line of an rc file assigns the launcher
 // variable name: text is what follows NAME=, or the word of ${NAME:=word}
 // or ${NAME=word} when operand is set, quoted when that is in double
-// quotes, open when no } ends it.
+// quotes, open when no } ends it. adds is set for NAME+=, whose value goes
+// on after the one the variable has.
 type rcAssignment struct {
-	name, text            string
-	operand, quoted, open bool
+	name, text                  string
+	operand, quoted, open, adds bool
 }
 
 // rcAssignments returns the places where line assigns a launcher variable.
 func rcAssignments(line string) []rcAssignment {
 	var out []rcAssignment
 	for _, m := range rcAssigned.FindAllStringSubmatchIndex(line, -1) {
-		out = append(out, rcAssignment{name: line[m[2]:m[3]], text: line[m[1]:]})
+		if m[3] > m[2] && shellPrintsOnly(line) {
+			// echo "MAVEN_OPTS=..."
+			continue
+		}
+		// export "NAME=value" is read as NAME="value" (#223).
+		out = append(out, rcAssignment{name: line[m[4]:m[5]], text: line[m[2]:m[3]] + line[m[1]:], adds: m[7] > m[6]})
 	}
 	for _, m := range assignment.FindAllStringSubmatchIndex(line, -1) {
 		if name := line[m[2]:m[3]]; slices.Contains(launcherVariables, name) {
@@ -283,7 +333,11 @@ func inDoubleQuotes(before string) bool {
 func (a rcAssignment) values(lookup func(string) string) (values, reads []string, ok bool) {
 	if !a.operand {
 		v, n, ok := shellWord(a.text, lookup)
-		return []string{v}, shellExpandedNames(a.text[:n]), ok
+		values = []string{v}
+		if a.adds {
+			values = append(values, lookup(a.name)+v)
+		}
+		return values, shellExpandedNames(a.text[:n]), ok
 	}
 	if a.open {
 		return nil, nil, false
@@ -351,6 +405,10 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 				continue
 			}
 		}
+		if a.adds && s.again && strings.TrimLeft(values[0], " \t") == values[0] && values[0] != "" {
+			// It may run more than once, each time adding to the last option.
+			risky = true
+		}
 		if slices.ContainsFunc(reads, func(v string) bool {
 			return !slices.Contains(launcherVariables, v) && (doubtful(v) || s.again && e.rc.setsVariable(v, s.at[v]))
 		}) {
@@ -383,6 +441,11 @@ func (e mavenEnv) rcMaskDefs(s rcSet) [][2]string {
 	var names []string
 	for _, m := range shellReadName.FindAllStringSubmatch(s.text, -1) {
 		names = append(names, m[1])
+	}
+	for _, a := range rcAssignments(s.text) {
+		if a.adds {
+			names = append(names, a.name)
+		}
 	}
 	for _, lookup := range e.rc.lookups(names, s.at, e.baseValue) {
 		for _, a := range rcAssignments(s.text) {

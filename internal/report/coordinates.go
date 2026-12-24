@@ -56,6 +56,40 @@ func MarkProject(p *model.Project) *model.Project {
 	return &out
 }
 
+// MarkExport is MarkProject for the model that jvmup export prints, with the
+// IDs, URLs and content filters of its repositories marked too, so that a
+// check of the model finds them (#223). A report, whose repositories nothing
+// reads back, leaves those masked.
+func MarkExport(p *model.Project) *model.Project {
+	out := MarkProject(p)
+	for i := range out.Modules {
+		m := &out.Modules[i]
+		m.Repositories, m.PluginRepositories = markRepositories(m.Repositories), markRepositories(m.PluginRepositories)
+	}
+	return out
+}
+
+func markRepositories(repos []model.Repository) []model.Repository {
+	out := slices.Clone(repos)
+	for i := range out {
+		redact.RepositoryText(&out[i].ID)
+		redact.RepositoryText(&out[i].URL)
+		if out[i].Content == nil {
+			continue
+		}
+		c := *out[i].Content
+		for _, rules := range []*[]model.ContentRule{&c.Include, &c.Exclude, &c.Versioned} {
+			*rules = slices.Clone(*rules)
+			for k := range *rules {
+				redact.RepositoryText(&(*rules)[k].Group)
+				redact.RepositoryText(&(*rules)[k].Artifact)
+			}
+		}
+		out[i].Content = &c
+	}
+	return out
+}
+
 func markDependency(d *model.Dependency) {
 	redact.Coordinate(&d.Group, &d.Artifact, &d.Name)
 	redact.Coordinate(&d.Version)

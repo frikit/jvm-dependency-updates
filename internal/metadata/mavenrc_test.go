@@ -117,7 +117,7 @@ func TestReadMavenrc(t *testing.T) {
 			if goos == "" {
 				goos = "linux"
 			}
-			rc := readMavenrc(env(vars), goos)
+			rc := readMavenrc(lookupEnv(vars), goos)
 			if len(rc.vars) != len(tc.want) {
 				t.Errorf("vars %q, want %q", rc.vars, tc.want)
 			}
@@ -135,7 +135,7 @@ func TestReadMavenrc(t *testing.T) {
 				}
 			}
 			// MAVEN_OPTS, MAVEN_ARGS and JAVA_HOME reach Maven's reading.
-			get := mavenrcGetenv(env(vars), goos)
+			get := mavenrcGetenv(lookupEnv(vars), goos)
 			for _, k := range []string{"MAVEN_OPTS", "MAVEN_ARGS", "JAVA_HOME"} {
 				want, ok := tc.want[k]
 				if !ok {
@@ -223,7 +223,7 @@ func TestMavenrcLookup(t *testing.T) {
 			if got := (result{v, state}); got != tc.want {
 				t.Errorf("version: %+v, want %+v", got, tc.want)
 			}
-			if strings.HasPrefix(tc.name, "an unknown file") && readMavenrcOf(env(vars), goos, "").unknown == "" {
+			if strings.HasPrefix(tc.name, "an unknown file") && readMavenrcOf(lookupEnv(vars), goos, "").unknown == "" {
 				t.Error("the file is not unknown")
 			}
 		})
@@ -379,7 +379,8 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 	mvnw := filepath.Join(dir, "mvnw")
 	writeFiles(t, dir, map[string]string{"mvnw": "#!/bin/sh\nexec java org.apache.maven.wrapper.MavenWrapperMain $MAVEN_CONFIG \"$@\"\n"})
 	writeFiles(t, home, map[string]string{".mavenrc": "MAVEN_CONFIG=\"-s rc.xml\"\nMAVEN_ARGS=\"-s args.xml\"\n"})
-	base := func(k string) string { return map[string]string{"HOME": home}[k] }
+	vars := map[string]string{"HOME": home}
+	base := env(vars)
 	env := mavenEnv{getenv: base, base: base, goos: "linux", lookPath: func(string) (string, error) { return "", errors.New("not found") }}.forBuild(dir, MavenLauncher{})
 	f := mavenSettingsFiles(true, dir, home, env)
 	if f.user != filepath.Join(dir, "rc.xml") || f.userFrom != "MAVEN_CONFIG" {
@@ -388,10 +389,10 @@ func TestMavenrcOfJARWrapper(t *testing.T) {
 	if len(scripts) == 0 || scripts[0] != mvnw {
 		t.Errorf("system rc files of %q, want %q", scripts, mvnw)
 	}
-	if rc := readMavenrcOf(base, "linux", mvnw); !rc.config || !rc.mentions("export MAVEN_CONFIG") || rc.mentions("export MAVEN_ARGS") {
+	if rc := readMavenrcOf(lookupEnv(vars), "linux", mvnw); !rc.config || !rc.mentions("export MAVEN_CONFIG") || rc.mentions("export MAVEN_ARGS") {
 		t.Errorf("the JAR wrapper's rc files: %+v", rc)
 	}
-	if rc := readMavenrcOf(base, "linux", wrapperLauncher); rc.config || rc.mentions("export MAVEN_CONFIG") || !rc.mentions("export MAVEN_ARGS") {
+	if rc := readMavenrcOf(lookupEnv(vars), "linux", wrapperLauncher); rc.config || rc.mentions("export MAVEN_CONFIG") || !rc.mentions("export MAVEN_ARGS") {
 		t.Errorf("bin/mvn's rc files: %+v", rc)
 	}
 	rc := mavenrc{config: true}

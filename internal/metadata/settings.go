@@ -778,7 +778,7 @@ func readSettings(opts Options) (s settings, err error) {
 		if mavenEnv.goos != "windows" {
 			s.pomLookupEnv = mavenEnv.jvmEnv
 		}
-		rc := readMavenrcOf(os.Getenv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
+		rc := readMavenrcOf(os.LookupEnv, runtime.GOOS, mavenLauncher(opts.ProjectDir, launcherOf(opts), defaultMavenEnv))
 		s.warnings = append(s.warnings, rc.warnings...)
 		// An rc file jvmup cannot follow may set any credential scope:
 		// the safe side for credentials is strict (markUnknown).

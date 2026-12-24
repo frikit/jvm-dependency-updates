@@ -530,7 +530,7 @@ func TestMavenCredentialScopeUnknownRC(t *testing.T) {
 			t.Setenv("USERPROFILE", home)
 			t.Setenv("MAVEN_SKIP_RC", "")
 			writeFiles(t, home, map[string]string{".mavenrc": tc.rc, "mavenrc_pre.bat": tc.bat})
-			if rc := readMavenrcOf(os.Getenv, "windows", ""); (rc.unknown != "") != (tc.auth == "") && tc.version != "3.9.11" {
+			if rc := readMavenrcOf(os.LookupEnv, "windows", ""); (rc.unknown != "") != (tc.auth == "") && tc.version != "3.9.11" {
 				t.Errorf("mavenrc_pre.bat unknown %q", rc.unknown)
 			}
 			s := newHeaderServer(t, func(h http.Header) bool { return h.Get("Authorization") != "" })

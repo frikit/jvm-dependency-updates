@@ -110,17 +110,18 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		// reading were taken before the version was known.
 		metadata.RegisterSecrets(metadata.Options{Tool: "maven", ToolVersion: known, HomeDir: home, ProjectDir: root,
 			Build: &model.BuildConfig{MavenHome: launcher.Home, MavenCommand: command}})
-		unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
-		// With -v Maven's output follows on stderr: the warnings come
-		// before it, where they are read before what they warn about
-		// (#177). The model carries them too.
-		if opts.Log != nil {
-			for _, w := range unmasked {
-				fmt.Fprintln(opts.Log, "jvmup: warning:", w)
-				logged[w] = true
-				if opts.Warned != nil {
-					opts.Warned(w)
-				}
+	}
+	// Also for a Maven whose version is not known (#223).
+	unmasked = metadata.MavenUnmaskedSecrets(root, known, launcher)
+	// With -v Maven's output follows on stderr: the warnings come before
+	// it, where they are read before what they warn about (#177). The model
+	// carries them too.
+	if opts.Log != nil {
+		for _, w := range unmasked {
+			fmt.Fprintln(opts.Log, "jvmup: warning:", w)
+			logged[w] = true
+			if opts.Warned != nil {
+				opts.Warned(w)
 			}
 		}
 	}
@@ -429,16 +430,18 @@ func findSettings(root, home, version string, rt *mavenRuntime, command string) 
 func mavenCmd(ctx context.Context, root, command string, settings metadata.MavenSettings, args ...string) *exec.Cmd {
 	all := append([]string{"-q", "-B"}, settings.Args...)
 	cmd := extract.Command(ctx, root, command, append(all, args...)...)
-	if len(settings.Args) > 0 {
-		// A space, not an empty value, when nothing is left of a variable
-		// that had one: an rc file's : ${MAVEN_ARGS:=...} would set an empty
-		// one, which it does not in the user's own Maven, and jvmup reads the
-		// file for that Maven. The launchers of Maven 3.9 and 3.10 make no
-		// argument of it (observed). Without a value of the environment's (an
-		// rc file named the settings) it stays empty, as an rc line that
-		// tests it finds it in the user's Maven (#216).
+	// Without a value in the environment an rc file named the settings, and
+	// sets MAVEN_ARGS for this Maven too: the variable stays as it is, empty
+	// or not set, as an rc line that tells the two apart finds it in the
+	// user's own Maven (#223).
+	if len(settings.Args) > 0 && os.Getenv("MAVEN_ARGS") != "" {
+		// A space, not an empty value, when nothing is left of it: an rc
+		// file's : ${MAVEN_ARGS:=...} would set an empty one, which it does
+		// not in the user's own Maven, and jvmup reads the file for that
+		// Maven. The launchers of Maven 3.9 and 3.10 make no argument of it
+		// (observed) (#216).
 		rest := settings.MavenArgs
-		if rest == "" && os.Getenv("MAVEN_ARGS") != "" {
+		if rest == "" {
 			rest = " "
 		}
 		cmd.Env = append(os.Environ(), "MAVEN_ARGS="+rest)
