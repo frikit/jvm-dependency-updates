@@ -196,8 +196,9 @@ type mavenrc struct {
 	// functions are the functions the files define: a call runs a body
 	// jvmup skipped, also in a file other than the one that defines it.
 	functions map[string]bool
-	// sourced counts the files read through . (readSourced).
-	sourced int
+	// sourced counts the files read through . (readSourced), masked those
+	// read only for their passwords (maskSourced).
+	sourced, masked int
 	// ended is set once a line ends the mvn script (exit, exec of a
 	// command): nothing after it runs, Maven included (#188).
 	ended bool
@@ -585,23 +586,39 @@ func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) m
 		// The mvn script ended before: it sources no later file (#188).
 		// jvmup still masks the values the file gives the launcher
 		// variables, as it did before; masking more does no harm.
-		dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions)}
-		readShellRC(&dead, name, string(data), lookup)
-		for _, s := range dead.sets {
-			s.unreached = true
-			rc.sets = append(rc.sets, s)
-		}
-		for _, s := range dead.secrets {
-			s.unreached = true
-			rc.secrets = append(rc.secrets, s)
-		}
-		for _, n := range launcherVariables {
-			if v, ok := dead.vars[n]; ok && v != rc.vars[n] {
-				rc.sets = append(rc.sets, rcSet{where: name, text: n + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'", unreached: true})
-			}
-		}
+		maskShellRC(&rc, name, string(data), lookup)
 	}
 	return rc
+}
+
+// maskShellRC reads a shell rc file only for the values it may give the
+// variables a password may reach Maven's output from, which jvmup then masks:
+// a file that is not sourced, or that jvmup is not sure is. The variables stay
+// as they are, and its lines get no warning.
+func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
+	dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions),
+		sourced: rc.sourced, masked: rc.masked}
+	readShellRC(&dead, name, text, func(name string) string {
+		if v, ok := dead.vars[name]; ok {
+			return v
+		}
+		return lookup(name)
+	})
+	rc.masked = dead.masked
+	rc.text += dead.text
+	for _, s := range dead.sets {
+		s.unreached = true
+		rc.sets = append(rc.sets, s)
+	}
+	for _, s := range dead.secrets {
+		s.unreached = true
+		rc.secrets = append(rc.secrets, s)
+	}
+	for _, n := range launcherVariables {
+		if v, ok := dead.vars[n]; ok && v != rc.vars[n] {
+			rc.sets = append(rc.sets, rcSet{where: name, text: n + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'", unreached: true})
+		}
+	}
 }
 
 // names are the variables of the rc files that jvmup reads, and whose
@@ -792,7 +809,8 @@ var shellAssignmentWord = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])
 // line that only sources a file with . by a path jvmup can tell
 // (. ~/.secrets, [ -f "$HOME/x" ] && . "$HOME/x"; shellSourced) is read as
 // that file's lines, in its place (#177); another source is such a
-// command. The lines it does not read that may set a launcher's variable
+// command, and the file it names is read for its passwords (maskSourced)
+// (#232). The lines it does not read that may set a launcher's variable
 // are kept in rc.sets (#177).
 func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	if rc.maybe == nil {
@@ -836,7 +854,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	misread := false
 	// tail is the . FILE at the end of line tailOf, read after the rest of it
 	// (shellSourceTail): tailFile, shown as tailName, as known before the rest.
-	tail, tailOf, tailFile, tailName := "", 0, "", ""
+	// tailDoubt is set when the shell expands the name before the assignments
+	// on the line (F=.a . "$HOME/$F") and jvmup does not know it then (#232).
+	tail, tailOf, tailFile, tailName, tailDoubt := "", 0, "", "", false
 	for next := 0; next < len(lines) || tail != ""; {
 		var i int
 		var raw string
@@ -872,7 +892,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			if len(blocks) == 0 || isTail {
 				file, display, doubt, ok = shellSourced(rc, line, lookup)
 				// In a block the line may run at another time, or never.
-				doubt = doubt || len(blocks) > 0
+				doubt = doubt || len(blocks) > 0 || isTail && tailDoubt
 			}
 			// The rest of a tail's line may have changed a variable in the
 			// file's name: F=.b; . "$HOME/$F" reads the new one's file, but
@@ -914,7 +934,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				// so what it sets counts as doubtful, and is masked. So does
 				// any . FILE alone on the last of the lines joined, whatever
 				// is before it.
-				head, last, found := shellSourceTail(line)
+				head, last, own, found := shellSourceTail(line)
 				if !found && more > 0 && !strings.Contains(line, "\n") {
 					last = strings.TrimSpace(lines[next-1])
 					// The \ stays: { with it opens no block here, inside
@@ -923,10 +943,15 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					head += "\\"
 				}
 				if found {
-					if shellSourceLine.MatchString(last) {
+					if _, ok := shellSourceOf(last); ok {
 						line, tail, tailOf = strings.TrimSpace(head), last, next-1
-						tailFile, tailName, _, _ = shellSourced(rc, last, lookup)
+						var doubt, known bool
+						tailFile, tailName, doubt, known = shellSourced(rc, last, lookup)
+						tailDoubt = own && (doubt || !known)
 					}
+				}
+				if !ok {
+					maskSourced(rc, line, inBody(), lookup)
 				}
 			}
 		}
@@ -1892,12 +1917,69 @@ func MavenGetenv(dir string, l MavenLauncher, name string) string {
 	return defaultMavenEnv.forBuild(dir, l).getenv(name)
 }
 
-// shellSourceLine is a line that only sources a file: . FILE, alone or
-// after a test that the file exists or can be read ([ -f FILE ] && . FILE,
+// shellSource is a line that only sources a file, as shellSourceOf reads it:
+// file is its name as written, and test the letter of the test before it of
+// the file tested, "" for none. doubt is set when a redirection may fail,
+// after which the shell does not read the file, or it has more words.
+type shellSource struct {
+	test, tested, file string
+	doubt              bool
+}
+
+// shellSourceTest is a test before a . FILE that the file exists, can be read
+// or is not empty.
+var shellSourceTest = regexp.MustCompile(`^(?:\[\s+-([efrs])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([efrs])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*`)
+
+// shellDot are the ways to write the command . that sources a file: \. is
+// what the installer of nvm writes, past an alias (#232).
+var shellDot = map[string]bool{".": true, `\.`: true, `"."`: true, `'.'`: true}
+
+// shellSourceOf reads a line that only sources a file: . FILE, alone, with
+// redirections, or after a test of the file ([ -f FILE ] && . FILE,
 // test -r FILE && . FILE). Not source FILE: dash, the sh of Debian and
 // Ubuntu, has no source (it says "source: not found" and goes on), so only
-// the shell knows whether the file is read.
-var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?\.\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
+// the shell knows whether the file is read. Nor . FILE &>f, which dash runs
+// in the background.
+func shellSourceOf(line string) (s shellSource, ok bool) {
+	if m := shellSourceTest.FindStringSubmatch(line); m != nil {
+		s.test, s.tested, line = m[1]+m[3], m[2]+m[4], line[len(m[0]):]
+	}
+	dot := false
+	for {
+		line = strings.TrimLeft(line, " \t")
+		if line == "" || line[0] == '#' {
+			break
+		}
+		op := shellRedirection.FindString(line)
+		line = line[len(op):]
+		n := shellWordLen(line)
+		if n == 0 {
+			return s, false
+		}
+		word := line[:n]
+		line = line[n:]
+		switch {
+		case op != "":
+			switch op = strings.TrimRight(op, " \t"); {
+			case strings.HasPrefix(op, "&") || strings.Contains(op, "<<"):
+				return s, false
+			case word == "/dev/null" && op[0] != '{' && !strings.HasSuffix(op, "&"):
+			case (op == "2>&" || op == "1>&" || op == ">&") && (word == "1" || word == "2"):
+			default:
+				s.doubt = true
+			}
+		case !dot:
+			if dot = shellDot[word]; !dot {
+				return s, false
+			}
+		case s.file == "":
+			s.file = word
+		default:
+			s.doubt = true
+		}
+	}
+	return s, s.file != ""
+}
 
 // shellBeforeCommand are the words that may stand before a command and run
 // it in this shell.
@@ -1906,8 +1988,9 @@ var shellBeforeCommand = map[string]bool{"!": true, "time": true, "command": tru
 // shellSourceTail splits a line whose last command is a . FILE, after other
 // commands (&&, ||, ;), or after assignments and redirections of its own,
 // into what is before it and the . FILE (#223). The . in grep . FILE, in
-// quotes or in a comment is no command, and one after a | sets nothing here.
-func shellSourceTail(line string) (head, source string, ok bool) {
+// quotes with more or in a comment is no command, and one after a | sets
+// nothing here. own is set when it has assignments of its own.
+func shellSourceTail(line string) (head, source string, own, ok bool) {
 	dot, args, first, end := -1, 0, true, len(line)
 	for i := 0; i < len(line); {
 		if m := shellRedirection.FindString(line[i:]); m != "" {
@@ -1923,7 +2006,7 @@ func shellSourceTail(line string) (head, source string, ok bool) {
 			end, i = i, len(line)
 			continue
 		case ';', '&', '|', '(', ')':
-			dot, args, first = -1, 0, c == ';' || c == '&'
+			dot, args, first, own = -1, 0, c == ';' || c == '&', false
 			if i++; i < len(line) && line[i] == c {
 				i++
 				first = first || c == '|'
@@ -1932,22 +2015,24 @@ func shellSourceTail(line string) (head, source string, ok bool) {
 		}
 		n := shellWordLen(line[i:])
 		if n == 0 {
-			return "", "", false
+			return "", "", false, false
 		}
 		switch word := line[i : i+n]; {
 		case dot >= 0:
 			args++
-		case first && word == ".":
+		case first && shellDot[word]:
 			dot = i
-		case !shellBeforeCommand[word] && !shellAssignmentWord.MatchString(word):
+		case shellAssignmentWord.MatchString(word):
+			own = own || first
+		case !shellBeforeCommand[word]:
 			first = false
 		}
 		i += n
 	}
-	if dot <= 0 || args != 1 {
-		return "", "", false
+	if dot <= 0 || args == 0 {
+		return "", "", false, false
 	}
-	return strings.TrimSpace(line[:dot]), strings.TrimSpace(line[dot:end]), true
+	return strings.TrimSpace(line[:dot]), strings.TrimSpace(line[dot:end]), own, true
 }
 
 // regularFile reports whether file is one readSourced reads.
@@ -1957,22 +2042,18 @@ func regularFile(file string) bool {
 }
 
 // shellSourced reads a line of an rc file that sources a file (a line
-// shellSourceLine matches): file is the file the shell reads, "" when a
+// shellSourceOf reads): file is the file the shell reads, "" when a
 // test before it fails, so the line does nothing; display the file as
 // written. doubt is set when the name is made from a variable that a line
-// jvmup does not read may have set. ok is false for another line, or one
+// jvmup does not read may have set, or by shellSourceOf. ok is false for another line, or one
 // whose file jvmup cannot tell: a name without a /, which the shell looks up
 // in PATH, or a relative one (#177).
 func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, display string, doubt, ok bool) {
-	m := shellSourceLine.FindStringSubmatch(line)
-	if m == nil {
+	s, ok := shellSourceOf(line)
+	if !ok || s.tested != "" && s.tested != s.file {
 		return "", "", false, false
 	}
-	test, tested := m[1]+m[3], m[2]+m[4]
-	word := m[5]
-	if tested != "" && tested != word {
-		return "", "", false, false
-	}
+	test, word, doubt := s.test, s.file, s.doubt
 	for _, r := range shellReadName.FindAllStringSubmatch(word, -1) {
 		if rc.doubtful(r[1]) {
 			doubt = true
@@ -2007,7 +2088,7 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 			// it: jvmup does not, nor opens it, which may not return (#177).
 			return "", "", false, false
 		}
-		exists := err == nil && info.Mode().IsRegular()
+		exists := err == nil && info.Mode().IsRegular() && (test != "s" || info.Size() > 0)
 		if exists && test == "r" {
 			f, err := os.Open(value)
 			exists = err == nil
@@ -2037,6 +2118,31 @@ func readSourced(rc *mavenrc, display, file string, lookup func(string) string) 
 	rc.sourced++
 	readShellRC(rc, display, string(data), lookup)
 	return true
+}
+
+// maskSourced reads the files that the . commands of line name, a line jvmup
+// does not read, only for their passwords: one in a condition, a loop, a
+// { } group or a function (body is whether the line starts in one), or before
+// other commands (#232). The names are read with the variables as they are
+// before the line. It reads 16 files at most.
+func maskSourced(rc *mavenrc, line string, body bool, lookup func(string) string) {
+	for _, c := range shellCommands(line, body) {
+		words := c.words
+		for len(words) > 0 && shellBeforeCommand[words[0]] {
+			words = words[1:]
+		}
+		if len(words) < 2 || !shellDot[words[0]] {
+			continue
+		}
+		file, display, _, ok := shellSourced(rc, ". "+words[1], lookup)
+		if !ok || rc.masked >= 16 || !regularFile(file) {
+			continue
+		}
+		if data, err := os.ReadFile(file); err == nil {
+			rc.masked++
+			maskShellRC(rc, display, string(data), lookup)
+		}
+	}
 }
 
 // shellWholeLine joins raw, a line of a shell file, with those of rest, the
