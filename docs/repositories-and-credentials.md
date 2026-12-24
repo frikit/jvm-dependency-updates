@@ -489,20 +489,23 @@ For the Clojure CLI and JBang, a server's username and password wait for a
 401 that asks for Basic authentication, its `<httpHeaders>` going with the
 first request, as the tools send them (see
 [userinfo in repository URLs](#userinfo-in-repository-urls)).
-So do Maven 3.9's and 3.10's own transport, without `preemptiveAuth`
+So does the native transport of Maven 3.9, 3.10 and 4, without `preemptiveAuth`
 ([Maven's resolver options](#non-ascii-characters-on-the-wire)): a 401
 that also offers Digest is answered with Digest, which jvmup cannot send,
 and a 403, a 404 or a 401 without a challenge gets nothing. Once a 401 was
-answered with Basic authentication, Maven 3.10 sends the credentials at
-once with the later requests to that repository, and Maven 3.9 with the
-later requests to every repository on the same scheme, host and port,
+answered with Basic authentication, Maven 3.10 and Maven 4 from rc-6 send
+the credentials at once with the later requests to that repository, and
+Maven 3.9 and 4.0.0-alpha-9 to rc-5 with the later requests to every
+repository on the same scheme, host and port,
 each with its own server's credentials, also to one whose 401 offers
 Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
-first request (observed with Maven 3.9.11 and 3.10.3 through a logging
-server). Wagon waits for that 401 anew for each file, and so does Maven
+first request (observed with Maven 3.9.11, 3.10.3, 4.0.0-rc-7 and rc-6, and
+rc-5 with `maven.resolver.transport=apache`, through a logging server).
+Wagon waits for that 401 anew for each file, and so does Maven
 4's JDK transport for each request (see Maven's resolver options and
-[Maven's retries](#maven)); Maven 4's native transport sends them with
-the first request. Only the tool's own
+[Maven's retries](#maven)). For a Maven whose version jvmup does not
+know, and for 4.0.0-alpha-1 to alpha-8 (which wait as Maven 3.9 does), it
+sends them with the first request. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -2132,7 +2135,7 @@ jvmup does too:
   without the credentials with a file: what it has only for them is not
   found by the build either. So does jvmup for the other credentials a
   tool holds for a 401 that asks for Basic: those of the native transport
-  in Maven 3.9 and 3.10, of Leiningen, the Clojure CLI, JBang and Kotlin
+  in Maven 3.9 and later, of Leiningen, the Clojure CLI, JBang and Kotlin
   scripts, a URL's userinfo for Gradle, and `~/.netrc` for Bazel's
   resolvers. With Wagon,
   `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
@@ -2143,7 +2146,8 @@ jvmup does too:
   charset of the repository's and the proxy's credentials and of
   userinfo. Maven 3.10 ignores the 3.9 name. A charset other than UTF-8,
   ISO-8859-1 and US-ASCII (and their Java aliases) is not followed.
-* `preemptiveAuth` (the same two names) sends the repository's
+* `preemptiveAuth` (the same two names; Maven 4 reads the 3.10 one,
+  observed with 4.0.0-rc-7 and rc-6) sends the repository's
   credentials with the first request as US-ASCII, whatever
   `credentialEncoding` says, in Maven 3.9 and in 3.10 before 3.10.3
   (maven-resolver before 2.0.27); Maven 3.10.3 keeps `credentialEncoding`.
@@ -2274,7 +2278,8 @@ jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
 and Gradle 9.9.4 against a local server):
 
 * Maven 3.9, 3.10 and 4 (the native transport; observed with 4.0.0-rc-7
-  too, which does all of this as 3.10): once that userinfo was
+  too, which does all of this as 3.10; before rc-6 as 3.9, observed with
+  rc-5 and `maven.resolver.transport=apache`): once that userinfo was
   accepted at a scheme, host and port (an answer other than 401), a later
   redirect whose `Location` has userinfo for it sends that userinfo with
   the first request, without waiting for the 401; Maven 3.9 does this for
@@ -2299,18 +2304,18 @@ and Gradle 9.9.4 against a local server):
   3.10 a 401 to them forgets the host too.
 * When the redirect of a repository that asked for nothing gets a 401 at
   the repository's own scheme, host and port, Maven 3.8 and 3.9 answer it
-  with the `Location`'s userinfo, Maven 3.10 with the repository's own
-  credentials, if a `settings.xml` server has any, and with the `Location`'s
-  userinfo if they are those of the repository's URL, and none sends the
-  other ones after a second
-  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2 and 3.10.3); so does
+  with the `Location`'s userinfo, as does Maven 4 up to rc-6 (its native
+  transport), and Maven 3.10, Maven 4 from rc-7 and JBang with the
+  repository's own credentials, if a `settings.xml` server has any, and with
+  the `Location`'s userinfo if they are those of the repository's URL, and
+  none sends the other ones after a second
+  401 (observed with Maven 3.8.8, 3.9.11, 3.10.2, 3.10.3, 4.0.0-rc-7, rc-6
+  and rc-5, and JBang 0.145.0); so does
   jvmup. `JVMUP_REPO_<ID>_*`, which no tool knows, go with the first
   request: they fill the cache only with `preemptiveAuth`, and stay on a
   redirect to the same host, whose userinfo answers a 401 to them there, as
   for the tool's own credentials (in Maven 3.9, once such userinfo was
-  accepted there, it goes at once in their place). jvmup sends Maven 4's
-  with the first request too, so there the `Location`'s userinfo answers
-  the 401 also where rc-7 answers it with the repository's own. An
+  accepted there, it goes at once in their place). An
   `Authorization` header the repository configures stays on every such
   request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
@@ -2318,7 +2323,8 @@ and Gradle 9.9.4 against a local server):
   of the same repository that sent none, is answered with it, also after
   a redirect without userinfo and for the repository's own requests to
   that host; when the repository's URL has a user and password, those answer
-  its own 401 instead (observed). It never goes before the 401, but to a
+  its own 401 instead, and one at that scheme, host and port after a
+  redirect without userinfo (observed). It never goes before the 401, but to a
   repository with `credentials` on whose own scheme, host and port it was
   accepted: Gradle then sends it there in their place, and fails on the 401
   (observed), while jvmup goes on with `credentials` that were accepted. The
@@ -2580,7 +2586,7 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1); a `settings.xml` server for the repository wins |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; a `settings.xml` server for the repository wins (in 4.0.0-rc-6 and rc-5 the URL's does; jvmup sends the server's) |
 | Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401 |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are, after the 401; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
@@ -2599,8 +2605,8 @@ reads, and warns. A JBang repository with userinfo is
 looked up at the URL written, under its ID, also when the URL is Maven
 Central's (`https://user:pass@repo.maven.apache.org/maven2/`), so the
 password never goes to the stock `central` repository.
-Leiningen, the Clojure CLI, JBang, Gradle, and Maven 3.9 and 3.10 without
-`preemptiveAuth`, send the userinfo after a 401
+Leiningen, the Clojure CLI, JBang, Gradle, and the native transport of
+Maven 3.9 and later without `preemptiveAuth`, send the userinfo after a 401
 whose `WWW-Authenticate` header starts with `Basic` and white space, as
 Apache HttpClient 4.5 reads it (also a Basic challenge without its end
 quote, not `Negotiate, Basic realm="x"` in one header), and only to the
@@ -4896,9 +4902,8 @@ decision:
   `settings.xml` proxy's wait for a 407. The native transport of these
   versions leaves the query out (observed with rc-5 through `mvn -X` and
   a logging server: `http://host/m2?x=1` read as `/m2/g/a/...`, with
-  Basic from the first request after Maven's own `.meta/prefixes.txt`,
-  as jvmup sends it). The proxies follow the transport that reads the
-  repository: for the native transport no JVM proxy unless
+  Basic after a 401, which Maven's own `.meta/prefixes.txt` gets first).
+  The proxies follow the transport that reads the repository: for the native transport no JVM proxy unless
   `useSystemProperties` asks for one, `-DsocksProxyHost`, and a
   `settings.xml` proxy's Basic credentials after its 407 on an https
   tunnel too (observed with rc-5 on JDK 21 through a logging proxy). A

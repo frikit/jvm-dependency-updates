@@ -18,7 +18,7 @@ import (
 // answer that depends on the path's first segment: a 401 with a Basic
 // challenge (basic, other), with Basic and Digest (both), Digest and Basic
 // (bothd), Basic and a Digest challenge without a nonce (nononce), without
-// a challenge (nochal), or a 403 (forbid). It records each request as
+// a challenge (nochal), a 403 (forbid) or a 404 (notfound). It records each request as
 // "<segment> <hex of the Basic credentials> <X-Test header>".
 func configuredAuthRepo(t *testing.T, user, pass string) (*httptest.Server, func() []string, *atomic.Bool) {
 	t.Helper()
@@ -47,6 +47,9 @@ func configuredAuthRepo(t *testing.T, user, pass string) (*httptest.Server, func
 		case "nochal":
 		case "forbid":
 			w.WriteHeader(http.StatusForbidden)
+			return
+		case "notfound":
+			w.WriteHeader(http.StatusNotFound)
 			return
 		default:
 			w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
@@ -223,19 +226,25 @@ func TestUserinfoAnswerKept(t *testing.T) {
 	}
 }
 
-// Maven 3.9's and 3.10's own transport hold a settings.xml server's
+// Maven 3.9's, 3.10's and 4's own transport hold a settings.xml server's
 // username and password back until a 401 that asks for Basic
 // authentication, its <httpHeaders> on the first request, and answer a 401
 // that also offers Digest with Digest; then they send them at once, Maven
 // 3.10 to that repository, Maven 3.9 to every repository on the same
 // host and port. preemptiveAuth sends them with the first request
-// (observed with Maven 3.9.11 and 3.10.3 through a logging server) (#175).
+// (observed with Maven 3.9.11 and 3.10.3 through a logging server) (#175),
+// so also where the repository answers 404 without them (observed with
+// 4.0.0-rc-7 and rc-6, which wait as 3.10, and rc-5 with its native
+// transport, which waits as 3.9) (#226).
 func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 	isolateMaven(t)
 	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
 	srv, seen, _ := configuredAuthRepo(t, "u", "p")
 	up := wireHex(latin1Bytes, "u", "p")
 	client := func(version, config string) *Client {
+		if version == "4.0.0-rc-5" {
+			config = strings.TrimSpace("-Dmaven.resolver.transport=apache\n" + config)
+		}
 		home, dir := t.TempDir(), t.TempDir()
 		var servers string
 		for _, id := range []string{"corp", "other"} {
@@ -252,7 +261,7 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 		_, err := c.Versions(t.Context(), model.Repository{ID: id, URL: srv.URL + "/" + segment + "/"}, "g", artifact)
 		return err
 	}
-	for _, version := range []string{"3.9.11", "3.10.3"} {
+	for _, version := range []string{"3.9.11", "3.10.3", "4.0.0-rc-5", "4.0.0-rc-6", "4.0.0-rc-7"} {
 		t.Run(version, func(t *testing.T) {
 			c := client(version, "")
 			for _, step := range []struct{ segment, id, artifact string }{{"basic", "corp", "a"}, {"basic", "corp", "b"}, {"other", "other", "a"}} {
@@ -261,7 +270,7 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 				}
 			}
 			want := []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other " + up + " v"}
-			if version == "3.10.3" {
+			if version != "3.9.11" && version != "4.0.0-rc-5" {
 				want = []string{"basic  v", "basic " + up + " v", "basic " + up + " v", "other  v", "other " + up + " v"}
 			}
 			if got := seen(); !slices.Equal(got, want) {
@@ -286,6 +295,17 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 			}
 			if got, want := seen(), []string{"both " + up + " v"}; !slices.Equal(got, want) {
 				t.Errorf("preemptiveAuth: %q, want %q", got, want)
+			}
+			// A 404 without a challenge: found with preemptiveAuth only.
+			if v, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/notfound/"}, "g", "a"); err != nil || len(v) == 0 {
+				t.Errorf("404, preemptiveAuth: versions %v, error %v", v, err)
+			}
+			seen()
+			if v, _ := client(version, "").Versions(t.Context(), model.Repository{ID: "corp", URL: srv.URL + "/notfound/"}, "g", "a"); len(v) != 0 {
+				t.Errorf("404: versions %v", v)
+			}
+			if got := slices.Compact(seen()); !slices.Equal(got, []string{"notfound  v"}) {
+				t.Errorf("404: %q, want no credentials", got)
 			}
 		})
 	}
@@ -312,7 +332,7 @@ func TestJvmupCredentialsFirst(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	host := strings.TrimPrefix(srv.URL, "http://")
-	for _, tc := range []struct{ tool, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"leiningen", ""}, {"clojure", ""}, {"scripts", ""}} {
+	for _, tc := range []struct{ tool, version string }{{"maven", "3.9.11"}, {"maven", "3.10.3"}, {"maven", "4.0.0-rc-7"}, {"leiningen", ""}, {"clojure", ""}, {"scripts", ""}} {
 		t.Run(tc.tool+" "+tc.version, func(t *testing.T) {
 			mu.Lock()
 			seen = nil
