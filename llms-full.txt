@@ -231,7 +231,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.59.0
+VERSION=0.60.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -289,7 +289,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.59.1-0.20261224120000-abcdef123456`.
+`0.60.1-0.20261224120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -7757,7 +7757,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.59.0
+          VERSION: 0.60.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -7822,8 +7822,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.59.0/jvmup_0.59.0_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.59.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.59.0_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.60.0/jvmup_0.60.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.60.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.60.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -9989,6 +9989,40 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.60.0 — 2026-12-24
+
+### Security
+
+- Maven's rc files: when a line sources a file whose name the shell reads
+  before an assignment on that line (`F=.a . "$HOME/$F"`), and jvmup does not
+  know that name, a password in the file could reach jvmup's output unmasked
+  and without a warning. The line now gets the warning (#232).
+- Maven's rc files: a password in a file that a line sources as `\. FILE` (as
+  nvm's installer writes it), after a test with `-s`, or with a redirection is
+  masked. So is one in a file sourced in a condition, a loop, a `{ }` group or
+  a function, or before other commands; such a line keeps the warning that
+  jvmup cannot mask everything it may set, as does one whose file name an
+  earlier line may have changed (#232).
+
+### Changed
+
+- Maven's rc files: what a file sets that is sourced as `\. FILE`, after a test
+  with `-s`, or with its output sent to `/dev/null` counts for the lookups, as
+  after `. FILE` (#232).
+
+### Fixed
+
+- Maven 4.0.0-alpha-9 to rc-7 (the native transport) with
+  `aether.transport.http.preemptiveAuth=true`: a non-ASCII character of a
+  username or password goes as `?`, whatever `credentialEncoding` says, as
+  Maven sends it. jvmup sent the character and found versions where Maven is
+  refused (#230).
+- Maven 4.0.0-alpha-3 to rc-6 with the native transport (the default but in
+  alpha-9 to rc-5): the username and password in a repository's or mirror's
+  URL win over those of its `settings.xml` server, whose `<httpHeaders>`
+  still go, as in Maven. From rc-7 on, and in Maven 3.10, the server's win.
+  `JVMUP_REPO_<ID>_*` win over both (#230).
 
 ## 0.59.0 — 2026-12-24
 

@@ -6,6 +6,40 @@ change behaviour.
 
 ## Unreleased
 
+## 0.60.0 — 2026-12-24
+
+### Security
+
+- Maven's rc files: when a line sources a file whose name the shell reads
+  before an assignment on that line (`F=.a . "$HOME/$F"`), and jvmup does not
+  know that name, a password in the file could reach jvmup's output unmasked
+  and without a warning. The line now gets the warning (#232).
+- Maven's rc files: a password in a file that a line sources as `\. FILE` (as
+  nvm's installer writes it), after a test with `-s`, or with a redirection is
+  masked. So is one in a file sourced in a condition, a loop, a `{ }` group or
+  a function, or before other commands; such a line keeps the warning that
+  jvmup cannot mask everything it may set, as does one whose file name an
+  earlier line may have changed (#232).
+
+### Changed
+
+- Maven's rc files: what a file sets that is sourced as `\. FILE`, after a test
+  with `-s`, or with its output sent to `/dev/null` counts for the lookups, as
+  after `. FILE` (#232).
+
+### Fixed
+
+- Maven 4.0.0-alpha-9 to rc-7 (the native transport) with
+  `aether.transport.http.preemptiveAuth=true`: a non-ASCII character of a
+  username or password goes as `?`, whatever `credentialEncoding` says, as
+  Maven sends it. jvmup sent the character and found versions where Maven is
+  refused (#230).
+- Maven 4.0.0-alpha-3 to rc-6 with the native transport (the default but in
+  alpha-9 to rc-5): the username and password in a repository's or mirror's
+  URL win over those of its `settings.xml` server, whose `<httpHeaders>`
+  still go, as in Maven. From rc-7 on, and in Maven 3.10, the server's win.
+  `JVMUP_REPO_<ID>_*` win over both (#230).
+
 ## 0.59.0 — 2026-12-24
 
 ### Security
