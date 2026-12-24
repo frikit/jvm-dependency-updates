@@ -2173,6 +2173,22 @@ jvmup does too:
   option, and with alpha-5, alpha-7 and alpha-8; that 3.9.0 and alpha-3
   ignore it was observed too).
 
+**Maven sometimes sends `?` for `é`.** Maven 3.9.0 to 3.9.12 and
+4.0.0-alpha-3 to rc-5, with the native transport and without
+`preemptiveAuth`, send some requests with a `?` for each non-ASCII
+character of the username and password, whatever `credentialEncoding`
+says. It depends on timing, so it varies between runs: once the first 401
+was answered, a request that starts while another one is under way may
+get an encoder of its own, which is always US-ASCII (`AuthSchemePool` in
+maven-resolver up to 1.9.25 and 2.0.14; the later versions no longer have
+it). Mostly the jars and checksums, which Maven gets several at a time,
+go that way, and a repository that checks the password then answers with
+a 401 and the build fails (observed with 3.9.0, 3.9.9, 4.0.0-alpha-8,
+alpha-9 and rc-5; not with 3.9.16, 3.10.3, rc-6 and rc-7). jvmup sends
+`é` with each request, as Maven does with the first ones, so it can find
+versions that such a build fails to download. Maven 3.9.13 or later, or a
+password of ASCII characters only, avoids it.
+
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
 `.mvn/jvm.config`,
