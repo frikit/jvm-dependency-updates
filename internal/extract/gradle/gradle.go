@@ -215,7 +215,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if !opts.SkipBuildConfig {
 		// Matched against every repository of the model, the wrapper's too.
 		addBuildCredentials(p, tmp)
-		if props, ok := extract.ReadProxyProperties(filepath.Join(tmp, extract.ProxyFile)); ok {
+	}
+	if props, ok := extract.ReadProxyProperties(filepath.Join(tmp, extract.ProxyFile)); ok {
+		p.Warnings = append(p.Warnings, extract.OldJavaWarning("Gradle", extract.JavaVersion(props["java.home"]))...)
+		if !opts.SkipBuildConfig {
 			if p.Build == nil {
 				p.Build = &model.BuildConfig{}
 			}

@@ -66,7 +66,9 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, enviro
 	if err := x.readAppended(root); err != nil {
 		return nil, err
 	}
-	if javaHome := x.javaHome(root, home, e.goos()); javaHome != "" && x.readCreds {
+	javaHome := x.javaHome(root, home, e.goos())
+	x.project.Warnings = append(x.project.Warnings, extract.OldJavaWarning("JeKa", extract.JavaVersion(javaHome))...)
+	if javaHome != "" && x.readCreds {
 		if x.project.Build == nil {
 			x.project.Build = &model.BuildConfig{}
 		}

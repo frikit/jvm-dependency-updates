@@ -859,3 +859,35 @@ func TestRepositoryWrittenScheme(t *testing.T) {
 		t.Errorf("plugin: %+v", r)
 	}
 }
+
+// A build whose Mill runs on a Java before 17 gets one project warning, by
+// the release file of its java.home, with jvmup export too, which keeps no
+// build config (#222).
+func TestOldJavaWarning(t *testing.T) {
+	dir, jdk := t.TempDir(), t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.0.6\n", "build.mill": "package build\n"})
+	writeFiles(t, jdk, map[string]string{"release": "JAVA_VERSION=\"11.0.33.1\"\n"})
+	for home, want := range map[string]int{jdk: 1, t.TempDir(): 0} {
+		plugin, err := json.Marshal(map[string]any{"modules": []any{map[string]any{"name": "app", "exact": true, "repositories": []any{}}},
+			"properties": map[string]string{"java.home": home}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bin, _ := scripted(t, map[string]string{"resolve": "app.mvnDeps\n", "show": `{"app.mvnDeps":["g:a:1"]}`, "meta": `{}`, "plugin": string(plugin)})
+		for _, export := range []bool{false, true} {
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{Command: bin, SkipBuildConfig: export})
+			if err != nil {
+				t.Fatal(err)
+			}
+			n := 0
+			for _, w := range p.Warnings {
+				if strings.HasPrefix(w, "Mill runs on Java 11.0.33.1; ") {
+					n++
+				}
+			}
+			if n != want || (p.Build == nil) != export {
+				t.Errorf("export %v: %d warnings, want %d; build config %v; %q", export, n, want, p.Build, p.Warnings)
+			}
+		}
+	}
+}

@@ -346,7 +346,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			// The proxy settings coursier follows in Mill's JVM: whatever
 			// set them (.mill-jvm-opts, the environment, the launcher) and
 			// java.home, whose net.properties holds the JDK's defaults.
-			if props := proxyProperties(out.Properties); props != nil && !opts.SkipBuildConfig {
+			props := proxyProperties(out.Properties)
+			p.Warnings = append(p.Warnings, extract.OldJavaWarning("Mill", extract.JavaVersion(props["java.home"]))...)
+			if props != nil && !opts.SkipBuildConfig {
 				if p.Build == nil {
 					p.Build = &model.BuildConfig{}
 				}
