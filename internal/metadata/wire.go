@@ -619,9 +619,11 @@ func (w wire) forRepo(id string) wire {
 		return w
 	}
 	if m.wagon {
-		// Wagon keeps no Location's userinfo beyond the lookup (observed
-		// with Maven 3.8.8).
+		// Wagon keeps no Location's userinfo beyond the lookup, and sends it
+		// where the repository never asked (observed with Maven 3.8.8, and
+		// 3.9.11 over Wagon) (#226).
 		w.basic, w.proxy, w.userinfo, w.locationKept = utf8Bytes, asciiBytes, userinfoRaw, keptForLookup
+		w.ownBeforeLocation = false
 		w.wagonAuth = true
 		return w
 	}

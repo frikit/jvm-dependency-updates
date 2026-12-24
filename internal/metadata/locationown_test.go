@@ -150,6 +150,16 @@ func TestLocationUserinfoAndServerCredentials(t *testing.T) {
 		{"3.10.3 not asked", "3.10.3", "", []lookup{
 			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc own", false},
 			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale own", true}}},
+		// Over Wagon the userinfo answers it, as in 3.8 (#226).
+		{"3.9.11 over Wagon not asked", "3.9.11", "-Dmaven.resolver.transport=wagon", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true},
+			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale stale", false}}},
+		{"3.10.3 over Wagon not asked", "3.10.3", "-Dmaven.resolver.transport=wagon", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true},
+			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale stale", false}}},
+		{"4.0.0-rc-7 over Wagon not asked", "4.0.0-rc-7", "-Dmaven.resolver.transport=wagon", []lookup{
+			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true},
+			{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale stale", false}}},
 		// Maven 3.10 sends the userinfo at once where the cache holds the
 		// host, but forgets the host at each file's checksum, which jvmup
 		// does not ask for; jvmup sends the own credentials first.
