@@ -855,11 +855,13 @@ type lookupRetry struct {
 	// to ask again; the next attempt sends it in place of the first
 	// request of the chain, which origin names (takeResume). resumed
 	// tells that the attempt under way sent such a hop, so that a status
-	// it answers itself is asked there again too.
-	mu      sync.Mutex
-	resume  *http.Request
-	origin  string
-	resumed bool
+	// it answers itself is asked there again too. followed is how many
+	// redirects of the request led to it (redirectTargets).
+	mu       sync.Mutex
+	resume   *http.Request
+	origin   string
+	resumed  bool
+	followed int
 	// once: an earlier request to the host used up its retries, so the
 	// transport sends this one once (sendHop's immediate re-sends).
 	once bool
@@ -888,17 +890,6 @@ func lookupOf(ctx context.Context) *lookupRetry {
 	return l
 }
 
-// priorRedirectsKey holds, in the context of a resumed hop
-// (lookupRetry.takeResume), the redirects followed before it.
-type priorRedirectsKey struct{}
-
-// priorRedirects is the number of redirects followed before the request
-// whose context is ctx, in earlier attempts of its chain.
-func priorRedirects(ctx context.Context) int {
-	n, _ := ctx.Value(priorRedirectsKey{}).(int)
-	return n
-}
-
 // chainKey identifies the first request of a redirect chain: its URL and
 // the authorization it carries.
 func chainKey(req *http.Request) string {
@@ -924,6 +915,11 @@ func (l *lookupRetry) setResume(hop *http.Request) {
 		l.origin = chainKey(hop)
 	}
 	l.resume = hop
+	if t := targetsOf(hop.Context()); t != nil {
+		t.mu.Lock()
+		l.followed = t.followed
+		t.mu.Unlock()
+	}
 }
 
 // takeResume returns, for req, the first request of a redirect chain, the
@@ -942,15 +938,17 @@ func (l *lookupRetry) takeResume(req *http.Request) *http.Request {
 		return nil
 	}
 	l.resume, l.resumed = nil, true
+	followed := l.followed
 	l.mu.Unlock()
 	// The redirects that led to the hop still count against the tool's
 	// limit: Apache HttpClient repeats a status inside the redirect it
 	// follows (RedirectExec around ServiceUnavailableRetryExec) (#153).
-	prior := priorRedirects(hop.Context())
-	for h := hop; h.Response != nil && h.Response.Request != nil; h = h.Response.Request {
-		prior++
+	if t := targetsOf(req.Context()); t != nil {
+		t.mu.Lock()
+		t.followed = followed
+		t.mu.Unlock()
 	}
-	next := hop.Clone(context.WithValue(req.Context(), priorRedirectsKey{}, prior))
+	next := hop.Clone(req.Context())
 	next.Response, next.Body, next.GetBody, next.ContentLength = nil, nil, nil, 0
 	return next
 }

@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -83,6 +84,11 @@ type redirectTargets struct {
 	written  map[*http.Response]string
 	seen     map[string]bool
 	circular map[*http.Response]bool
+	// followed counts the redirects of the request. Apache HttpClient
+	// answers a 401 inside the redirect it follows (RedirectExec), so for it
+	// the count, and seen, go on in the requests that answer one
+	// (Client.getOnce) (#221).
+	followed int
 }
 
 type redirectTargetsKey struct{}
@@ -114,6 +120,21 @@ func (t *redirectTargets) location(resp *http.Response) string {
 		}
 	}
 	return resp.Header.Get("Location")
+}
+
+// targetsOf returns the redirects of the request whose context is ctx, nil
+// for none.
+func targetsOf(ctx context.Context) *redirectTargets {
+	t, _ := ctx.Value(redirectTargetsKey{}).(*redirectTargets)
+	return t
+}
+
+// follow counts one more redirect and returns how many there are.
+func (t *redirectTargets) follow() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.followed++
+	return t.followed
 }
 
 // take returns the URL resp redirects to, and whether an earlier redirect
