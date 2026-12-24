@@ -349,7 +349,7 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		{"jbang", "scripts", "", "", "server", []lookup{held("loc")}},
 		// The server's credentials answer the first 401 after a redirect of
 		// a repository that never asks, as in Maven 3.10 (observed with
-		// 0.145.0); for Kotlin scripts, over resolver 1.9, the userinfo, as
+		// 0.145.0 where the target takes them; the refusal as in 3.10); for Kotlin scripts, over resolver 1.9, the userinfo, as
 		// in Maven 3.9 (not measured) (#226).
 		{"jbang not asked", "scripts", "", "", "server", []lookup{
 			{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc own", false}}},
@@ -365,7 +365,8 @@ func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
 		{"gradle url", "gradle", "9.9.4", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
 		// The URL's own also answer a 401 there after a later redirect
 		// without userinfo, while the Location's stays for another port
-		// (observed with 9.9.4) (#226).
+		// (the redirect without userinfo observed with 9.9.4, the chain and
+		// the other port as for #161) (#226).
 		{"gradle url, then no userinfo", "gradle", "9.9.4", "", "url", []lookup{
 			notAsked[0],
 			{"open/plain", "a /open/plain -, a /auth-own/plain -, a /auth-own/plain own", true},

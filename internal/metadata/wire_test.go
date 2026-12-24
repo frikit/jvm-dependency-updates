@@ -265,7 +265,8 @@ func TestMavenForRepo(t *testing.T) {
 
 // Which Maven versions' native transport holds the repository's credentials
 // for a 401, and keeps an answer by host (observed with 3.9.11, 3.10.3,
-// 4.0.0-rc-7, rc-6 and rc-5). Those of a version jvmup does not know go with
+// 4.0.0-rc-7, rc-6 and rc-5; alpha-13 holds them, its cache by host taken
+// from rc-5). Those of a version jvmup does not know go with
 // the first request, so that a repository that answers 404 without them is
 // read, and so do those of Maven 4 over resolver 1.9 (#226).
 func TestMavenHoldsCredentials(t *testing.T) {
