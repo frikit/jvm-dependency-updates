@@ -337,6 +337,14 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		native4 := version.Compare(toolVersion, "4.0.0-rc-6") >= 0 ||
 			nativeByHost(toolVersion) && o.mavenTransport.kind == transportNative
 		w.locationAfterOwn = toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0 || native4
+		// The URL's user and password win over a settings.xml server's in
+		// the native transport of Maven 4 before rc-7 (observed with
+		// 4.0.0-alpha-3 to rc-6, with maven.resolver.transport=apache for
+		// alpha-9 to rc-5, with and without preemptiveAuth, also
+		// for a mirror's URL). The server's go in rc-7, over Wagon and the
+		// JDK transport, and in alpha-2 (observed) (#230).
+		w.userinfoFirst = o.mavenTransport.kind == transportNative && toolVersion != "" &&
+			version.Compare(toolVersion, "4.0.0-alpha-3") >= 0 && version.Compare(toolVersion, "4.0.0-rc-7") < 0
 		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
 		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
 		// refuses: refusesQuery) appends the path to the URL as text;
@@ -601,18 +609,21 @@ type mavenWire struct {
 
 // forRepo returns the encoding Maven uses for repository id (the mirror's
 // ID when a mirror stands in), as its resolver configuration sets it
-// (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3):
+// (observed with Maven 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3,
+// and Maven 4 where a line says so):
 //
 //   - Wagon (maven.resolver.transport=wagon, unless Wagon cannot load:
 //     mavenTransportOf) sends as Maven 3.8 does, Basic authentication
 //     after the 401 (wagonAuth).
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
-//     1.9; aether.transport.http.* in 3.10, resolver 2), for the
+//     1.9; aether.transport.http.* in 3.10 and 4, resolver 2), for the
 //     repository (with the suffix .<id>) or for all, sets the charset of
 //     Basic authentication, of the proxy's credentials and of userinfo.
 //   - preemptiveAuth sends Basic authentication with the first request as
 //     US-ASCII, whatever credentialEncoding says, before resolver 2.0.27
-//     (Maven 3.10.3); the proxy's credentials are not affected.
+//     (Maven 3.10.3), so also in Maven 4 up to rc-7, which has 2.0.23
+//     (observed with the native transport of 4.0.0-alpha-9 to rc-7: é goes
+//     as ?) (#230); the proxy's credentials are not affected.
 func (w wire) forRepo(id string) wire {
 	m := w.maven
 	if m == nil {
@@ -650,7 +661,10 @@ func (w wire) forRepo(id string) wire {
 	preemptive := false
 	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
 		preemptive = true
-		if resolver19 || m.version != "" && version.Compare(m.version, "3.10.3") < 0 {
+		// A Maven 4 after rc-7 is taken to have resolver 2.0.27 or later, as
+		// 3.10.3. Maven 4.0.0-alpha-8 ignores this name (observed).
+		if resolver19 || m.version != "" && (version.Compare(m.version, "3.10.3") < 0 ||
+			version.Compare(m.version, "4.0.0-alpha-9") >= 0 && version.Compare(m.version, "4.0.0-rc-7") <= 0) {
 			w.basic = asciiBytes
 		}
 	}

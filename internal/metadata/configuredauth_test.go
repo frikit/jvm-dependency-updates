@@ -311,6 +311,89 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 	}
 }
 
+// A repository whose URL has a user and password and that has a
+// settings.xml server too, itself or as a mirror: Maven 4's native
+// transport sends the URL's before rc-7, the server's from rc-7 on, as
+// Maven 3.10.3, after the 401 or at once with preemptiveAuth, and does not
+// try the other ones when they are refused; the server's <httpHeaders> go
+// either way (observed with 4.0.0-alpha-9, rc-5, rc-6 and rc-7 and 3.10.3).
+// Next to a server with headers but no username the URL's go in all of
+// them (observed); jvmup sends them there only where the URL's win. The JDK
+// transport of rc-5 sends the server's (observed). JVMUP_REPO_<ID>_* win over both (#230).
+func TestMavenUserinfoAndServerCredentials(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JVMUP_REPO_M_USERNAME", "JVMUP_REPO_M_PASSWORD")
+	const apache, preemptive = "-Dmaven.resolver.transport=apache", "-Daether.transport.http.preemptiveAuth=true"
+	const pair = "<username>own</username><password>ownpass</password>"
+	const headers = "<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property></httpHeaders></configuration>"
+	for _, tc := range []struct {
+		version, config string
+		url             bool // the URL's go, not the server's
+	}{
+		{"4.0.0-alpha-9", apache, true},
+		{"4.0.0-rc-5", apache, true},
+		{"4.0.0-rc-5", "", false},
+		{"4.0.0-rc-6", "", true},
+		{"4.0.0-rc-7", "", false},
+		{"3.10.3", "", false},
+	} {
+		t.Run(strings.TrimSpace(tc.version+" "+tc.config), func(t *testing.T) {
+			user, pass, other, otherPass := "own", "ownpass", "url", "urlpass"
+			if tc.url {
+				user, pass, other, otherPass = other, otherPass, user, pass
+			}
+			sent := "basic " + wireHex(latin1Bytes, user, pass) + " v"
+			held := []string{"basic  v", sent}
+			// find looks g:a up in the repository, or its mirror, that
+			// accepts u:p only.
+			find := func(t *testing.T, u, p, server, config string, mirror bool) ([]string, error) {
+				t.Helper()
+				srv, seen, _ := configuredAuthRepo(t, u, p)
+				written := strings.Replace(srv.URL, "://", "://url:urlpass@", 1) + "/basic/"
+				repo := model.Repository{ID: "corp", URL: written}
+				settings := "<settings><servers><server><id>corp</id>" + server + "</server></servers></settings>"
+				if mirror {
+					repo.URL = "http://declared.example.invalid/m2/"
+					settings = "<settings><servers><server><id>m</id>" + server + "</server></servers><mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>" + written + "</url></mirror></mirrors></settings>"
+				}
+				home, dir := t.TempDir(), t.TempDir()
+				writeFiles(t, home, map[string]string{".m2/settings.xml": settings})
+				if config = strings.TrimSpace(tc.config + "\n" + config); config != "" {
+					writeFiles(t, dir, map[string]string{".mvn/maven.config": config + "\n"})
+				}
+				_, err := NewClient(Options{HomeDir: home, ProjectDir: dir, Tool: "maven", ToolVersion: tc.version}).Versions(t.Context(), repo, "g", "a")
+				return seen(), err
+			}
+			for _, mirror := range []bool{false, true} {
+				if got, err := find(t, user, pass, pair+headers, "", mirror); err != nil || !slices.Equal(got, held) {
+					t.Errorf("mirror %v: %q, want %q; error %v", mirror, got, held, err)
+				}
+			}
+			if got, err := find(t, other, otherPass, pair+headers, "", false); err == nil || !slices.Equal(got, held) {
+				t.Errorf("refused: %q, want %q; error %v", got, held, err)
+			}
+			if tc.url {
+				if got, err := find(t, user, pass, headers, "", false); err != nil || !slices.Equal(got, held) {
+					t.Errorf("a server with headers only: %q, want %q; error %v", got, held, err)
+				}
+			}
+			// The JDK transport ignores preemptiveAuth.
+			want := []string{sent}
+			if tc.version == "4.0.0-rc-5" && tc.config == "" {
+				want = held
+			}
+			if got, err := find(t, user, pass, pair+headers, preemptive, false); err != nil || !slices.Equal(got, want) {
+				t.Errorf("preemptiveAuth: %q, want %q; error %v", got, want, err)
+			}
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
+			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envpass")
+			if got, err := find(t, "env", "envpass", pair+headers, "", false); err != nil || !slices.Equal(got, []string{"basic " + wireHex(latin1Bytes, "env", "envpass") + " v"}) {
+				t.Errorf("JVMUP_REPO_CORP_*: %q, error %v", got, err)
+			}
+		})
+	}
+}
+
 // Only the tool's own credentials wait for the 401: those of an sbt
 // credentials file, which Maven and Leiningen never read, go with the
 // first request, so a repository that answers 404 to an anonymous request

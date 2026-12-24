@@ -227,8 +227,18 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 }
 
 // Maven 3.9 and later send credentials as maven-resolver's configuration
-// says (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3).
+// says (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3, and
+// 4.0.0-alpha-8 to rc-7 with preemptiveAuth).
 func TestMavenForRepo(t *testing.T) {
+	apache := func(props ...string) map[string]string {
+		m := map[string]string{"maven.resolver.transport": "apache"}
+		for _, p := range props {
+			k, v, _ := strings.Cut(p, "=")
+			m[k] = v
+		}
+		return m
+	}
+	const preemptive, utf8Encoding = "aether.transport.http.preemptiveAuth=true", "aether.transport.http.credentialEncoding=UTF-8"
 	for _, tc := range []struct {
 		name, version string
 		props         map[string]string
@@ -253,6 +263,19 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "3.10.0 preemptiveAuth over credentialEncoding", version: "3.10.0", props: map[string]string{"aether.transport.http.preemptiveAuth": "true", "aether.transport.http.credentialEncoding": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
 		{name: "3.10.1 preemptiveAuth for the repository", version: "3.10.1", props: map[string]string{"aether.transport.http.preemptiveAuth.corp": "true", "aether.transport.http.credentialEncoding.corp": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
 		{name: "3.10.3 preemptiveAuth follows credentialEncoding", version: "3.10.3", props: map[string]string{"aether.transport.http.preemptiveAuth": "true", "aether.transport.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
+		// Every Maven 4 with the 3.10 names has a resolver before 2.0.27
+		// (#230).
+		{name: "rc-7 preemptiveAuth", version: "4.0.0-rc-7", props: apache(preemptive), basic: asciiBytes, proxy: latin1Bytes},
+		{name: "rc-7 preemptiveAuth over credentialEncoding", version: "4.0.0-rc-7", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
+		{name: "rc-7 preemptiveAuth for the repository", version: "4.0.0-rc-7", props: apache("aether.transport.http.preemptiveAuth.corp=true", utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
+		{name: "rc-7 credentialEncoding", version: "4.0.0-rc-7", props: apache(utf8Encoding), basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "rc-6 preemptiveAuth over credentialEncoding", version: "4.0.0-rc-6", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
+		{name: "rc-5 preemptiveAuth over credentialEncoding", version: "4.0.0-rc-5", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
+		{name: "alpha-9 preemptiveAuth over credentialEncoding", version: "4.0.0-alpha-9", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
+		{name: "alpha-8 ignores the 3.10 name", version: "4.0.0-alpha-8", props: map[string]string{"aether.transport.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "rc-5 JDK transport reads no option", version: "4.0.0-rc-5", props: map[string]string{"aether.transport.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes, userinfo: userinfoNone},
+		{name: "unknown version as 3.10.3", props: apache(preemptive, utf8Encoding), basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "a later Maven 4 as 3.10.3", version: "4.0.0", props: apache(preemptive, utf8Encoding), basic: utf8Bytes, proxy: utf8Bytes},
 		{name: "3.10.2 ignores the 3.9 name", version: "3.10.2", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "preemptiveAuth false", version: "3.9.11", props: map[string]string{"aether.connector.http.preemptiveAuth": "false"}, basic: latin1Bytes, proxy: latin1Bytes},
 	} {
@@ -292,6 +315,42 @@ func TestMavenHoldsCredentials(t *testing.T) {
 		if w.configuredAfterBasic != tc.held || w.userinfoAfterBasic != tc.held || w.keepsAnswer != tc.held || w.answerByHost != tc.byHost {
 			t.Errorf("%q %v: held %v, userinfo %v, kept %v, by host %v; want held %v, by host %v", tc.version, tc.props,
 				w.configuredAfterBasic, w.userinfoAfterBasic, w.keepsAnswer, w.answerByHost, tc.held, tc.byHost)
+		}
+	}
+}
+
+// The user and password in a repository's URL win over a settings.xml
+// server's in the native transport of Maven 4 before rc-7 only, not in
+// Wagon or the JDK transport (observed with 4.0.0-alpha-2 to rc-7, 3.10.0
+// and 3.10.3) (#230).
+func TestMavenUserinfoFirst(t *testing.T) {
+	for _, tc := range []struct {
+		version, transport string
+		want               bool
+	}{
+		{"4.0.0-alpha-2", "", false},
+		{"4.0.0-alpha-3", "", true},
+		{"4.0.0-alpha-9", "apache", true},
+		{"4.0.0-alpha-9", "", false},
+		{"4.0.0-rc-5", "apache", true},
+		{"4.0.0-rc-5", "", false},
+		{"4.0.0-rc-5", "wagon", false},
+		{"4.0.0-rc-6", "", true},
+		{"4.0.0-rc-6", "wagon", false},
+		{"4.0.0-rc-7", "", false},
+		{"4.0.0", "", false},
+		{"3.10.0", "", false},
+		{"3.10.3", "", false},
+		{"3.8.8", "", false},
+		{"", "", false},
+	} {
+		props := map[string]string{}
+		if tc.transport != "" {
+			props["maven.resolver.transport"] = tc.transport
+		}
+		w := wireFor("maven", tc.version, wireOptions{maven: props, mavenTransport: mavenTransportOf(tc.version, props, nil, nil)}).forRepo("corp")
+		if w.userinfoFirst != tc.want {
+			t.Errorf("%q %s: userinfoFirst %v, want %v", tc.version, tc.transport, w.userinfoFirst, tc.want)
 		}
 	}
 }
