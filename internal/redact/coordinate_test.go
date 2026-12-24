@@ -94,3 +94,29 @@ func TestRepositoryText(t *testing.T) {
 		}
 	}
 }
+
+// A path keeps a user name that is an ordinary word, also with an @ in it,
+// but for the word right before the @ (#229).
+func TestPath(t *testing.T) {
+	ForgetSecrets()
+	t.Cleanup(ForgetSecrets)
+	Credentials("jenkins", "")
+	Credentials("Tok3nUser", "")
+	Credentials("deployer", "s3cretword")
+	for s, want := range map[string]string{
+		"/var/lib/jenkins/workspace/app@2":       "/var/lib/jenkins/workspace/app@2",
+		"/home/jenkins@corp/jenkins":             "/home/***@corp/jenkins",
+		`C:\Users\jenkins\app@2\@tmp`:            `C:\Users\jenkins\app@2\@tmp`,
+		"/home/jenkins/s3cretword@2/x":           "/home/jenkins/***@2/x",
+		"/home/Tok3nUser/jenkins":                "/home/***/jenkins",
+		"https://jenkins@repo.example/a":         "https://***@repo.example/a",
+		"https://repo.example/jenkins?q=jenkins": "https://repo.example/jenkins?q=***",
+		"/srv/app@2":                             "/srv/app@2",
+	} {
+		got := s
+		Path(&got)
+		if got = Shown(Values(got)); got != want {
+			t.Errorf("%s: %s, want %s", s, got, want)
+		}
+	}
+}
