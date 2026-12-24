@@ -4904,9 +4904,11 @@ they are). It reads them before the build tool runs:
   ordinary word (`jenkins`, `corp-deployer`: lower-case letters only, in
   parts joined by `.`, `-` or `_`) and no other secret has the same value,
   it stays in the coordinates and versions of the report and the exported
-  model (`io.jenkins.plugins:workflow-api`), and is masked everywhere else:
-  in URLs, messages, the build tool's output, module names and repository
-  names. A user with a digit or an upper-case letter may be a token, and is
+  model (`io.jenkins.plugins:workflow-api`), and in the IDs, URLs and content
+  filters of the exported model's repositories, so that `jvmup check --model`
+  finds them (not in the query of a URL, nor in one with an `@`). It is
+  masked everywhere else: in messages, the build tool's output, module
+  names, and the repository names and URLs of a report. A user with a digit or an upper-case letter may be a token, and is
   masked in coordinates too;
 
 * for sbt, the passwords of the credentials file `SBT_CREDENTIALS` names,

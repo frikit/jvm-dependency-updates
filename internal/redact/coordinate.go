@@ -41,8 +41,33 @@ func Coordinate(parts ...*string) {
 		return
 	}
 	for _, p := range parts {
-		*p = strings.Map(func(r rune) rune { return markBase + r }, *p)
+		*p = mark(*p)
 	}
+}
+
+// repositoryPart is a part of the ID, the URL or a content filter of a
+// repository that a coordinate may hold too.
+var repositoryPart = regexp.MustCompile(`[A-Za-z0-9._+-]+`)
+
+// RepositoryText marks s, the ID or the URL of a repository, or a group or an
+// artifact its content filter names, as Coordinate does a coordinate, up to
+// the query or fragment of a URL: a model whose repository lost a word of
+// them finds nothing there (#223). Nothing is marked when s holds an @, as
+// what is before it may be the user of the URL.
+func RepositoryText(s *string) {
+	if strings.Contains(*s, "@") || !slices.ContainsFunc(knownUsers(), func(u string) bool { return strings.Contains(*s, u) }) {
+		return
+	}
+	end := len(*s)
+	if i := strings.IndexAny(*s, "?#"); i >= 0 && strings.Contains(*s, "://") {
+		end = i
+	}
+	*s = repositoryPart.ReplaceAllStringFunc((*s)[:end], mark) + (*s)[end:]
+}
+
+// mark is s with every character marked.
+func mark(s string) string {
+	return strings.Map(func(r rune) rune { return markBase + r }, s)
 }
 
 // Shown is s without the marks Coordinate made: the last step before a

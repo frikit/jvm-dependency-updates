@@ -223,6 +223,45 @@ func TestUserWithoutPasswordKeepsCoordinates(t *testing.T) {
 	}
 }
 
+// A check of the exported model finds the repositories whose ID and URL hold
+// such a user name, and a token or a password in a URL stays out of the
+// model (#223).
+func TestUserWithoutPasswordKeepsRepositories(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake mvn is a shell script")
+	}
+	path, body := versions("com.example", "lib", "1.0", "1.1")
+	repo := newFakeRepo(t, map[string]string{"/jenkins/releases" + path: body})
+	e2eHome(t, map[string]string{".m2/settings.xml": settingsXML(serverXML("jenkins-releases", "jenkins", ""), "")})
+	dir := t.TempDir()
+	host := strings.TrimPrefix(repo.URL, "http://")
+	pom := `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version>
+  <repositories><repository><id>jenkins-releases</id><url>` + repo.URL + `/jenkins/releases/</url></repository>
+    <repository><id>central</id><url>http://T0ken-223@` + host + `/jenkins/central/</url></repository>
+    <repository><id>other</id><url>http://jenkins:s3cret-223@` + host + `/other/</url></repository></repositories>
+  <dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies>
+</project>`
+	if err := os.WriteFile(filepath.Join(dir, "pom.xml"), []byte(pom), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mvn := filepath.Join(t.TempDir(), "mvn")
+	if err := os.WriteFile(mvn, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := cli(t, "export", "--command", mvn, dir)
+	if !strings.Contains(r.stdout, `"id": "jenkins-releases"`) || !strings.Contains(r.stdout, repo.URL+"/jenkins/releases/") ||
+		strings.Contains(r.stdout+r.stderr, "223") || strings.Contains(r.stdout, "@") {
+		t.Fatalf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	saved := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(saved, []byte(r.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if r = cli(t, "check", "--model", saved); !strings.Contains(r.stdout, "-> 1.1") {
+		t.Errorf("check --model: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
 // A password that ~/.mavenrc gives MAVEN_OPTS through a default assignment is
 // masked where Maven prints the value alone, and one given through a name or
 // a command jvmup does not read gets the warning, in check and in export
