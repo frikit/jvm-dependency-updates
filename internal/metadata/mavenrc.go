@@ -834,12 +834,13 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// where one starts, and joins no lines for them.
 	misread := false
 	// tail is the . FILE at the end of line tailOf, read after the rest of it
-	// (shellSourceTail).
-	tail, tailOf := "", 0
+	// (shellSourceTail): tailFile, shown as tailName, as known before the rest.
+	tail, tailOf, tailFile, tailName := "", 0, "", ""
 	for next := 0; next < len(lines) || tail != ""; {
 		var i int
 		var raw string
-		if tail != "" {
+		isTail := tail != ""
+		if isTail {
 			i, raw, tail = tailOf, tail, ""
 		} else {
 			i, raw = next, lines[next]
@@ -864,8 +865,13 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		heredocs = shellHeredocs(line)
 		wasOpen := open
 		open = open || shellOpenAtEnd(line)
-		if rc.tool == "" && len(blocks) == 0 && !stopped && len(heredocs) == 0 {
-			if file, display, ok := shellSourced(rc, line, lookup); ok {
+		// A tail is read also in a block that the rest of its line opens.
+		if rc.tool == "" && (len(blocks) == 0 || isTail) && !stopped && len(heredocs) == 0 {
+			file, display, ok := tailFile, tailName, isTail
+			if !isTail {
+				file, display, ok = shellSourced(rc, line, lookup)
+			}
+			if ok {
 				// . file, which runs the file's lines in this shell: jvmup
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
@@ -882,11 +888,24 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					stopped = rc.ended
 					continue
 				}
-			} else if head, last, found := shellSourceTail(line); found {
+			} else {
 				// [ -n "$X" ] && . FILE, also on two lines: the file may run,
-				// so what it sets counts as doubtful, and is masked.
-				if file, _, ok := shellSourced(rc, last, lookup); ok && file != "" && regularFile(file) {
-					line, tail, tailOf, open = head, last, i, true
+				// so what it sets counts as doubtful, and is masked. So does
+				// any . FILE alone on the last of the lines joined, whatever
+				// is before it.
+				head, last, found := shellSourceTail(line)
+				if !found && more > 0 && !strings.Contains(line, "\n") {
+					last = strings.TrimSpace(lines[next-1])
+					// The \ stays: { with it opens no block here, inside
+					// which the file would not be read.
+					head, found = strings.CutSuffix(line, strings.TrimRight(lines[next-1], " \t"))
+					head += "\\"
+				}
+				if found {
+					if file, display, ok := shellSourced(rc, last, lookup); ok && file != "" && regularFile(file) {
+						line, tail, tailOf, open = strings.TrimSpace(head), last, i, true
+						tailFile, tailName = file, display
+					}
 				}
 			}
 		}
@@ -1859,25 +1878,55 @@ func MavenGetenv(dir string, l MavenLauncher, name string) string {
 // the shell knows whether the file is read.
 var shellSourceLine = regexp.MustCompile(`^(?:(?:\[\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+)\s+\]|test\s+-([fre])\s+([^\s;&|<>()` + "`" + `]+))\s*&&\s*)?\.\s+([^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
 
-// shellTailSource finds a . FILE at the end of a line, after other words.
-var shellTailSource = regexp.MustCompile(`^(?s:(.*\S))\s+(\.\s+[^\s;&|<>()` + "`" + `]+)\s*(?:#.*)?$`)
+// shellBeforeCommand are the words that may stand before a command and run
+// it in this shell.
+var shellBeforeCommand = map[string]bool{"!": true, "time": true, "command": true, "builtin": true, "eval": true}
 
-// shellBeforeCommand matches a text after which a command starts: a &&, a ||
-// or a ;, or assignments and words that stand before a command. The . in
-// grep . FILE is no command.
-var shellBeforeCommand = regexp.MustCompile(`(?:&&|\|\||;|(?:^|&&|\|\||;)\s*(?:(?:!|time|command|builtin|[A-Za-z_][A-Za-z0-9_]*\+?=[^\s;&|]*)\s*)+)$`)
-
-// shellSourceTail splits a line that ends in a . FILE that is a command of
-// its own into what is before it and the . FILE (#223).
+// shellSourceTail splits a line whose last command is a . FILE, after other
+// commands (&&, ||, ;), or after assignments and redirections of its own,
+// into what is before it and the . FILE (#223). The . in grep . FILE, in
+// quotes or in a comment is no command, and one after a | sets nothing here.
 func shellSourceTail(line string) (head, source string, ok bool) {
-	m := shellTailSource.FindStringSubmatch(line)
-	if m == nil {
+	dot, args, first, end := -1, 0, true, len(line)
+	for i := 0; i < len(line); {
+		if m := shellRedirection.FindString(line[i:]); m != "" {
+			i += len(m)
+			i += shellWordLen(line[i:])
+			continue
+		}
+		switch c := line[i]; c {
+		case ' ', '\t', '\n':
+			i++
+			continue
+		case '#':
+			end, i = i, len(line)
+			continue
+		case ';', '&', '|', '(', ')':
+			dot, args, first = -1, 0, c == ';' || c == '&'
+			if i++; i < len(line) && line[i] == c {
+				i++
+				first = first || c == '|'
+			}
+			continue
+		}
+		n := shellWordLen(line[i:])
+		if n == 0 {
+			return "", "", false
+		}
+		switch word := line[i : i+n]; {
+		case dot >= 0:
+			args++
+		case first && word == ".":
+			dot = i
+		case !shellBeforeCommand[word] && !shellAssignmentWord.MatchString(word):
+			first = false
+		}
+		i += n
+	}
+	if dot <= 0 || args != 1 {
 		return "", "", false
 	}
-	if _, quote := shellGoesOn(m[1]); quote || !shellBeforeCommand.MatchString(m[1]) {
-		return "", "", false
-	}
-	return m[1], m[2], true
+	return strings.TrimSpace(line[:dot]), strings.TrimSpace(line[dot:end]), true
 }
 
 // regularFile reports whether file is one readSourced reads.

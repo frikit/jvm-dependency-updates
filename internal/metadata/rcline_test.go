@@ -626,7 +626,7 @@ func TestMavenUnmaskedSecretsIFS(t *testing.T) {
 // The password in a file that a line sources after other commands or words, on
 // one line or two, is masked, and gets no cannot-mask warning (0.58.0 masked
 // it only on two lines). macOS's sh, dash and bash 5 source it in each of
-// these but the last five (#223).
+// these but those not masked (#223).
 func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("~/.mavenrc")
@@ -634,20 +634,31 @@ func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	for rc, masked := range map[string]bool{
-		"[ -n \"$HOME\" ] && \\\n. ~/.s\n":          true,
-		"[ -n \"$HOME\" ] && . ~/.s\n":              true,
-		"[ -n \"$HOME\" ] &&\n. ~/.s\n":             true,
-		"[ -z \"$HOME\" ] || . ~/.s # mine\n":       true,
-		"true && \\\n. ~/.s\n":                      true,
-		"Y=1 \\\n. ~/.s\n":                          true,
-		"Y=1; . ~/.s\n":                             true,
-		"[ -d ~/ ] && [ -r ~/.s ] && . ~/.s\n":      true,
-		"[ -n \"$HOME\" ] && \\\n[ 1 ] && . ~/.s\n": true,
-		"X=\"a\n && . ~/.s\"\n":                     false,
-		"# x && . ~/.s\n":                           false,
-		"grep . ~/.s\n":                             false,
-		"true && grep -c . ~/.s\n":                  false,
-		"cat f | . ~/.s\n":                          false,
+		"[ -n \"$HOME\" ] && \\\n. ~/.s\n":             true,
+		"[ -n \"$HOME\" ] && . ~/.s\n":                 true,
+		"[ -n \"$HOME\" ] &&\n. ~/.s\n":                true,
+		"[ -z \"$HOME\" ] || . ~/.s # mine\n":          true,
+		"true && \\\n. ~/.s\n":                         true,
+		"Y=1 \\\n. ~/.s\n":                             true,
+		"Y=1; . ~/.s\n":                                true,
+		"[ -d ~/ ] && [ -r ~/.s ] && . ~/.s\n":         true,
+		"[ -n \"$HOME\" ] && \\\n[ 1 ] && . ~/.s\n":    true,
+		"[ -n \"$HOME\" ] &&\\\n. ~/.s\n":              true,
+		"true&&\\\n. ~/.s\n":                           true,
+		"true;. ~/.s\n":                                true,
+		"Y=\"a b\" \\\n. ~/.s\n":                       true,
+		"Y='a b' . ~/.s\n":                             true,
+		"Y=$(echo a b) \\\n. ~/.s\n":                   true,
+		"2>/dev/null \\\n. ~/.s\n":                     true,
+		"{\\\n\t. ~/.s\n}\n":                           true,
+		"true && {\\\n\t[ -f ~/.s ] &&\\\n. ~/.s\n}\n": true,
+		"echo \"a; X=1\" . ~/.s\n":                     false,
+		": hi # x && . ~/.s\n":                         false,
+		"X=\"a\n && . ~/.s\"\n":                        false,
+		"# x && . ~/.s\n":                              false,
+		"grep . ~/.s\n":                                false,
+		"true && grep -c . ~/.s\n":                     false,
+		"cat f | . ~/.s\n":                             false,
 	} {
 		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
 		if got := env.unmaskedSecrets(project); masked && len(got) != 0 {
