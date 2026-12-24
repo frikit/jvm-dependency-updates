@@ -135,8 +135,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 			if !opts.SkipBuildConfig {
 				p.Build = buildConfig(nil, rt, root, command)
 				wrapperRuntime(p.Build, rt, root, known, command)
-				p.Warnings = append(p.Warnings, oldJavaWarning(p.Build)...)
 			}
+			p.Warnings = append(p.Warnings, oldJavaWarning(rt, root, known, command)...)
 			p.Warnings = append(p.Warnings, unmasked...)
 			return &extract.PartialError{Project: p, Err: err}
 		}
@@ -213,8 +213,8 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		data := effectiveSettings(ctx, root, command, plugin, settings, tmp, opts.Log)
 		project.Build = buildConfig(data, rt, root, command)
 		wrapperRuntime(project.Build, rt, root, known, command)
-		project.Warnings = append(project.Warnings, oldJavaWarning(project.Build)...)
 	}
+	project.Warnings = append(project.Warnings, oldJavaWarning(rt, root, known, command)...)
 	return &project, nil
 }
 
@@ -270,29 +270,16 @@ func wrapperRuntime(b *model.BuildConfig, rt *mavenRuntime, root, known, command
 	b.MavenSystemProperties = runtimeProperties(fb, runtime.GOOS)
 }
 
-// oldJavaWarning is the project warning of a build whose Maven ran on a
-// Java before 17, the oldest whose rules jvmup follows; none otherwise.
-func oldJavaWarning(b *model.BuildConfig) []string {
+// oldJavaWarning is extract.OldJavaWarning for the Maven of this run, by the
+// version buildConfig and wrapperRuntime know. It starts nothing, so jvmup
+// export, which keeps no build config, asks it too.
+func oldJavaWarning(rt *mavenRuntime, root, known, command string) []string {
+	b := buildConfig(nil, rt, root, command)
+	wrapperRuntime(b, rt, root, known, command)
 	if b == nil {
 		return nil
 	}
-	if n := javaFeature(b.MavenJavaVersion); n == 0 || n >= 17 {
-		return nil
-	}
-	return []string{fmt.Sprintf("Maven runs on Java %s; jvmup supports Java 17 and later, and checked the build as if Maven ran on Java 17", b.MavenJavaVersion)}
-}
-
-// javaFeature is the feature release of a java.version: 21 of 21.0.13, 25
-// of 25-ea and 25+36, 1 of 1.8.0_402; 0 when it does not start with one.
-func javaFeature(v string) int {
-	if i := strings.IndexAny(v, ".-+"); i >= 0 {
-		v = v[:i]
-	}
-	n, err := strconv.Atoi(v)
-	if err != nil || v[0] == '0' {
-		return 0
-	}
-	return n
+	return extract.OldJavaWarning("Maven", b.MavenJavaVersion)
 }
 
 // runtimeProperties are the system properties of the JVM Maven ran in, on
@@ -325,7 +312,7 @@ func runtimeProperties(rt *mavenRuntime, goos string) model.JVMProperties {
 	// Java 9 and later number the specification and class file versions
 	// after the feature release: 21.0.13 is specification 21, class 65.0
 	// (checked with JDK 21 and 25).
-	if n := javaFeature(rt.javaVersion); n >= 9 {
+	if n := extract.JavaFeature(rt.javaVersion); n >= 9 {
 		feature := strconv.Itoa(n)
 		props["java.specification.version"] = feature
 		props["java.vm.specification.version"] = feature

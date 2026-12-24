@@ -21,6 +21,8 @@ The goal streams the report and fails if jvmup exits with a nonzero status:
 `jvmup: updates available` for exit 1, `jvmup: check incomplete (exit 3)`
 for an incomplete check with `--strict`, `jvmup failed (exit N)` otherwise.
 
+The plugin needs Maven to run on Java 17 or later.
+
 ## Zero-install alternative
 
 Run the binary directly from the reactor root:

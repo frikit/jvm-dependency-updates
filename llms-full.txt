@@ -674,8 +674,7 @@ There are two kinds of exporter:
 * **sbt, Mill, Maven and Gradle** are exported by running the build tool
   once (see [architecture](architecture.md#exporters)). The tool and a JDK
   must be installed. jvmup supports build tools that run on Java 17, 21 and
-  25. A build whose Maven runs on an older Java is checked as if it ran on
-  Java 17, and a project warning says so.
+  25 ([an older Java](#a-build-tool-on-an-older-java)).
 * **Every other tool** is read from its files. Nothing is run, compiled or
   downloaded while reading, so a JDK is not needed. Values computed by code
   (a version built with a function call, a variable defined somewhere
@@ -703,6 +702,20 @@ and repository URLs lose any credentials before they appear in output.
 | [Ant](#ant) | `ivy.xml`, `ivysettings.xml`, `build.xml` | Maven Central |
 | [scala-cli](#scala-cli) | `//> using` directives in sources | Maven Central |
 | [Scripts](#scripts-jbang-kotlin-groovy) | directives in JBang, Kotlin and Groovy scripts | Maven Central |
+
+## A build tool on an older Java
+
+When sbt, Mill, Maven, Gradle or JeKa runs on a Java before 17, jvmup still
+reads the build, looks its versions up as if the tool ran on Java 17, and
+says so in a project warning. The version is the one `mvn -v` shows; for the
+other tools, and for a Maven wrapper that names its Maven version, it is
+`JAVA_VERSION` in the `release` file of the JDK the tool runs on. A JDK that
+is not known, or has no such file, gives no warning.
+
+`jvmup export` writes the warning into the model, and
+`jvmup check --model FILE` shows the model's warnings. It adds none of its
+own: the build may have run on another machine, so the JDK here says nothing
+about it.
 
 ## sbt, Mill, Maven and Gradle
 
@@ -7064,7 +7077,9 @@ init script because that is the first file it compiles, and an older sbt
 launcher (such as sbt 1.4.9) fails with "The Security Manager is
 deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_HOME` to a JDK that
 version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
-jvmup .` on macOS), or update the tool.
+jvmup .` on macOS), or update the tool. jvmup supports build tools that run
+on Java 17, 21 and 25: a tool version that needs an older JDK has to be
+updated.
 
 Maven 3.2.5 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
@@ -9798,6 +9813,8 @@ Use quotes inside the property value for arguments containing spaces.
 The goal streams the report and fails if jvmup exits with a nonzero status:
 `jvmup: updates available` for exit 1, `jvmup: check incomplete (exit 3)`
 for an incomplete check with `--strict`, `jvmup failed (exit N)` otherwise.
+
+The plugin needs Maven to run on Java 17 or later.
 
 ## Zero-install alternative
 

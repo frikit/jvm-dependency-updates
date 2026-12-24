@@ -62,7 +62,9 @@ init script because that is the first file it compiles, and an older sbt
 launcher (such as sbt 1.4.9) fails with "The Security Manager is
 deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_HOME` to a JDK that
 version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
-jvmup .` on macOS), or update the tool.
+jvmup .` on macOS), or update the tool. jvmup supports build tools that run
+on Java 17, 21 and 25: a tool version that needs an older JDK has to be
+updated.
 
 Maven 3.2.5 is the oldest Maven jvmup runs; with an older one (also
 through `mvnw`) it reads the POM files itself and exits `2` (see [which
