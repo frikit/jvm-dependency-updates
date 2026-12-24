@@ -228,7 +228,7 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 
 // Maven 3.9 and later send credentials as maven-resolver's configuration
 // says (observed with Maven 3.9.11, 3.9.16, 3.10.2 and 3.10.3, and
-// 4.0.0-alpha-8 to rc-7 with preemptiveAuth).
+// 4.0.0-alpha-3 to rc-7; 3.9.0 and alpha-3 have no preemptiveAuth) (#233).
 func TestMavenForRepo(t *testing.T) {
 	apache := func(props ...string) map[string]string {
 		m := map[string]string{"maven.resolver.transport": "apache"}
@@ -273,6 +273,10 @@ func TestMavenForRepo(t *testing.T) {
 		{name: "rc-5 preemptiveAuth over credentialEncoding", version: "4.0.0-rc-5", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
 		{name: "alpha-9 preemptiveAuth over credentialEncoding", version: "4.0.0-alpha-9", props: apache(preemptive, utf8Encoding), basic: asciiBytes, proxy: utf8Bytes},
 		{name: "alpha-8 ignores the 3.10 name", version: "4.0.0-alpha-8", props: map[string]string{"aether.transport.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "alpha-8 reads the 3.9 names", version: "4.0.0-alpha-8", props: map[string]string{"aether.connector.http.preemptiveAuth": "true", "aether.connector.http.credentialEncoding": "UTF-8"}, basic: asciiBytes, proxy: utf8Bytes},
+		{name: "alpha-3 credentialEncoding", version: "4.0.0-alpha-3", props: map[string]string{"aether.connector.http.credentialEncoding": "UTF-8"}, basic: utf8Bytes, proxy: utf8Bytes},
+		{name: "alpha-3 has no preemptiveAuth", version: "4.0.0-alpha-3", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
+		{name: "3.9.0 has no preemptiveAuth", version: "3.9.0", props: map[string]string{"aether.connector.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes},
 		{name: "rc-5 JDK transport reads no option", version: "4.0.0-rc-5", props: map[string]string{"aether.transport.http.preemptiveAuth": "true"}, basic: latin1Bytes, proxy: latin1Bytes, userinfo: userinfoNone},
 		{name: "unknown version as 3.10.3", props: apache(preemptive, utf8Encoding), basic: utf8Bytes, proxy: utf8Bytes},
 		{name: "a later Maven 4 as 3.10.3", version: "4.0.0", props: apache(preemptive, utf8Encoding), basic: utf8Bytes, proxy: utf8Bytes},
@@ -289,11 +293,13 @@ func TestMavenForRepo(t *testing.T) {
 // Which Maven versions' native transport holds the repository's credentials
 // for a 401, and keeps an answer by host (observed with 3.9.11, 3.10.3,
 // 4.0.0-rc-7, rc-6 and rc-5; alpha-13 holds them, its cache by host taken
-// from rc-5). Those of a version jvmup does not know go with
+// from rc-5; #226), and with 3.9.0, 3.9.16, 4.0.0-alpha-3, alpha-5 and
+// alpha-8 (#233). Those of a version jvmup does not know go with
 // the first request, so that a repository that answers 404 without them is
-// read, and so do those of Maven 4 over resolver 1.9 (#226).
+// read.
 func TestMavenHoldsCredentials(t *testing.T) {
 	apache := map[string]string{"maven.resolver.transport": "apache"}
+	preemptive39 := map[string]string{"aether.connector.http.preemptiveAuth": "true"}
 	for _, tc := range []struct {
 		version      string
 		props        map[string]string
@@ -301,7 +307,13 @@ func TestMavenHoldsCredentials(t *testing.T) {
 	}{
 		{version: "3.9.11", held: true, byHost: true},
 		{version: "3.10.3", held: true},
-		{version: "4.0.0-alpha-8"},
+		{version: "3.9.0", props: preemptive39, held: true, byHost: true},
+		{version: "3.9.1", props: preemptive39},
+		{version: "4.0.0-alpha-2"},
+		{version: "4.0.0-alpha-3", held: true, byHost: true},
+		{version: "4.0.0-alpha-4", props: preemptive39, held: true, byHost: true},
+		{version: "4.0.0-alpha-5", props: preemptive39},
+		{version: "4.0.0-alpha-8", held: true, byHost: true},
 		{version: "4.0.0-alpha-13", props: apache, held: true, byHost: true},
 		{version: "4.0.0-rc-5", props: apache, held: true, byHost: true},
 		{version: "4.0.0-rc-6", held: true},
@@ -320,9 +332,9 @@ func TestMavenHoldsCredentials(t *testing.T) {
 }
 
 // The user and password in a repository's URL win over a settings.xml
-// server's in the native transport of Maven 4 before rc-7 only, not in
-// Wagon or the JDK transport (observed with 4.0.0-alpha-2 to rc-7, 3.10.0
-// and 3.10.3) (#230).
+// server's in the native transport of Maven 3.9 and of 4 before rc-7 only,
+// not in Wagon or the JDK transport (observed with 3.9.0, 3.9.9 and 3.9.16,
+// 4.0.0-alpha-2 to rc-7, 3.10.0 and 3.10.3) (#230, #233).
 func TestMavenUserinfoFirst(t *testing.T) {
 	for _, tc := range []struct {
 		version, transport string
@@ -341,6 +353,9 @@ func TestMavenUserinfoFirst(t *testing.T) {
 		{"4.0.0", "", false},
 		{"3.10.0", "", false},
 		{"3.10.3", "", false},
+		{"3.9.0", "", true},
+		{"3.9.16", "", true},
+		{"3.9.16", "wagon", false},
 		{"3.8.8", "", false},
 		{"", "", false},
 	} {

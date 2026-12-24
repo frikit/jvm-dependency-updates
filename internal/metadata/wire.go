@@ -77,6 +77,12 @@ type wire struct {
 	// credentials configured for the repository.
 	userinfo      userinfoMode
 	userinfoFirst bool
+	// serverHeaders says that the <httpHeaders> of a settings.xml server
+	// go with every request, also next to the URL's user and password,
+	// which go when the server has no username, and never when a header is
+	// Authorization (Client.getOnce): Maven, the Clojure CLI and JBang
+	// (#233).
+	serverHeaders bool
 	// userinfoAfterBasic holds the userinfo back until a 401 with a Basic
 	// challenge.
 	userinfoAfterBasic bool
@@ -338,13 +344,15 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			nativeByHost(toolVersion) && o.mavenTransport.kind == transportNative
 		w.locationAfterOwn = toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0 || native4
 		// The URL's user and password win over a settings.xml server's in
-		// the native transport of Maven 4 before rc-7 (observed with
+		// the native transport of Maven 3.9 (observed with 3.9.0, 3.9.9 and
+		// 3.9.16) (#233) and of Maven 4 before rc-7 (observed with
 		// 4.0.0-alpha-3 to rc-6, with maven.resolver.transport=apache for
-		// alpha-9 to rc-5, with and without preemptiveAuth, also
-		// for a mirror's URL). The server's go in rc-7, over Wagon and the
-		// JDK transport, and in alpha-2 (observed) (#230).
-		w.userinfoFirst = o.mavenTransport.kind == transportNative && toolVersion != "" &&
-			version.Compare(toolVersion, "4.0.0-alpha-3") >= 0 && version.Compare(toolVersion, "4.0.0-rc-7") < 0
+		// alpha-9 to rc-5), with and without preemptiveAuth, also
+		// for a mirror's URL. The server's go in 3.10 and rc-7, over Wagon
+		// and the JDK transport, and in alpha-2 (observed) (#230).
+		w.userinfoFirst = o.mavenTransport.kind == transportNative &&
+			(resolver19(toolVersion) || nativeByHost(toolVersion) || toolVersion != "" && version.Compare(toolVersion, "4.0.0-rc-6") == 0)
+		w.serverHeaders = true
 		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
 		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
 		// refuses: refusesQuery) appends the path to the URL as text;
@@ -510,6 +518,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// http_proxy: € goes as ?) (#142, #158).
 		w.basic, w.header, w.proxy = latin1Bytes, httpcoreBytes, latin1Bytes
 		w.userinfoFirst = tool != "scripts"
+		// Observed with the Clojure CLI 1.12.8.1686 and JBang 0.145.0
+		// (#233).
+		w.serverHeaders = tool != "leiningen"
 		// The userinfo goes only after a 401 with a Basic challenge
 		// (observed with the same versions): Apache HttpClient answers a
 		// challenge, and the repository is asked without first.
@@ -594,6 +605,15 @@ func nativeByHost(v string) bool {
 	return v != "" && version.Compare(v, "4.0.0-alpha-9") >= 0 && version.Compare(v, "4.0.0-rc-6") < 0
 }
 
+// resolver19 reports whether Maven v reads its repositories with the native
+// transport of maven-resolver 1.9: Maven 3.9, and 4.0.0-alpha-3 to alpha-8
+// (resolver 1.9.4 to 1.9.27; observed with 3.9.0, 3.9.9, 3.9.11, 3.9.16,
+// 4.0.0-alpha-3, alpha-5, alpha-7 and alpha-8) (#233).
+func resolver19(v string) bool {
+	return v != "" && (version.Compare(v, "3.9.0") >= 0 && version.Compare(v, "3.10.0") < 0 ||
+		version.Compare(v, "4.0.0-alpha-3") >= 0 && version.Compare(v, "4.0.0-alpha-9") < 0)
+}
+
 // mavenWire is the configuration of maven-resolver that decides how Maven
 // 3.9 and later send credentials.
 type mavenWire struct {
@@ -616,7 +636,7 @@ type mavenWire struct {
 //     mavenTransportOf) sends as Maven 3.8 does, Basic authentication
 //     after the 401 (wagonAuth).
 //   - credentialEncoding (aether.connector.http.* in Maven 3.9, resolver
-//     1.9; aether.transport.http.* in 3.10 and 4, resolver 2), for the
+//     1.9; aether.transport.http.* in 3.10 and 4 from alpha-9, resolver 2), for the
 //     repository (with the suffix .<id>) or for all, sets the charset of
 //     Basic authentication, of the proxy's credentials and of userinfo.
 //   - preemptiveAuth sends Basic authentication with the first request as
@@ -642,8 +662,9 @@ func (w wire) forRepo(id string) wire {
 		return w
 	}
 	prefix := "aether.transport.http."
-	resolver19 := m.version != "" && version.Compare(m.version, "3.10.0") < 0
-	if resolver19 {
+	maven39 := m.version != "" && version.Compare(m.version, "3.10.0") < 0
+	old := maven39 || resolver19(m.version)
+	if old {
 		prefix = "aether.connector.http."
 	}
 	get := func(key string) (string, bool) {
@@ -659,11 +680,15 @@ func (w wire) forRepo(id string) wire {
 		}
 	}
 	preemptive := false
-	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
+	// Resolver 1.9.6 brought preemptiveAuth: Maven 3.9.0 (1.9.4) and
+	// 4.0.0-alpha-3 ignore it, 3.9.1 (1.9.7) and alpha-5 read it (3.9.1 from
+	// its resolver's version, the others observed; alpha-4 has 1.9.4) (#233).
+	reads := !old || !maven39 && version.Compare(m.version, "4.0.0-alpha-5") >= 0 || maven39 && version.Compare(m.version, "3.9.1") >= 0
+	if v, ok := get(prefix + "preemptiveAuth"); ok && reads && strings.EqualFold(strings.TrimSpace(v), "true") {
 		preemptive = true
 		// A Maven 4 after rc-7 is taken to have resolver 2.0.27 or later, as
 		// 3.10.3. Maven 4.0.0-alpha-8 ignores this name (observed).
-		if resolver19 || m.version != "" && (version.Compare(m.version, "3.10.3") < 0 ||
+		if old || m.version != "" && (version.Compare(m.version, "3.10.3") < 0 ||
 			version.Compare(m.version, "4.0.0-alpha-9") >= 0 && version.Compare(m.version, "4.0.0-rc-7") <= 0) {
 			w.basic = asciiBytes
 		}
@@ -679,18 +704,17 @@ func (w wire) forRepo(id string) wire {
 	// too, each with its own credentials. The user and password of the URL wait the same way. With
 	// preemptiveAuth they go with the first request (observed through a
 	// logging server with Maven 3.9.11 and 3.10.3 (#175), 4.0.0-rc-7 and
-	// rc-6, and rc-5 with maven.resolver.transport=apache (#226)). Maven 4.0.0-alpha-1 to alpha-8, over resolver 1.9, wait too,
-	// with the option names of 3.9, which jvmup does not read for them: it
-	// sends theirs with the first request, as those of a Maven whose version
-	// it does not know, whose option names it does not know either.
+	// rc-6, and rc-5 with maven.resolver.transport=apache (#226), and
+	// 4.0.0-alpha-3 to alpha-8, as 3.9 (#233)). Those of a Maven whose
+	// version jvmup does not know go with the first request: it does not
+	// know its option names either. So do those of 4.0.0-alpha-1 and
+	// alpha-2, which read with Wagon and wait (observed with alpha-2).
 	if !preemptive && m.version != "" &&
-		(version.Compare(m.version, "4.0.0-alpha-1") < 0 || version.Compare(m.version, "4.0.0-alpha-9") >= 0) {
+		(version.Compare(m.version, "4.0.0-alpha-1") < 0 || version.Compare(m.version, "4.0.0-alpha-3") >= 0) {
 		w.configuredAfterBasic, w.keepsAnswer, w.prefersDigest = true, true, true
-		w.userinfoAfterBasic, w.answerByHost = true, resolver19 || nativeByHost(m.version)
+		w.userinfoAfterBasic, w.answerByHost = true, old || nativeByHost(m.version)
 	}
-	if v, ok := get(prefix + "preemptiveAuth"); ok && strings.EqualFold(strings.TrimSpace(v), "true") {
-		w.preemptiveAuth = true
-	}
+	w.preemptiveAuth = preemptive
 	// maxRedirects (aether.connector.http.maxRedirects from resolver
 	// 1.9.23, Maven 3.9.10; aether.transport.apache.maxRedirects in
 	// resolver 2), for the repository or for all, read as ConfigUtils
@@ -698,9 +722,9 @@ func (w wire) forRepo(id string) wire {
 	// less as its own 50 (observed with 3.9.16 and 3.10.3 through a
 	// logging server: 2, 7, 1 for the repository over 3 for all, 0 and -1
 	// as 50, a value that is not a number as 5) (#153).
-	if !resolver19 || version.Compare(m.version, "3.9.10") >= 0 {
+	if !maven39 || version.Compare(m.version, "3.9.10") >= 0 {
 		key := "aether.transport.apache.maxRedirects"
-		if resolver19 {
+		if maven39 {
 			key = "aether.connector.http.maxRedirects"
 		}
 		keys := []string{key}

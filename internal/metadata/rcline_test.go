@@ -2,6 +2,7 @@ package metadata
 
 import (
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -817,4 +819,172 @@ func TestMavenrcSourcedInBlocks(t *testing.T) {
 	}
 	// A file that sources itself in a block ends.
 	rcEvalEnv(t, "3.9.9", "if true; then\n. ~/.r\n. ~/.r\nfi\n", map[string]string{".r": "if true; then\n. ~/.r\n. ~/.r\nfi\n. ~/.r\n. ~/.r\n"})
+}
+
+// Files that rc files source have one limit for all reads, those of a file
+// that sources itself included; the . past it gets the cannot-mask warning. A
+// file sourced again with the same variables is not read again (#236).
+func TestMavenrcSourcedReadsLimited(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	block := func(s string) string { return "if true; then\n" + s + "fi\n" }
+	again := strings.Repeat(". ~/.r\n", 16)
+	big := strings.Repeat("# "+strings.Repeat("x", 61)+"\n", 4096)
+	masked := func(home, project string) bool {
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		defer redact.ForgetSecrets()
+		return redact.Text("the value is s3cret-236") == "the value is ***"
+	}
+	const secret = "MAVEN_OPTS=-Drepo.password=s3cret-236\n"
+	for _, tc := range []struct {
+		name, rc    string
+		files       map[string]string
+		least, most int
+		masked      bool
+	}{
+		// 256 KiB, 272 reads before.
+		{"large, sources itself", block(again), map[string]string{".r": big[:256<<10-len(again)] + again}, 2, 5, false},
+		{"sources itself in a block", block(again), map[string]string{".r": block(again) + secret}, 1, 1, true},
+		{"sourced in many blocks", strings.Repeat(block(". ~/.a\n"), 40) + block(". ~/.s\n"), map[string]string{".a": "Z=1\n", ".s": secret}, 2, 2, true},
+		{"other variables each time", strings.Repeat("N=x$N\n"+block(". ~/.a\n"), 70) + block(". ~/.s\n"), map[string]string{".a": "Z=1\n", ".s": secret}, maxRCReads, maxRCReads, false},
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", tc.rc, tc.files)
+		if n := env.rc.reads.files; n < tc.least || n > tc.most || env.rc.reads.bytes > maxRCReadBytes {
+			t.Errorf("%s: %d files read, %d bytes", tc.name, n, env.rc.reads.bytes)
+		}
+		if got := env.unmaskedSecrets(project); len(got) == 0 {
+			t.Errorf("%s: no warning", tc.name)
+		}
+		if got := masked(home, project); got != tc.masked {
+			t.Errorf("%s: masked %v", tc.name, got)
+		}
+	}
+	// Large files read once do not count, in a block or not; past the limit a
+	// line outside any block gets the warning too.
+	large := strings.Repeat("#", 1<<20)
+	for _, tc := range []struct {
+		rc            string
+		files, warned int
+		masked        bool
+	}{
+		{". ~/.a\n. ~/.b\n. ~/.s\n", 3, 0, true},
+		{block(". ~/.a\n. ~/.b\n. ~/.s\n"), 3, 3, true},
+		{". ~/.a\n. ~/.a\n. ~/./.a\n. ~/.s\n", 3, 1, true},
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", tc.rc, map[string]string{".a": large, ".b": large, ".s": secret})
+		if got := env.unmaskedSecrets(project); len(got) != tc.warned || env.rc.reads.files != tc.files || masked(home, project) != tc.masked {
+			t.Errorf("%q: %d files, %q", tc.rc, env.rc.reads.files, got)
+		}
+	}
+}
+
+// Reading a line that sources a file in a block takes as long however many
+// variables the lines before it set: this took minutes when each such line
+// wrote them all out (#236).
+func TestMavenrcManySourcingLines(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	var rc strings.Builder
+	for i := range 12000 {
+		fmt.Fprintf(&rc, "V%d=1\n", i)
+	}
+	rc.WriteString("if true; then\n" + strings.Repeat(". ~/.a\n", 18000) + "fi\n")
+	start := time.Now()
+	env, _, _ := rcEvalEnv(t, "3.9.9", rc.String(), map[string]string{".a": "Z=1\n"})
+	if d := time.Since(start); d > 20*time.Second || env.rc.reads.files != 1 {
+		t.Errorf("%v, %d files read", d, env.rc.reads.files)
+	}
+	// The state tells the variables apart, not the way they got their values.
+	one, two := &mavenrc{vars: map[string]string{}, functions: map[string]bool{}}, &mavenrc{vars: map[string]string{}, functions: map[string]bool{}}
+	one.setVar("A", "1")
+	one.setVar("B", "2")
+	two.setVar("A", "2")
+	two.setVar("B", "1")
+	if one.state == two.state {
+		t.Error("A=1 B=2 and A=2 B=1 have the same state")
+	}
+	two.setVar("B", "2")
+	two.setVar("A", "1")
+	if one.state != two.state {
+		t.Error("the same variables have two states")
+	}
+	two.addFunction("A")
+	two.addFunction("A")
+	if one.state == two.state {
+		t.Error("a function does not change the state")
+	}
+}
+
+// What a function that is never called sets, and what stands as text after
+// true or echo, leaves the name of a sourced file as it is: no cannot-mask
+// warning. A call of the function, or a line that may be one, keeps it, also
+// when later lines set Maven's variables (#236).
+func TestMavenrcSourcedNameKept(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const set = "MAVEN_OPTS=\nMAVEN_ARGS=\nMAVEN_DEBUG_OPTS=\n"
+	for rc, warned := range map[string]bool{
+		"f() {\n. ~/.x\n}\n. ~/.s\n":                                                   false,
+		"f() {\nHOME=\"$HOME/alt\"\n}\n. ~/.s\n":                                       false,
+		"f() {\nif true; then\nexport HOME=\"$HOME/alt\"\nfi\n}\n. \"$HOME/.s\"\n":     false,
+		"true \\\nF=.s\n. \"$HOME/$F\"\n":                                              false,
+		"echo F=.s\n. \"$HOME/$F\"\n":                                                  false,
+		"f() {\n. ~/.x\n}\nf\n" + set + ". ~/.s\n":                                     true,
+		"f() {\nHOME=\"$HOME/alt\"\n}\nf\n" + set + ". ~/.s\n":                         true,
+		"f() {\nHOME=\"$HOME/alt\"\n}\ntime f\n" + set + ". \"$HOME/.s\"\n":            true,
+		"f() {\n:\n}\ng() { HOME=\"$HOME/alt\"; }\n. ~/.s\n":                           true,
+		"my+f() {\nHOME=\"$HOME/alt\"\n}\nmy+f\n" + set + ". ~/.s\n":                   true,
+		"my+f() {\n. ~/.x\n}\nmy+f\n" + set + ". ~/.s\n":                               true,
+		"test() {\nHOME=\"$HOME/alt\"\n}\ntest -f ~/.s && . ~/.s\n" + set + ". ~/.s\n": true,
+		"command() {\nHOME=\"$HOME/alt\"\n}\ncommand -v java\n" + set + ". ~/.s\n":     true,
+		"command() {\n. ~/.x\n}\ncommand -V java\n" + set + ". ~/.s\n":                 true,
+		"if true; then\n. ~/.x\nfi\n" + set + ". ~/.s\n":                               true,
+		"f() {\n. ~/.x\n}\nif true; then\n. ~/.x\nfi\n" + set + ". ~/.s\n":             true,
+		"true() { F=.s; }\ntrue F=.a\n" + set + ". \"$HOME/$F\"\n":                     true,
+		"true && F=.s\n. \"$HOME/$F\"\n":                                               true,
+		"HOME=\"$HOME/alt\"\n. ~/.s\n":                                                 true,
+		"f() {\n. ~/.x\n}\neval f\n" + set + "[ -n \"$HOME\" ] && . ~/.s\n":            true,
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", "F=.a\n"+rc, map[string]string{
+			".a": "Z=1\n", ".s": "Z=1\n", ".x": "HOME=\"$HOME/alt\"\n", "alt/.s": "MAVEN_OPTS=-Drepo.password=s3cret-236\n"})
+		if got := env.unmaskedSecrets(project); len(got) > 0 != warned {
+			t.Errorf("%q: %q", rc, got)
+		}
+	}
+}
+
+// A password that a file sourced in a block gives a variable is masked where a
+// later line gives it to Maven, as is one in a file sourced through \command;
+// both keep the warning (#236).
+func TestMavenrcSourcedVariableMasked(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	for _, rc := range []string{
+		"if true; then\n. ~/.p\nfi\nMAVEN_OPTS=-Drepo.password=$P\n",
+		"P=x\nif true; then\n. ~/.p\nfi\nexport MAVEN_OPTS=\"$MAVEN_OPTS -Drepo.password=$P\"\n",
+		"f() {\n. ~/.p\n}\nf\nMAVEN_OPTS=-Drepo.password=$P\n",
+		"{ . ~/.p; }\nexport REPO_PASSWORD=$P\n",
+		"\\command . ~/.s\n",
+		"\"command\" -p \\. ~/.s\n",
+	} {
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".p": "P=s3cret-236\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-236\n"})
+		if got := env.unmaskedSecrets(project); len(got) == 0 || strings.Contains(strings.Join(got, ""), "s3cret") {
+			t.Errorf("%q: warnings %q", rc, got)
+		}
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("the value is s3cret-236"); got != "the value is ***" {
+			t.Errorf("%q: %q", rc, got)
+		}
+		redact.ForgetSecrets()
+	}
 }

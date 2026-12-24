@@ -6,6 +6,47 @@ change behaviour.
 
 ## Unreleased
 
+## 0.61.0 — 2026-12-24
+
+### Security
+
+- Maven's rc files: a password that a file sourced in a condition, a loop, a
+  `{ }` group or a function gives a variable is masked where a later line gives
+  that variable to Maven (`MAVEN_OPTS=-Drepo.password=$P`). So is one in a file
+  sourced as `\command . FILE`. Both lines keep the warning (#236).
+
+### Changed
+
+- Maven 3.9: the username and password in a repository's or mirror's URL win
+  over those of its `settings.xml` server, as in Maven, which sends only the
+  URL's. jvmup sent the server's, so it could be refused by a repository the
+  build reads, and the other way round. With Wagon, and in Maven 3.10, the
+  server's win as before. `JVMUP_REPO_<ID>_*` win over both (#233).
+- Docs: why Maven 3.9.0 to 3.9.12 and 4.0.0-alpha-3 to rc-5 send some requests
+  with `?` for a non-ASCII character of a password, so that a build can fail
+  where jvmup finds versions, and what avoids it (#234).
+
+### Fixed
+
+- Maven, the Clojure CLI and JBang: a `settings.xml` server with
+  `<httpHeaders>` and no username, next to a URL with a username and
+  password: both go, as with the tools. jvmup sent only the headers, and the
+  Clojure CLI's only the URL's (#233).
+- A server's `Authorization` header goes alone also when the URL has a
+  username and password, and an error then names the server, not the URL
+  (#233).
+- Maven 4.0.0-alpha-3 to alpha-8: jvmup reads `credentialEncoding` and, from
+  alpha-5, `preemptiveAuth` under their Maven 3.9 names, and waits for a 401
+  before it sends credentials, as they do. Maven 3.9.0 has no
+  `preemptiveAuth`, and jvmup ignores it there (#233).
+- Maven's rc files: jvmup reads at most 64 files that they source, and at most
+  1 MiB of files it read before. A file that sources itself was read up to 272 times, which took 42 s for
+  one of 256 KiB. A line that names one more file gets the warning that jvmup
+  cannot mask what it sets (#236).
+- Maven's rc files: no more warning that jvmup cannot mask what a sourced file
+  sets when only a function that is never called sets `HOME`, or when its name
+  stands as text in an earlier line (`true F=.s`) (#236).
+
 ## 0.60.0 — 2026-12-24
 
 ### Security
