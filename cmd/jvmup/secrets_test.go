@@ -262,6 +262,49 @@ func TestUserWithoutPasswordKeepsRepositories(t *testing.T) {
 	}
 }
 
+// A check of the exported model of a project in a folder that holds such a user
+// name reads the settings file its .mvn/maven.config names, whose mirror
+// answers (#227).
+func TestUserWithoutPasswordKeepsProjectFolder(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake mvn is a shell script")
+	}
+	path, body := versions("com.example", "lib", "1.0", "1.1")
+	repo := newFakeRepo(t, map[string]string{path: body})
+	e2eHome(t, nil)
+	dir := filepath.Join(t.TempDir(), "jenkins", "app")
+	for name, text := range map[string]string{
+		"pom.xml": `<project><modelVersion>4.0.0</modelVersion><groupId>com.example</groupId><artifactId>app</artifactId><version>1</version>
+  <dependencies><dependency><groupId>com.example</groupId><artifactId>lib</artifactId><version>1.0</version></dependency></dependencies>
+</project>`,
+		".mvn/maven.config": "-s\nconf/settings.xml\n",
+		"conf/settings.xml": settingsXML(serverXML("corp", "jenkins", ""), mirrorXML("all", "*", repo.URL+"/")),
+	} {
+		file := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mvn := filepath.Join(t.TempDir(), "mvn")
+	if err := os.WriteFile(mvn, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r := cli(t, "export", "--command", mvn, dir)
+	saved := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(saved, []byte(r.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(r.stdout, `/jenkins/app"`) || !strings.Contains(r.stdout, `/jenkins/app/pom.xml"`) {
+		t.Errorf("export: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+	if r = cli(t, "check", "--model", saved); !strings.Contains(r.stdout, "-> 1.1") {
+		t.Errorf("check --model: exit %d\n%s%s", r.code, r.stdout, r.stderr)
+	}
+}
+
 // A password that ~/.mavenrc gives MAVEN_OPTS through a default assignment is
 // masked where Maven prints the value alone, and one given through a name or
 // a command jvmup does not read gets the warning, in check and in export

@@ -49,10 +49,10 @@ func Coordinate(parts ...*string) {
 // repository that a coordinate may hold too.
 var repositoryPart = regexp.MustCompile(`[A-Za-z0-9._+-]+`)
 
-// RepositoryText marks s, the ID or the URL of a repository, or a group or an
-// artifact its content filter names, as Coordinate does a coordinate, up to
-// the query or fragment of a URL: a model whose repository lost a word of
-// them finds nothing there (#223). Nothing is marked when s holds an @, as
+// RepositoryText marks s, the ID or the URL of a repository, a group or an
+// artifact its content filter names, or a path (#227), as Coordinate does a
+// coordinate, up to the query or fragment of a URL: a model whose repository
+// lost a word of them finds nothing there (#223). Nothing is marked when s holds an @, as
 // what is before it may be the user of the URL.
 func RepositoryText(s *string) {
 	if strings.Contains(*s, "@") || !slices.ContainsFunc(knownUsers(), func(u string) bool { return strings.Contains(*s, u) }) {
