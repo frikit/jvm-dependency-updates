@@ -2980,6 +2980,8 @@ does not follow:
   variable) or `-l` (its value in lower case), and a `trap` on `DEBUG`,
   `ERR` or `RETURN`: these hold for every line after them, so a later plain
   assignment does not end the doubt;
+* `command` and `builtin`, which run another command; `command -v` and
+  `command -V`, which only tell what a name is, give no warning;
 * a quote that does not end;
 * `IFS` set for the lines after it, when one of the variables names a
   password or a token: the shell then splits them elsewhere than at white
@@ -3016,6 +3018,27 @@ What jvmup reads and masks of such a line:
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
 plain text (there `-Drepo.password="a;b"` gives `a`, and runs `b`).
+
+**Other variables of the rc files.** The rc files may also give Maven a
+password in a variable of its environment. jvmup masks those as it masks the
+ones of its own environment ([below](#secrets-jvmup-knows)): the value of a
+variable whose name holds `password`, `token` or the like
+(`export REPO_PASSWORD=...`), and the password-like `-D` options in
+`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS` and any other
+`*_OPTS` or `*_OPTIONS` variable. It masks every value it can read, also one
+in a condition, a loop or a function, one set again later, and one not
+exported, which `MAVEN_OPTS` may hold. A line that may give a variable with
+such a name, or one the JVM reads options from, a value jvmup does not know
+(`export REPO_PASSWORD=$(pass x)`, `read`) gets the warning when the variable
+may reach Maven: the environment already holds it, or the files may export it.
+A line that may set any variable (`eval`, a sourced file jvmup does not read)
+has the warning about `MAVEN_OPTS` above, which says that it may be another
+variable; none when later lines set `MAVEN_OPTS`, `MAVEN_ARGS` and
+`MAVEN_DEBUG_OPTS`. In the batch files every value a `set` in the file gives
+such a variable is masked, and the warning is the one of the file (checked with
+Maven 3.9.16 and 3.10.3, whose messages printed `${env.REPO_PASSWORD}` and
+`${repo.password}`; which lines export a value, with macOS's `sh`, `dash` and
+bash 5).
 
 The Windows batch rc files get warnings too, and when in doubt jvmup
 warns. A file is unsure when it has any line jvmup is not certain of (see
@@ -4896,6 +4919,8 @@ they are). It reads them before the build tool runs:
 * the values of environment variables whose name holds `password`,
   `passwd`, `passphrase`, `secret`, `token` or `apikey`
   (`CORP_PASSWORD`, `NEXUS_TOKEN`), which build code may read and print;
+* for Maven, those of the variables its rc files set, by the same rules
+  ([MAVEN_ARGS](#4-maven-settingsxml-servers));
 * of every one of these credentials that has a user and no password (a
   `settings.xml` server or proxy with an empty `<password>`, an inline
   coursier `host user:`, an empty `.password` in `credentials.properties`,
@@ -4905,8 +4930,9 @@ they are). It reads them before the build tool runs:
   parts joined by `.`, `-` or `_`) and no other secret has the same value,
   it stays in the coordinates and versions of the report and the exported
   model (`io.jenkins.plugins:workflow-api`), and in the IDs, URLs and content
-  filters of the exported model's repositories, so that `jvmup check --model`
-  finds them (not in the query of a URL, nor in one with an `@`). It is
+  filters of the exported model's repositories, its `root` and the files of its
+  declarations, so that `jvmup check --model`
+  finds them (not in the query of a URL, nor in a URL or a path with an `@`). It is
   masked everywhere else: in messages, the build tool's output, module
   names, and the repository names and URLs of a report. A user with a digit or an upper-case letter may be a token, and is
   masked in coordinates too;

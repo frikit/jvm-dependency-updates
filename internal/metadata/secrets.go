@@ -59,6 +59,26 @@ func RegisterSecrets(opts Options) {
 					redact.Property(d[0], d[1])
 				}
 			}
+			// The other variables they set, as those of the environment:
+			// each value a line gives one, also where it is not exported or
+			// set again later (#227).
+			lookup := func(name string) (string, bool) {
+				if v, ok := env.rc.vars[name]; ok {
+					return v, true
+				}
+				return os.LookupEnv(name)
+			}
+			for name, values := range env.rc.history {
+				for _, v := range values {
+					environmentSecret(name, v, lookup)
+				}
+			}
+			for _, s := range env.rc.secrets {
+				values, _ := env.rcSecretValues(s)
+				for _, v := range values {
+					environmentSecret(s.names[0], v, lookup)
+				}
+			}
 		}
 		// The eval of Maven 4.0.0-rc-4 to rc-7 gives MAVEN_OPTS,
 		// .mvn/jvm.config, MAVEN_DEBUG_OPTS and (rc-4 and rc-5) MAVEN_ARGS
@@ -100,7 +120,9 @@ func RegisterSecrets(opts Options) {
 //   - a line of the Unix rc files that jvmup does not read may set
 //     MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS (MAVEN_CONFIG for a
 //     JAR-based wrapper) to a value jvmup does not know, for every Maven
-//     (#177).
+//     (#177), or export such a value in a variable whose name looks like that
+//     of a password, or that the JVM reads options from (secretVariable)
+//     (#227).
 //
 // None when the script stops before Maven starts. For a Maven of no known
 // version ("") they are those of every Maven and those of unknownMaven
@@ -222,7 +244,34 @@ func (e mavenEnv) unmaskedSecrets(dir string) []string {
 		if s.batch {
 			advice = "set the option with a plain set (set \"MAVEN_OPTS=...\") after the last line jvmup does not read for certain, or give the value to a variable in the environment before running jvmup and name that variable in the option"
 		}
-		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives a -D option there a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, %s", s.where, orList(names, "or"), s.why, advice))
+		gives := "a -D option there"
+		if s.any {
+			gives += ", or a variable of another name that the build prints,"
+		}
+		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives %s a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, %s", s.where, orList(names, "or"), s.why, gives, advice))
+	}
+	for _, s := range e.rc.secrets {
+		n := s.names[0]
+		if s.unreached || !e.rc.doubtful(n) || !e.evalsOpts() && !e.rc.mayExport(n) {
+			// It never runs, a line jvmup reads sets it again later, or it
+			// does not reach Maven, but through a variable above.
+			continue
+		}
+		if _, unknown := e.rcSecretValues(s); !unknown {
+			continue
+		}
+		why := s.why
+		if why == "" {
+			why = "a line jvmup does not read"
+			if strings.Contains(s.text, "$(") || strings.Contains(s.text, "`") {
+				why = "a command substitution"
+			}
+		}
+		gives, advice := "it", "give it the value with a plain assignment jvmup reads, or set it before running jvmup instead"
+		if jvmOptionVariable(n) {
+			gives, advice = "a -D option there", "give the value to a variable with a plain assignment jvmup reads, or export it before running jvmup, and name that variable in the option"
+		}
+		add(fmt.Sprintf("%s may set %s in a way jvmup does not read (%s): if that gives %s a password or a token, jvmup cannot mask its value in Maven's output; to have it masked, %s", s.where, n, why, gives, advice))
 	}
 	if e.rc != nil && e.rc.ifs != "" {
 		// jvmup splits the options at white space only.
@@ -266,13 +315,13 @@ func (e mavenEnv) rcSetRisky(s rcSet) bool {
 	return risky
 }
 
-// rcAssigned finds where a line of an rc file assigns a launcher variable
+// rcAssigned finds where a line of an rc file assigns a variable
 // (also export NAME=, "NAME=, NAME+=, NAME[0]=): the quote before the name,
 // the name and the +; rcAssignments finds ${NAME:=word} too.
-var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(["']?)(MAVEN_OPTS|MAVEN_ARGS|MAVEN_DEBUG_OPTS|MAVEN_CONFIG)(?:\[[^\]]*\])?(\+?)=`)
+var rcAssigned = regexp.MustCompile(`(?:^|[\s;&|(){}])(["']?)([A-Za-z_][A-Za-z0-9_]*)(?:\[[^\]]*\])?(\+?)=`)
 
-// rcAssignment is a place where a line of an rc file assigns the launcher
-// variable name: text is what follows NAME=, or the word of ${NAME:=word}
+// rcAssignment is a place where a line of an rc file assigns the variable
+// name: text is what follows NAME=, or the word of ${NAME:=word}
 // or ${NAME=word} when operand is set, quoted when that is in double
 // quotes, open when no } ends it. adds is set for NAME+=, whose value goes
 // on after the one the variable has.
@@ -283,8 +332,17 @@ type rcAssignment struct {
 
 // rcAssignments returns the places where line assigns a launcher variable.
 func rcAssignments(line string) []rcAssignment {
+	return assignmentsOf(line, func(name string) bool { return slices.Contains(launcherVariables, name) })
+}
+
+// assignmentsOf returns the places where line assigns a variable wanted holds
+// for.
+func assignmentsOf(line string, wanted func(name string) bool) []rcAssignment {
 	var out []rcAssignment
 	for _, m := range rcAssigned.FindAllStringSubmatchIndex(line, -1) {
+		if !wanted(line[m[4]:m[5]]) {
+			continue
+		}
 		if m[3] > m[2] && shellPrintsOnly(line) {
 			// echo "MAVEN_OPTS=..."
 			continue
@@ -293,7 +351,7 @@ func rcAssignments(line string) []rcAssignment {
 		out = append(out, rcAssignment{name: line[m[4]:m[5]], text: line[m[2]:m[3]] + line[m[1]:], adds: m[7] > m[6]})
 	}
 	for _, m := range assignment.FindAllStringSubmatchIndex(line, -1) {
-		if name := line[m[2]:m[3]]; slices.Contains(launcherVariables, name) {
+		if name := line[m[2]:m[3]]; wanted(name) {
 			a := rcAssignment{name: name, text: line[m[1]:], operand: true, quoted: inDoubleQuotes(line[:m[0]])}
 			if end := braceEnd(line, m[1]); end < 0 {
 				a.open = true
@@ -380,22 +438,7 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 	if s.batch {
 		return e.rcBatchDefs(s), true
 	}
-	lookup := func(name string) string {
-		if v, ok := s.at[name]; ok {
-			if v.set {
-				return v.value
-			}
-		} else if v, ok := e.rc.vars[name]; ok {
-			return v
-		}
-		return e.baseValue(name)
-	}
-	doubtful := func(name string) bool {
-		if v, ok := s.at[name]; ok {
-			return v.doubt
-		}
-		return e.rc.maybe[name] || e.rc.doubtful(name)
-	}
+	lookup, doubtful := e.rcLine(s)
 	for _, a := range rcAssignments(s.text) {
 		name := a.name
 		values, reads, ok := a.values(lookup)
@@ -425,6 +468,56 @@ func (e mavenEnv) rcOptions(s rcSet) (defs [][2]string, risky bool) {
 		}
 	}
 	return defs, risky
+}
+
+// rcLine returns the value of a variable as the rc line s reads it, and
+// whether a line jvmup does not read may have given it another.
+func (e mavenEnv) rcLine(s rcSet) (lookup func(string) string, doubtful func(string) bool) {
+	lookup = func(name string) string {
+		if v, ok := s.at[name]; ok {
+			if v.set {
+				return v.value
+			}
+		} else if v, ok := e.rc.vars[name]; ok {
+			return v
+		}
+		return e.baseValue(name)
+	}
+	doubtful = func(name string) bool {
+		if v, ok := s.at[name]; ok {
+			return v.doubt
+		}
+		return e.rc.maybe[name] || e.rc.doubtful(name)
+	}
+	return lookup, doubtful
+}
+
+// rcSecretValues returns the values that s, a line of mavenrc.secrets, may give
+// its variable, to mask: as the line reads the variables in them, and with
+// each value those held (lookups). unknown is set when it may give one jvmup
+// does not know, as for rcOptions (#227).
+func (e mavenEnv) rcSecretValues(s rcSet) (out []string, unknown bool) {
+	name := s.names[0]
+	unknown = s.why != ""
+	lookup, doubtful := e.rcLine(s)
+	for _, a := range assignmentsOf(s.text, func(n string) bool { return n == name }) {
+		values, reads, ok := a.values(lookup)
+		out = append(out, values...)
+		if a.operand && lookup(name) != "" && !doubtful(name) {
+			// ${NAME:=word} leaves the value it has.
+			continue
+		}
+		unknown = unknown || !ok || a.adds && (s.again || doubtful(name)) ||
+			slices.ContainsFunc(reads, func(v string) bool { return doubtful(v) || s.again && e.rc.setsVariable(v, s.at[v]) })
+		if a.adds {
+			reads = append(reads, name)
+		}
+		for _, l := range e.rc.lookups(reads, s.at, e.baseValue) {
+			values, _, _ := a.values(l)
+			out = append(out, values...)
+		}
+	}
+	return out, unknown
 }
 
 // rcMaskDefs returns every password-like -D option jvmup can read in the
@@ -664,33 +757,39 @@ func (s *settings) registerSecrets() {
 	}
 	for _, kv := range os.Environ() {
 		name, v, _ := strings.Cut(kv, "=")
-		switch {
-		case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_PASSWORD"):
-			// With its user, when JVMUP_REPO_<ID>_USERNAME gives one: the
-			// Basic authentication of the pair.
-			user := os.Getenv(strings.TrimSuffix(name, "PASSWORD") + "USERNAME")
-			redact.Credentials(user, v)
-		case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_USERNAME"):
-			// Alone, a token given as the user (#135).
-			if _, ok := os.LookupEnv(strings.TrimSuffix(name, "USERNAME") + "PASSWORD"); !ok {
-				redact.Credentials(v, "")
-			}
-		case slices.Contains(proxyEnvVars, name):
-			// Go sends the userinfo of the environment's proxy itself
-			// (Proxy-Authorization); a user alone too (#135).
-			if user, pass, ok := proxyEnvUserinfo(v); ok {
-				redact.Credentials(user, pass)
-			}
-			redact.Property(name, v)
-		case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS" || name == "MAVEN_CONFIG":
-			redact.JVMOptions(v)
-		default:
-			// A variable that build code may read and print
-			// (sys.env("CORP_PASSWORD"), System.getenv("NEXUS_TOKEN")):
-			// masked even when the build fails before jvmup learns which
-			// credentials it resolved.
-			redact.Property(name, v)
+		environmentSecret(name, v, os.LookupEnv)
+	}
+}
+
+// environmentSecret takes the secrets that the value v of the environment
+// variable name holds, as redact.Secret values; lookup reads the others.
+func environmentSecret(name, v string, lookup func(string) (string, bool)) {
+	switch {
+	case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_PASSWORD"):
+		// With its user, when JVMUP_REPO_<ID>_USERNAME gives one: the
+		// Basic authentication of the pair.
+		user, _ := lookup(strings.TrimSuffix(name, "PASSWORD") + "USERNAME")
+		redact.Credentials(user, v)
+	case strings.HasPrefix(name, "JVMUP_REPO_") && strings.HasSuffix(name, "_USERNAME"):
+		// Alone, a token given as the user (#135).
+		if _, ok := lookup(strings.TrimSuffix(name, "USERNAME") + "PASSWORD"); !ok {
+			redact.Credentials(v, "")
 		}
+	case slices.Contains(proxyEnvVars, name):
+		// Go sends the userinfo of the environment's proxy itself
+		// (Proxy-Authorization); a user alone too (#135).
+		if user, pass, ok := proxyEnvUserinfo(v); ok {
+			redact.Credentials(user, pass)
+		}
+		redact.Property(name, v)
+	case strings.HasSuffix(name, "_OPTS") || strings.HasSuffix(name, "_OPTIONS") || name == "MAVEN_ARGS" || name == "MAVEN_CONFIG":
+		redact.JVMOptions(v)
+	default:
+		// A variable that build code may read and print
+		// (sys.env("CORP_PASSWORD"), System.getenv("NEXUS_TOKEN")):
+		// masked even when the build fails before jvmup learns which
+		// credentials it resolved.
+		redact.Property(name, v)
 	}
 }
 
