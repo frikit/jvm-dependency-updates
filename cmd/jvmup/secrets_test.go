@@ -345,8 +345,15 @@ func TestMavenrcDefaultAssignmentLeavesNoOutput(t *testing.T) {
 		{rc: "export \"MAVEN_OPTS=-Drepo.password=s3cret-216\"\n"},
 		{rc: ": ${MAVEN_OPTS[0]:=-Drepo.password=s3cret-216}\n", bash: true},
 		{rc: "export \\\n$N=-Drepo.password=s3cret-216\n", warn: true},
+		// The password in a file the line sources (#223).
+		{rc: "[ -n \"$HOME\" ] &&\\\n. ~/.s\n"},
+		{rc: "Y=\"a b\" \\\n. ~/.s\n"},
+		{rc: "[ -n \"$HOME\" ] && . ~/.s\n"},
+		{rc: "F=.a\nF=.s; . \"$HOME/$F\"\n"},
+		{rc: "HOME=\"$HOME/alt\" && . ~/.b\n", warn: true},
 	} {
-		e2eHome(t, map[string]string{".mavenrc": tc.rc})
+		const sourced = "MAVEN_OPTS=-Drepo.password=s3cret-216\n"
+		e2eHome(t, map[string]string{".mavenrc": tc.rc, ".a": "Z=1\n", ".b": "Z=1\n", ".s": sourced, "alt/.b": sourced})
 		unsetenv(t, "MAVEN_OPTS")
 		unsetenv(t, "MAVEN_SKIP_RC")
 		for _, args := range [][]string{{"export", "--command", mvn}, {"check", "--command", mvn}, {"check", "--format", "json", "--command", mvn},

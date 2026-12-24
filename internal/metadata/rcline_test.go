@@ -672,7 +672,7 @@ func TestMavenrcSourcedAfterOtherWords(t *testing.T) {
 	}
 }
 
-// A line that changes the variable in the name of the file it sources: the
+// Lines that change a variable in the name of a sourced file, HOME for ~: the
 // password in the file the shell reads is masked, or gets the cannot-mask
 // warning (#223).
 func TestMavenrcSourcedNameChangedOnTheLine(t *testing.T) {
@@ -682,17 +682,31 @@ func TestMavenrcSourcedNameChangedOnTheLine(t *testing.T) {
 	redact.ForgetSecrets()
 	t.Cleanup(redact.ForgetSecrets)
 	for rc, masked := range map[string]bool{
-		"F=.a\nF=.s; . \"$HOME/$F\"\n":                     true,
-		"F=.a\nexport F=.s; . \"$HOME/$F\"\n":              true,
-		"F=.a\nF=.s && . \"$HOME/$F\"\n":                   false,
-		"F=.a\nF=.s && \\\n. \"$HOME/$F\"\n":               false,
-		"F=.s\nF=.a . \"$HOME/$F\"\n":                      true,
-		"F=.a\nF=$(echo .s); . \"$HOME/$F\"\n":             false,
-		"F=.a\n[ -n \"$HOME\" ] && F=.s; . \"$HOME/$F\"\n": false,
-		"F=.a\nread F < ~/.n; . \"$HOME/$F\"\n":            false,
+		"F=.a\nF=.s; . \"$HOME/$F\"\n":                         true,
+		"F=.a\nexport F=.s; . \"$HOME/$F\"\n":                  true,
+		"F=.a\nF=.s && . \"$HOME/$F\"\n":                       false,
+		"F=.a\nF=.s && \\\n. \"$HOME/$F\"\n":                   false,
+		"F=.s\nF=.a . \"$HOME/$F\"\n":                          true,
+		"F=.a\nF=$(echo .s); . \"$HOME/$F\"\n":                 false,
+		"F=.a\n[ -n \"$HOME\" ] && F=.s; . \"$HOME/$F\"\n":     false,
+		"F=.s; . \"$HOME/$F\"\n":                               true,
+		": ${F:=.s} && . \"$HOME/$F\"\n":                       false,
+		"F=.a\ntrue&&read F < ~/.n; . \"$HOME/$F\"\n":          false,
+		"HOME=\"$HOME/alt\" && . ~/.b\n":                       false,
+		"export HOME=\"$HOME/alt\" && . ~/.b\n":                false,
+		"[ -n \"$HOME\" ] && HOME=\"$HOME/alt\"; . ~/.b\n":     false,
+		"if true; then HOME=\"$HOME/alt\"; fi; . ~/.b\n":       false,
+		"HOME=\"$HOME/alt\" || true; . ~/.b\n":                 false,
+		"HOME=\"$HOME/alt\" && true\n. ~/.b\n":                 false,
+		"true && \\\nHOME=\"$HOME/alt\"\n. \"$HOME/.b\"\n":     true,
+		"if [ -n \"$HOME\" ]; then\nX=1\nfi; \\\n. ~/.s\n":     true,
+		"if [ -n \"$HOME\" ]; then\n. ~/.a\nfi &&\\\n. ~/.s\n": true,
+		"F=.a\nF=.a . \"$HOME/$F\"\n. $HOME/.s\n":              true,
+		"f() {\ntrue; . \"$HOME/$F\"\n}\nF=.a\nF=.s\nf\n":      false,
+		"F=.a\nread F < ~/.n; . \"$HOME/$F\"\n":                false,
 	} {
 		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
-			".a": "Z=1\n", ".n": ".s\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
+			".a": "Z=1\n", ".b": "Z=1\n", ".n": ".s\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-223\n", "alt/.b": "MAVEN_OPTS=-Drepo.password=s3cret-223\n"})
 		warned := len(env.unmaskedSecrets(project)) > 0
 		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
 		got := redact.Text("the value is s3cret-223") == "the value is ***"

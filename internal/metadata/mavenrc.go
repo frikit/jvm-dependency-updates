@@ -431,7 +431,8 @@ func shellMaybeSet(line string) []string {
 	}
 	fields := strings.Fields(line)
 	for i, f := range fields {
-		if !shellSetters[strings.TrimLeft(f, "({!;&|")] {
+		// The command after a separator: true&&read P.
+		if !shellSetters[f[strings.LastIndexAny(f, "({!;&|")+1:]] {
 			continue
 		}
 		for _, a := range fields[i+1:] {
@@ -863,24 +864,35 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		heredocs = shellHeredocs(line)
-		wasOpen := open
+		wasOpen := open || isTail
 		open = open || shellOpenAtEnd(line)
-		// A tail is read also in a block that the rest of its line opens.
-		if rc.tool == "" && (len(blocks) == 0 || isTail) && !stopped && len(heredocs) == 0 {
-			file, display, ok := shellSourced(rc, line, lookup)
+		if rc.tool == "" && !stopped && len(heredocs) == 0 {
+			var file, display string
+			var ok, doubt bool
+			if len(blocks) == 0 || isTail {
+				file, display, doubt, ok = shellSourced(rc, line, lookup)
+				// In a block the line may run at another time, or never.
+				doubt = doubt || len(blocks) > 0
+			}
 			// The rest of a tail's line may have changed a variable in the
 			// file's name: F=.b; . "$HOME/$F" reads the new one's file, but
 			// F=.b . "$HOME/$F" the old one's. Both are read then. When
-			// jvmup cannot tell the new one, the . is also handled below as
-			// one it does not read.
-			if isTail && (!ok || file != tailFile) {
+			// jvmup is not sure of the name, it reads the file it knows for
+			// its passwords, and handles the . below as one it does not read.
+			before := isTail && tailFile != "" && (!ok || file != tailFile)
+			if before || ok && doubt {
 				ended := rc.ended
-				readSourced(rc, tailName, tailFile, lookup)
+				if before {
+					readSourced(rc, tailName, tailFile, lookup)
+				}
+				if ok && doubt {
+					readSourced(rc, display, file, lookup)
+				}
 				rc.ended = ended
 				rc.markUnknown(fmt.Sprintf("%s line %d (a . that may not run)", name, i+1))
 				rc.any, rc.certain, rc.anyName = true, map[string]bool{}, true
 			}
-			if ok {
+			if ok && !doubt {
 				// . file, which runs the file's lines in this shell: jvmup
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
@@ -911,9 +923,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					head += "\\"
 				}
 				if found {
-					if file, display, ok := shellSourced(rc, last, lookup); ok && file != "" && regularFile(file) {
-						line, tail, tailOf, open = strings.TrimSpace(head), last, next-1, true
-						tailFile, tailName = file, display
+					if shellSourceLine.MatchString(last) {
+						line, tail, tailOf = strings.TrimSpace(head), last, next-1
+						tailFile, tailName, _, _ = shellSourced(rc, last, lookup)
 					}
 				}
 			}
@@ -1947,50 +1959,53 @@ func regularFile(file string) bool {
 // shellSourced reads a line of an rc file that sources a file (a line
 // shellSourceLine matches): file is the file the shell reads, "" when a
 // test before it fails, so the line does nothing; display the file as
-// written. ok is false for another line, or one whose file jvmup cannot
-// tell: a name without a /, which the shell looks up in PATH, a relative
-// one, or one made from a variable jvmup does not know (#177).
-func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, display string, ok bool) {
+// written. doubt is set when the name is made from a variable that a line
+// jvmup does not read may have set. ok is false for another line, or one
+// whose file jvmup cannot tell: a name without a /, which the shell looks up
+// in PATH, or a relative one (#177).
+func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, display string, doubt, ok bool) {
 	m := shellSourceLine.FindStringSubmatch(line)
 	if m == nil {
-		return "", "", false
+		return "", "", false, false
 	}
 	test, tested := m[1]+m[3], m[2]+m[4]
 	word := m[5]
 	if tested != "" && tested != word {
-		return "", "", false
+		return "", "", false, false
 	}
 	for _, r := range shellReadName.FindAllStringSubmatch(word, -1) {
 		if rc.doubtful(r[1]) {
-			return "", "", false
+			doubt = true
 		}
 	}
 	// A leading ~/ is HOME; ~user is not read.
 	value, rest := "", word
 	if strings.HasPrefix(word, "~/") {
 		if value = lookup("HOME"); value == "" {
-			return "", "", false
+			return "", "", false, false
 		}
-		rest = word[1:]
+		// bash 5 keeps the old ~ after a line that sets HOME; other shells
+		// do not.
+		rest, doubt = word[1:], doubt || rc.maybe["HOME"] || len(rc.history["HOME"]) > 0
 	} else if strings.HasPrefix(word, "~") {
-		return "", "", false
+		return "", "", false, false
 	}
 	v, n, ok := shellWord(rest, lookup)
 	if !ok || n != len(rest) {
-		return "", "", false
+		return "", "", false, false
 	}
 	value += v
 	// Named in warnings without its quotes.
 	display = strings.NewReplacer(`"`, "", "'", "").Replace(word)
 	if !filepath.IsAbs(value) {
-		return "", "", false
+		return "", "", false, false
 	}
 	if test != "" {
 		info, err := os.Stat(value)
 		if err == nil && !info.Mode().IsRegular() && test != "f" {
 			// A pipe or a device passes the test, and the shell then reads
 			// it: jvmup does not, nor opens it, which may not return (#177).
-			return "", "", false
+			return "", "", false, false
 		}
 		exists := err == nil && info.Mode().IsRegular()
 		if exists && test == "r" {
@@ -2001,10 +2016,10 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 			}
 		}
 		if !exists {
-			return "", display, true
+			return "", display, doubt, true
 		}
 	}
-	return value, display, true
+	return value, display, doubt, true
 }
 
 // readSourced reads the rc file at file, sourced from another as display,
@@ -2029,12 +2044,15 @@ func readSourced(rc *mavenrc, display, file string, lookup func(string) string) 
 // takes out with the line's end, and up to the quote that ends one it opens
 // (#223). more is the number of lines joined. unended is set, and nothing is
 // joined, when no quote ends it within 200 lines, or at once when misread is
-// set.
+// set. After a && \ or the like a new command starts, as without the \: that
+// line is read on its own.
 func shellWholeLine(raw string, rest []string, misread bool) (line string, more int, unended bool) {
 	line = raw
 	for {
 		slash, quote := shellGoesOn(line)
 		switch {
+		case slash && !quote && shellCommandEnd.MatchString(line) && !shellInSubstitution(line):
+			return strings.TrimSpace(line), more, false
 		case slash && more < len(rest):
 			line = line[:len(line)-1] + rest[more]
 		case quote && !misread && more < min(len(rest), 200):
@@ -2046,6 +2064,16 @@ func shellWholeLine(raw string, rest []string, misread bool) (line string, more 
 		}
 		more++
 	}
+}
+
+// shellCommandEnd matches a line whose \ at the end stands between commands.
+var shellCommandEnd = regexp.MustCompile(`(?:&&|\|\||;|(?:^|[\s;&|])\{)\s*\\$`)
+
+// shellInSubstitution reports whether line, which goes on after a \, ends in
+// a $(...) or `...`: a quote added there would else be an open one.
+func shellInSubstitution(line string) bool {
+	_, quote := shellGoesOn(line[:len(line)-1] + `"`)
+	return !quote
 }
 
 // shellGoesOn reports how line goes on on the next one: slash after a \ at
