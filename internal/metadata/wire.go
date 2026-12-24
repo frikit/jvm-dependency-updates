@@ -86,8 +86,8 @@ type wire struct {
 	// (locationUserinfo); without it, the tool never sends it.
 	locationAfterBasic bool
 	// locationAfterOwn says that this userinfo also goes after a 401 to the
-	// repository's own credentials, when they had answered the repository's
-	// 401 before the redirect (Maven before 4, Wagon and native) (#187).
+	// repository's own credentials, which stayed on the redirect that named
+	// it (Maven, Gradle, Leiningen, the Clojure CLI and JBang) (#187, #221).
 	locationAfterOwn bool
 	// location is how the tool's client reads a redirect's Location
 	// (locationReader), and locationKept how long it keeps what a
@@ -310,6 +310,9 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// and again after any later one from that host for the
 		// repository's lookups.
 		w.locationAfterBasic, w.location, w.locationKept = true, locationHTTPClient, keptForRepository
+		// Also after a 401 to the repository's own credentials (observed
+		// with 9.9.4) (#221).
+		w.locationAfterOwn = true
 		// It follows 10 redirects, and fails on the eleventh (observed
 		// with 9.9.4 through a logging server) (#153).
 		w.maxRedirects, w.limitsRedirects = 10, true
@@ -322,8 +325,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// repository's own host too: Apache HttpClient then picks from its
 		// credentials provider again, where the userinfo took their place
 		// (observed with 3.8.8, 3.9.11, 3.9.11 over Wagon, 3.10.2 and
-		// 3.10.3). Maven 4 is not measured (#187).
-		w.locationAfterOwn = toolVersion != "" && version.Compare(toolVersion, "4.0.0-alpha-1") < 0
+		// 3.10.3) (#187), and Maven 4 as 3.10 (observed with 4.0.0-rc-7;
+		// before rc-6, whose default is the JDK transport, not measured)
+		// (#221).
+		w.locationAfterOwn = toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0 || version.Compare(toolVersion, "4.0.0-rc-6") >= 0
 		// Wagon (Maven 3.8, 3.9 with maven.resolver.transport=wagon, and
 		// Maven 3.10 and 4.0.0-rc-7 for a URL their native transport
 		// refuses: refusesQuery) appends the path to the URL as text;
@@ -380,12 +385,12 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.proxyOnce = o.mavenTransport.kind == transportNative
 			// Its AuthCache sends a Location's userinfo at once where one
 			// was accepted: for the whole build in 3.9, per repository in
-			// 3.10 (observed with 3.9.11 and 3.10.3). Maven 4 is not
-			// measured.
+			// 3.10 (observed with 3.9.11 and 3.10.3) and Maven 4 (observed
+			// with 4.0.0-rc-7) (#221).
 			switch {
 			case toolVersion != "" && version.Compare(toolVersion, "3.10.0") < 0:
 				w.locationKept = cachedForBuild
-			case toolVersion == "" || version.Compare(toolVersion, "4.0.0-alpha-1") < 0:
+			case w.locationAfterOwn:
 				w.locationKept = cachedForRepository
 			}
 			if w.maven.jdk {
@@ -489,8 +494,10 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		w.reader = readHTTPClient
 		// The same Apache HttpClient as Maven's native transport: a
 		// Location and its userinfo as Maven reads and sends them, within
-		// the lookup (not measured).
-		w.locationAfterBasic, w.location = true, locationHTTPClient
+		// the lookup, also after a 401 to the repository's own credentials
+		// (observed with Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 and
+		// JBang 0.145.0) (#221).
+		w.locationAfterBasic, w.location, w.locationAfterOwn = true, locationHTTPClient, true
 		// As Gradle's, their HttpClient answers a 401 with a Basic and a
 		// Digest challenge, in either order or with Digest first in one
 		// field, with Digest, and with Basic when the Digest challenge has

@@ -18,7 +18,9 @@ import (
 // sends them after the repository's 401
 // (TestLocationUserinfoAndServerCredentials); jvmup sends JVMUP_REPO_<ID>_*,
 // which Maven does not know, with the first request, and cannot tell
-// whether the repository would have asked: their answer fills no cache, and on a redirect to the same host they stay. With
+// whether the repository would have asked: their answer fills no cache, and
+// on a redirect to the same host they stay, and the userinfo answers a 401
+// to them there (TestLocationUserinfoAndOtherCredentials). With
 // preemptiveAuth they go at once and put the host in the cache: on a
 // redirect to the same host a Location's userinfo takes their place, and a
 // later Location's userinfo for that host goes with the first request, for

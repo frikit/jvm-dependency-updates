@@ -724,9 +724,10 @@ func TestLocationUserinfoWithinBuild(t *testing.T) {
 }
 
 // The userinfo a Location sent at once is the lookup's credentials,
-// whatever the answer (#161): a 401 forgets the host, so the next lookup
-// waits for the 401 again (HttpClient's authFailed); a 403 or a 404 is
-// theirs too, a 404 one of credentials that were sent.
+// whatever the answer (#161): a 403, a 401 or a 404, a 404 one of
+// credentials that were sent. Maven 3.9 keeps the host after a 401
+// (observed with 3.9.11) (#221); 3.10 forgets it
+// (TestLocationUserinfoAndOtherCredentials).
 func TestLocationUserinfoPreemptiveAnswered(t *testing.T) {
 	clearProxyEnv(t)
 	h := newLocationHosts(t)
@@ -765,7 +766,7 @@ func TestLocationUserinfoPreemptiveAnswered(t *testing.T) {
 		"b /auth/p/a/maven-metadata.xml", "b /auth/p/a/maven-metadata.xml " + tok,
 		"b /auth/p/b/maven-metadata.xml " + tok,
 		"b /auth/p/c/maven-metadata.xml " + tok,
-		"b /auth/p/d/maven-metadata.xml", "b /auth/p/d/maven-metadata.xml " + tok,
+		"b /auth/p/d/maven-metadata.xml " + tok,
 		"b /auth/p/missing/maven-metadata.xml " + tok,
 		"b /auth/p/missing/ " + tok, // the directory, for an index
 	}
@@ -885,7 +886,8 @@ func TestWireLocation(t *testing.T) {
 		{tool: "maven", version: "3.9.11", props: map[string]string{"maven.resolver.transport": "wagon"}, reader: locationHTTPClient, kept: keptForLookup},
 		{tool: "maven", version: "3.10.3", reader: locationHTTPClient, kept: cachedForRepository},
 		{tool: "maven", reader: locationHTTPClient, kept: cachedForRepository},
-		{tool: "maven", version: "4.0.0", reader: locationHTTPClient, kept: keptForLookup},
+		{tool: "maven", version: "4.0.0", reader: locationHTTPClient, kept: cachedForRepository},
+		{tool: "maven", version: "4.0.0-alpha-8", reader: locationHTTPClient, kept: keptForLookup},
 		{tool: "gradle", version: "9.9.4", reader: locationHTTPClient, kept: keptForRepository},
 		{tool: "bazel", resolver: "gradle", reader: locationHTTPClient, kept: keptForRepository},
 		{tool: "bazel", resolver: "maven", reader: locationJDK, kept: keptForLookup},

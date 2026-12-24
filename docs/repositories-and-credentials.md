@@ -2138,7 +2138,10 @@ A 401 or 403 says what happened, never the secret:
 Credentials are only sent over the connection to that repository. On a
 redirect to another host, port or scheme they are dropped, headers from
 `<httpHeaders>` included, as Maven 3.10.3 drops those (Maven 3.8, through
-Wagon, sends them on to the other host; jvmup does not follow that). A
+Wagon, sends them on to the other host; jvmup does not follow that).
+Maven 3.9.11, Leiningen 2.13.1 and the Clojure CLI 1.12.8.1686 also send a
+`settings.xml` server's or configured username and password to another port
+of the same host name (observed); jvmup does not follow that either. A
 coursier entry with `pass-on-redirect=true` is passed on (to HTTPS, or to
 HTTP when `https-only=false`), and a coursier entry that matches the new
 host is used there, as coursier does.
@@ -2189,8 +2192,8 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
 * coursier never sends the userinfo of a `Location`, not even after a 401
   (observed with scala-cli 1.20.0), and neither does jvmup for these tools.
 * Maven and Gradle (Apache HttpClient) send it only when a request to the
-  scheme, host and port that `Location` names went without credentials (for
-  Maven also with the repository's own, see below) and got a 401 that asks
+  scheme, host and port that `Location` names went without credentials, or
+  with the repository's own, and got a 401 that asks
   for Basic authentication: the user and password
   percent-decoded, a user alone as `user:null`, in the charset the tool
   sends Basic authentication in, a password without a user as `:password`;
@@ -2199,12 +2202,19 @@ The userinfo of a `Location` (`https://token@repo.example/...`):
   `Negotiate, Basic realm="r"` in one field asks for none) (observed with
   Maven 3.8.8 and 3.10.3 and Gradle 9.9.4 against a local server), and so
   does jvmup. The repository's credentials, once sent, go on with a
-  redirect to the same host and port, and that userinfo then waits; to
-  another host they do not go, and the userinfo answers that host's 401,
-  and so on along a chain of such redirects. jvmup does the same for
-  Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver
-  Ant Tasks and the gradle resolver of rules_jvm_external, over the same
-  client (not measured).
+  redirect to the same host and port, and that userinfo answers a 401 to
+  them there; to another host they do not go, and the userinfo answers that
+  host's 401, and so on along a chain of such redirects. So it is for
+  Leiningen, the Clojure CLI and JBang too, for configured credentials and
+  for the user and password of the repository's URL (observed with Maven
+  3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7, Gradle 9.9.4, Leiningen 2.13.1, the
+  Clojure CLI 1.12.8.1686 and JBang 0.145.0), and jvmup does the same, also
+  for Kotlin scripts, over the same client (not measured). Gradle does not
+  for a repository whose `authentication { }` has a `BasicAuthentication`:
+  a 401 to its credentials is final there (observed), for jvmup too. For the
+  Maven Resolver Ant Tasks and the gradle resolver of rules_jvm_external
+  (not measured), jvmup sends that userinfo only after a 401 to a request
+  without credentials.
 * Ivy, over the JDK or Apache HttpClient, and the JDK's clients never send
   it, not even after a 401 (observed with Ivy 2.6.0 and the HttpClient and
   HttpURLConnection of the JDK 21), and neither does jvmup for these, for
@@ -2215,12 +2225,14 @@ Within one build, what that userinfo gave stays, and
 jvmup keeps it the same way (observed with Maven 3.8.8, 3.9.11 and 3.10.3
 and Gradle 9.9.4 against a local server):
 
-* Maven 3.9 and 3.10 (the native transport): once that userinfo was
+* Maven 3.9, 3.10 and 4 (the native transport; observed with 4.0.0-rc-7
+  too, which does all of this as 3.10): once that userinfo was
   accepted at a scheme, host and port (an answer other than 401), a later
   redirect whose `Location` has userinfo for it sends that userinfo with
   the first request, without waiting for the 401; Maven 3.9 does this for
-  the whole build, Maven 3.10 per repository (its ID and URL). A 401 to
-  it forgets the host, and whatever the answer, it is reported as the
+  the whole build, Maven 3.10 per repository (its ID and URL). After a 401
+  to it Maven 3.10 forgets the host, Maven 3.9 does not (observed with
+  3.9.11), and whatever the answer, it is reported as the
   answer to that userinfo. The userinfo itself is not kept: a `Location` without one gets
   nothing there. The repository's own credentials fill this cache too:
   Maven sends them after the repository's 401, or at once with
@@ -2232,29 +2244,48 @@ and Gradle 9.9.4 against a local server):
   and 3.10.3). In the lookup where they were accepted after the
   repository's 401, they stay on such a redirect, and the userinfo
   answers a 401 to them there (observed with Maven 3.8.8 too, over
-  Wagon). jvmup does the same for a server's username and password, with
-  one difference: Maven 3.10 forgets the host when the repository refuses
+  Wagon). jvmup does the same for a server's username and password and for
+  those of the repository's URL, with one difference: Maven 3.10 forgets the host when the repository refuses
   that userinfo for the file's checksum, which jvmup does not ask for, so
-  for 3.10 jvmup always lets them go first on such a redirect. A 401 to
-  them forgets the host.
+  for 3.10 jvmup always lets them go first on such a redirect. In Maven
+  3.10 a 401 to them forgets the host too.
 * When the redirect of a repository that asked for nothing gets a 401 at
   the repository's own scheme, host and port, Maven 3.8 and 3.9 answer it
   with the `Location`'s userinfo, Maven 3.10 with the repository's own
-  credentials, if it has any, and none sends the other ones after a second
+  credentials, if a `settings.xml` server has any, and with the `Location`'s
+  userinfo if they are those of the repository's URL, and none sends the
+  other ones after a second
   401 (observed with Maven 3.8.8, 3.9.11, 3.10.2 and 3.10.3); so does
-  jvmup. `JVMUP_REPO_<ID>_*`, which Maven does not know, go with the first
+  jvmup. `JVMUP_REPO_<ID>_*`, which no tool knows, go with the first
   request: they fill the cache only with `preemptiveAuth`, and stay on a
-  redirect to the same host, whose userinfo then does not go. An
+  redirect to the same host, whose userinfo answers a 401 to them there, as
+  for the tool's own credentials (in Maven 3.9, once such userinfo was
+  accepted there, it goes at once in their place). jvmup sends Maven 4's
+  with the first request too, so there the `Location`'s userinfo answers
+  the 401 also where rc-7 answers it with the repository's own. An
   `Authorization` header the repository configures stays on every such
   request.
 * Gradle keeps the userinfo for the repository: any later 401 that asks
   for Basic authentication from that scheme, host and port, to a request
   of the same repository that sent none, is answered with it, also after
   a redirect without userinfo and for the repository's own requests to
-  that host. It never goes before the 401. jvmup does the same for the
-  gradle resolver of rules_jvm_external (not measured).
-* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing,
-  and neither does jvmup for the other tools (Maven 4 is not measured).
+  that host; when the repository's URL has a user and password, those answer
+  its own 401 instead (observed). It never goes before the 401, but to a
+  repository with `credentials` on whose own scheme, host and port it was
+  accepted: Gradle then sends it there in their place, and fails on the 401
+  (observed), while jvmup goes on with `credentials` that were accepted. The
+  gradle resolver of rules_jvm_external is read as Gradle (not measured).
+* Maven 3.8 (Wagon, also `maven.resolver.transport=wagon`) keeps nothing.
+  With `usePreemptive` for the server, its username and password go with the
+  first request, and a redirect to the same host whose `Location` has
+  userinfo sends that userinfo in their place, with the next redirect there
+  too; a 401 to it is final, and another host or port waits for its 401
+  (observed with 3.8.8 and with 3.9.11 over Wagon). So does jvmup.
+* For the other tools jvmup keeps nothing. Leiningen keeps nothing either
+  (observed). The Clojure CLI, once its credentials were accepted, sends the
+  userinfo at once in their place on a redirect to the same host (observed);
+  jvmup sends them first and the userinfo after a 401, which finds the same
+  files unless the `Location`'s userinfo is wrong.
 
 jvmup looks files up in parallel, so which lookup meets such a host first
 can differ from the build's order. Either way the userinfo is masked in
@@ -2325,8 +2356,8 @@ server):
   does.
 * The other tools (bld, Amper, Buck2, and Please, which is written in Go)
   are not measured: jvmup reads the `Location` as Go's net/http does (the
-  first field, RFC 3986). Maven 4's native transport is not measured
-  either: jvmup reads its `Location` as Maven 3.10's Apache HttpClient
+  first field, RFC 3986). How Maven 4's native transport reads a `Location`
+  is not measured either: jvmup reads it as Maven 3.10's Apache HttpClient
   does, and its JDK transport's (4.0.0-alpha-9 to rc-5) as the JDK's
   HttpClient does.
 
@@ -2338,7 +2369,10 @@ on (see [Mill](#credentials-mill-resolves); bleep passes them on to
 `https://` by default).
 
 How many redirects a lookup follows is the tool's; the next one fails
-it, as it fails the build:
+it, as it fails the build. Apache HttpClient counts the redirects before
+and after a 401 it answers together, and compares where they go for the
+circular check, and so does jvmup (observed with Maven 3.8.8, 3.9.11,
+3.10.3 and 4.0.0-rc-7, Gradle 9.9.4 and Leiningen 2.13.1):
 
 | Tool | Redirects followed |
 |---|---|

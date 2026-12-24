@@ -232,3 +232,224 @@ func TestLocationUserinfoAfterHeldCredentials(t *testing.T) {
 		})
 	}
 }
+
+// The userinfo of a redirect's Location next to credentials other than a
+// settings.xml server's that Maven 3 holds back, and the other tools over
+// Apache HttpClient, each lookup's requests in order (observed with Maven
+// 3.8.8, 3.9.11, also over Wagon, 3.10.3 and 4.0.0-rc-7, Gradle 9.9.4,
+// Leiningen 2.13.1, the Clojure CLI 1.12.8.1686 and JBang 0.145.0 against
+// logging servers, unless a comment here says otherwise) (#221).
+func TestLocationUserinfoAndOtherCredentials(t *testing.T) {
+	clearProxyEnv(t)
+	const pair = `<server><id>r</id><username>own</username><password>ownsecret</password>`
+	type lookup struct {
+		path string // mode/group
+		want string
+		ok   bool
+	}
+	// The own credentials wait for the repository's 401, or go at once, and
+	// stay on a redirect to the same host, where the userinfo answers the
+	// 401 to them.
+	held := func(group string) lookup {
+		return lookup{"ask/" + group, "a /ask/" + group + " -, a /ask/" + group + " own, a /auth-tok/" + group + " own, a /auth-tok/" + group + " tok", true}
+	}
+	first := func(group string) lookup {
+		return lookup{"ask/" + group, "a /ask/" + group + " own, a /auth-tok/" + group + " own, a /auth-tok/" + group + " tok", true}
+	}
+	notAsked := []lookup{
+		{"open/loc", "a /open/loc -, a /auth-tok/loc -, a /auth-tok/loc tok", true},
+		{"open/stale", "a /open/stale -, a /auth-own/stale -, a /auth-own/stale stale", false},
+	}
+	// Wagon's usePreemptive: the userinfo goes at once in place of the own
+	// credentials, also with the next redirect there, and waits for the 401
+	// of another port.
+	preemptive := []lookup{
+		{"ask/loc", "a /ask/loc own, a /auth-tok/loc tok", true},
+		{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true},
+		{"ask/chain", "a /ask/chain own, a /hop/chain tok, a /auth-tok/chain tok", true},
+		{"ask/plain", "a /ask/plain own, a /auth-own/plain own", true},
+		{"ask/stale", "a /ask/stale own, a /auth-own/stale stale", false},
+		{"ask/other", "a /ask/other own, b /auth-tok/other -, b /auth-tok/other tok", true},
+	}
+	// A 401 to userinfo that went at once: Maven 3.9 keeps the host, Maven
+	// 3.10 and 4 forget it.
+	none := func(last string) []lookup {
+		return []lookup{
+			{"open/other", "a /open/other -, b /auth-tok/other -, b /auth-tok/other tok", true},
+			{"open/other2", "a /open/other2 -, b /auth-tok/other2 tok", true},
+			{"open/otherstale", "a /open/otherstale -, b /auth-own/otherstale stale", false},
+			{"open/other3", "a /open/other3 -, " + last + "b /auth-tok/other3 tok", true},
+		}
+	}
+	// JVMUP_REPO_<ID>_* go with the first request for every tool.
+	env := []lookup{first("loc"), first("loc2"),
+		{"ask/stale", "a /ask/stale own, a /auth-own/stale own", true},
+		{"ask/staletok", "a /ask/staletok own, a /auth-tok/staletok own, a /auth-tok/staletok stale", false},
+		{"ask/other", "a /ask/other own, b /auth-tok/other -, b /auth-tok/other tok", true},
+		{"ask/otherplain", "a /ask/otherplain own, b /auth-own/otherplain -", false}}
+	for _, tc := range []struct {
+		name, tool, version, config string
+		// creds is where the own credentials are: env, server, wagon (a
+		// server with usePreemptive), url, build or basic (Gradle's with a
+		// BasicAuthentication).
+		creds   string
+		lookups []lookup
+	}{
+		{"3.8.8 env", "maven", "3.8.8", "", "env", env},
+		// Once the userinfo was accepted, Maven 3.9's cache holds the host,
+		// and it goes at once in place of the own ones, a stale one too, as
+		// for a server's.
+		{"3.9.11 env", "maven", "3.9.11", "", "env", []lookup{first("loc"),
+			{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true},
+			{"ask/stale", "a /ask/stale own, a /auth-own/stale stale", false}}},
+		{"3.9.11 env refused", "maven", "3.9.11", "", "env", env[2:]},
+		{"3.10.3 env", "maven", "3.10.3", "", "env", env},
+		{"gradle env", "gradle", "9.9.4", "", "env", env[:4]},
+		{"clojure env", "clojure", "", "", "env", env},
+		{"3.8.8 usePreemptive", "maven", "3.8.8", "", "wagon", preemptive},
+		{"3.9.11 over Wagon usePreemptive", "maven", "3.9.11", "-Dmaven.resolver.transport=wagon", "wagon", preemptive},
+		{"3.9.11 none", "maven", "3.9.11", "", "", none("")},
+		{"3.10.3 none", "maven", "3.10.3", "", "", none("b /auth-tok/other3 -, ")},
+		{"4.0.0-rc-7 none", "maven", "4.0.0-rc-7", "", "", none("b /auth-tok/other3 -, ")},
+		{"3.8.8 url", "maven", "3.8.8", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
+		{"3.9.11 url", "maven", "3.9.11", "", "url", []lookup{held("loc"),
+			{"ask/loc2", "a /ask/loc2 own, a /auth-tok/loc2 tok", true},
+			{"ask/stale", "a /ask/stale own, a /auth-own/stale stale", false}}},
+		// Maven 3.10 sends the userinfo at once here; jvmup lets the own
+		// ones go first, as for a server's.
+		{"3.10.3 url", "maven", "3.10.3", "", "url", []lookup{held("loc"), first("loc2")}},
+		// Alone: the next lookup of these gets the userinfo at once.
+		{"3.10.3 url not asked", "maven", "3.10.3", "", "url", notAsked[:1]},
+		// Maven 4 waits for the repository's 401 first; jvmup does not.
+		{"4.0.0-rc-7 server", "maven", "4.0.0-rc-7", "", "server", []lookup{first("loc"), first("loc2")}},
+		{"leiningen", "leiningen", "", "", "build", []lookup{held("loc"), held("loc2")}},
+		{"leiningen url", "leiningen", "", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
+		// The Clojure CLI sends the userinfo at once on the second lookup's
+		// redirect; jvmup lets the own ones go first.
+		{"clojure", "clojure", "", "", "server", []lookup{held("loc"), first("loc2")}},
+		{"clojure url", "clojure", "", "", "url", []lookup{held("loc"), first("loc2")}},
+		{"jbang", "scripts", "", "", "server", []lookup{held("loc")}},
+		// Gradle sends the userinfo at once to the repository itself on the
+		// second lookup, if it comes after the first, and fails on its 401;
+		// jvmup sends the own ones.
+		{"gradle", "gradle", "9.9.4", "", "build", []lookup{held("loc"), first("loc2")}},
+		// The Location's userinfo, which Gradle keeps for the repository,
+		// does not answer the repository's own 401 in place of its URL's.
+		{"gradle url", "gradle", "9.9.4", "", "url", append([]lookup{held("loc"), held("loc2")}, notAsked...)},
+		{"gradle BasicAuthentication", "gradle", "9.9.4", "", "basic", []lookup{
+			{"ask/loc", "a /ask/loc own, a /auth-tok/loc own", false}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			unsetRepoEnv(t, "r")
+			h := newOwnHosts(t)
+			home, project := t.TempDir(), t.TempDir()
+			opts := Options{HomeDir: home, ProjectDir: project, Tool: tc.tool, ToolVersion: tc.version}
+			base := h.a.URL
+			switch tc.creds {
+			case "env":
+				t.Setenv("JVMUP_REPO_R_USERNAME", "own")
+				t.Setenv("JVMUP_REPO_R_PASSWORD", "ownsecret")
+			case "server":
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers>` + pair + `</server></servers></settings>`})
+			case "wagon":
+				writeFiles(t, home, map[string]string{".m2/settings.xml": `<settings><servers>` + pair +
+					`<configuration><httpConfiguration><all><usePreemptive>true</usePreemptive></all></httpConfiguration></configuration></server></servers></settings>`})
+			case "url":
+				base = strings.Replace(base, "://", "://own:ownsecret@", 1)
+			case "build", "basic":
+				opts.Build = &model.BuildConfig{Credentials: []model.Credential{{RepositoryID: "r", Host: strings.TrimPrefix(h.a.URL, "http://"), Username: "own", Password: "ownsecret", Source: "test", AfterBasic: tc.creds == "build"}}}
+			}
+			if tc.config != "" {
+				writeFile(t, project+"/.mvn/maven.config", tc.config+"\n")
+			}
+			c := NewClient(opts)
+			for _, l := range tc.lookups {
+				mode, group, _ := strings.Cut(l.path, "/")
+				h.mu.Lock()
+				h.got = nil
+				h.mu.Unlock()
+				_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: base + "/" + mode + "/"}, group, "p")
+				h.mu.Lock()
+				got := slices.Clone(h.got)
+				h.mu.Unlock()
+				if want := strings.Split(l.want, ", "); !slices.Equal(got, want) {
+					t.Errorf("%s: requests\n%q\nwant\n%q", l.path, got, want)
+				}
+				if (err == nil) != l.ok || err != nil && !strings.Contains(err.Error(), "HTTP 401") {
+					t.Errorf("%s: error %v, want found: %v", l.path, err, l.ok)
+				}
+			}
+		})
+	}
+}
+
+// Apache HttpClient answers a 401 inside the redirect it follows: the
+// redirects before and after it count together, and so does where they went
+// (observed with Maven 3.8.8, 3.9.11, 3.10.3 and 4.0.0-rc-7, Gradle 9.9.4
+// and Leiningen 2.13.1 against a logging server; a circular redirect with
+// Maven 3.8.8 and 3.10.3) (#221).
+func TestRedirectCountAcrossUnauthorized(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "r")
+	for _, tc := range []struct {
+		tool, version string
+		before, after int // redirects before and after the 401
+		loop          bool
+		requests      int
+		err           string
+	}{
+		{"maven", "3.9.11", 3, 2, false, 7, ""},
+		{"maven", "3.9.11", 3, 3, false, 7, "too many redirects"},
+		{"maven", "3.10.3", 3, 2, false, 7, ""},
+		{"maven", "3.10.3", 3, 3, false, 7, "too many redirects"},
+		{"maven", "4.0.0-rc-7", 3, 3, false, 7, "too many redirects"},
+		{"maven", "3.8.8", 25, 25, false, 52, ""},
+		{"maven", "3.8.8", 25, 26, false, 52, "too many redirects"},
+		{"gradle", "9.9.4", 5, 5, false, 12, ""},
+		{"gradle", "9.9.4", 5, 6, false, 12, "too many redirects"},
+		{"leiningen", "", 3, 3, false, 7, "too many redirects"},
+		{"maven", "3.8.8", 1, 1, true, 3, "circular redirect"},
+		{"maven", "3.10.3", 1, 1, true, 3, "circular redirect"},
+	} {
+		t.Run(fmt.Sprintf("%s %s %d+%d loop %v", tc.tool, tc.version, tc.before, tc.after, tc.loop), func(t *testing.T) {
+			redact.ForgetSecrets()
+			t.Cleanup(redact.ForgetSecrets)
+			var mu sync.Mutex
+			n := 0
+			var srv *httptest.Server
+			srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				n++
+				mu.Unlock()
+				step := 0
+				fmt.Sscanf(r.URL.Path, "/s%d/", &step)
+				if step >= tc.before && r.Header.Get("Authorization") != basicBytes("tok:pw") {
+					w.Header().Set("WWW-Authenticate", `Basic realm="r"`)
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				if step == tc.before+tc.after {
+					fmt.Fprint(w, fixture)
+					return
+				}
+				next := step + 1
+				if tc.loop && step == tc.before {
+					next = step
+				}
+				w.Header().Set("Location", fmt.Sprintf("%s/s%d/x", strings.Replace(srv.URL, "://", "://tok:pw@", 1), next))
+				w.WriteHeader(http.StatusFound)
+			}))
+			t.Cleanup(srv.Close)
+			c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/repo/"}, "g", "a")
+			if (err != nil) != (tc.err != "") || err != nil && !strings.Contains(err.Error(), tc.err) {
+				t.Errorf("error %v, want %q", err, tc.err)
+			}
+			if n != tc.requests {
+				t.Errorf("%d requests, want %d", n, tc.requests)
+			}
+		})
+	}
+}
