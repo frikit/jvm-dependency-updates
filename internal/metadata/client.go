@@ -1962,7 +1962,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		}
 		io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		resp.Body.Close()
-		if resp, err = c.send(ctx, w, u, cred); err != nil {
+		if resp, err = c.send(startAgain(ctx), w, u, cred); err != nil {
 			return nil, "", err
 		}
 	case repo.Client == model.ClientIvyHTTPClient && resp.StatusCode == http.StatusUnauthorized && !cred.sends():
@@ -1977,7 +1977,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			if rc, ok := c.settings.coursierFor(u, realm); ok {
 				io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				resp.Body.Close()
-				if resp, err = c.send(ctx, w, u, rc); err != nil {
+				if resp, err = c.send(startAgain(ctx), w, u, rc); err != nil {
 					return nil, "", err
 				}
 				cred = rc
@@ -2031,7 +2031,7 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 				// This answer does not follow a redirect either (#115).
 				sendCtx = context.WithValue(ctx, jdkAnswerKey{}, true)
 			}
-			if resp, err = c.send(sendCtx, utf, u, cred); err != nil {
+			if resp, err = c.send(startAgain(sendCtx), utf, u, cred); err != nil {
 				return nil, "", err
 			}
 			w = utf

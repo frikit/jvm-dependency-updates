@@ -494,3 +494,40 @@ func TestRedirectCountAcrossUnauthorized(t *testing.T) {
 		})
 	}
 }
+
+// A request that starts again at the repository's URL, in UTF-8 as the
+// challenge asks, follows the redirect again: that is no circular one (#221).
+func TestRedirectAgainInUTF8(t *testing.T) {
+	clearProxyEnv(t)
+	unsetRepoEnv(t, "r")
+	t.Setenv("JVMUP_REPO_R_USERNAME", "ownér")
+	t.Setenv("JVMUP_REPO_R_PASSWORD", "pässword")
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	var mu sync.Mutex
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, r.URL.Path[:3])
+		mu.Unlock()
+		switch {
+		case strings.HasPrefix(r.URL.Path, "/r/"):
+			w.Header().Set("Location", "/t/x")
+			w.WriteHeader(http.StatusFound)
+		case r.Header.Get("Authorization") != basicBytes("ownér:pässword"):
+			w.Header().Set("WWW-Authenticate", `Basic realm="r", charset="UTF-8"`)
+			w.WriteHeader(http.StatusUnauthorized)
+		default:
+			fmt.Fprint(w, fixture)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := NewClient(Options{HomeDir: t.TempDir(), ProjectDir: t.TempDir(), Tool: "bazel", BazelResolver: "maven",
+		Build: &model.BuildConfig{RulesJVMExternal: "7.0"}})
+	if _, err := c.Versions(t.Context(), model.Repository{ID: "r", URL: srv.URL + "/r/"}, "g", "a"); err != nil {
+		t.Error(err)
+	}
+	if got := strings.Join(paths, " "); got != "/r/ /t/ /r/ /t/" {
+		t.Errorf("requests %s", got)
+	}
+}

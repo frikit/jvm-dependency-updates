@@ -129,6 +129,16 @@ func targetsOf(ctx context.Context) *redirectTargets {
 	return t
 }
 
+// startAgain is ctx for a request that goes to the repository's own URL once
+// more: it follows the same redirects again, which are neither circular nor
+// more of them (#221).
+func startAgain(ctx context.Context) context.Context {
+	if targetsOf(ctx) == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, redirectTargetsKey{}, &redirectTargets{})
+}
+
 // follow counts one more redirect and returns how many there are.
 func (t *redirectTargets) follow() int {
 	t.mu.Lock()
