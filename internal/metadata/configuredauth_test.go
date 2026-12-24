@@ -312,24 +312,31 @@ func TestMavenConfiguredCredentialsAfterBasic401(t *testing.T) {
 }
 
 // A repository whose URL has a user and password and that has a
-// settings.xml server too, itself or as a mirror: Maven 4's native
-// transport sends the URL's before rc-7, the server's from rc-7 on, as
-// Maven 3.10.3, after the 401 or at once with preemptiveAuth, and does not
-// try the other ones when they are refused; the server's <httpHeaders> go
-// either way (observed with 4.0.0-alpha-9, rc-5, rc-6 and rc-7 and 3.10.3).
-// Next to a server with headers but no username the URL's go in all of
-// them (observed); jvmup sends them there only where the URL's win. The JDK
-// transport of rc-5 sends the server's (observed). JVMUP_REPO_<ID>_* win over both (#230).
+// settings.xml server too, itself or as a mirror: the native transport of
+// Maven 3.9 and of Maven 4 before rc-7 sends the URL's, that of 3.10 and
+// rc-7 and Wagon the server's, after the 401 or at once with
+// preemptiveAuth, and none tries the other ones when they are refused; the
+// server's <httpHeaders> go either way. Next to a server with headers but
+// no username the URL's go in all of them, and an Authorization header
+// goes alone. The JDK transport of rc-5 sends the server's, and never the
+// URL's (all observed). JVMUP_REPO_<ID>_* win over both, a password without
+// a username over none (#230, #233).
 func TestMavenUserinfoAndServerCredentials(t *testing.T) {
 	isolateMaven(t)
 	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD", "JVMUP_REPO_M_USERNAME", "JVMUP_REPO_M_PASSWORD")
-	const apache, preemptive = "-Dmaven.resolver.transport=apache", "-Daether.transport.http.preemptiveAuth=true"
+	const apache, preemptive = "-Dmaven.resolver.transport=apache", "-Daether.transport.http.preemptiveAuth=true\n-Daether.connector.http.preemptiveAuth=true"
 	const pair = "<username>own</username><password>ownpass</password>"
 	const headers = "<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property></httpHeaders></configuration>"
+	authorization := strings.Replace(headers, "</httpHeaders>", "<property><name>authorization</name><value>"+"Basic aGRyOmhkcnBhc3M="+"</value></property></httpHeaders>", 1)
 	for _, tc := range []struct {
 		version, config string
 		url             bool // the URL's go, not the server's
 	}{
+		{"3.8.8", "", false},
+		{"3.9.0", "", true},
+		{"3.9.16", "", true},
+		{"3.9.16", "-Dmaven.resolver.transport=wagon", false},
+		{"4.0.0-alpha-8", "", true},
 		{"4.0.0-alpha-9", apache, true},
 		{"4.0.0-rc-5", apache, true},
 		{"4.0.0-rc-5", "", false},
@@ -372,23 +379,80 @@ func TestMavenUserinfoAndServerCredentials(t *testing.T) {
 			if got, err := find(t, other, otherPass, pair+headers, "", false); err == nil || !slices.Equal(got, held) {
 				t.Errorf("refused: %q, want %q; error %v", got, held, err)
 			}
-			if tc.url {
-				if got, err := find(t, user, pass, headers, "", false); err != nil || !slices.Equal(got, held) {
-					t.Errorf("a server with headers only: %q, want %q; error %v", got, held, err)
+			jdk := tc.version == "4.0.0-rc-5" && tc.config == ""
+			fromURL := []string{"basic  v", "basic " + wireHex(latin1Bytes, "url", "urlpass") + " v"}
+			alone := []string{"basic " + wireHex(latin1Bytes, "hdr", "hdrpass") + " v"}
+			if !jdk {
+				if got, err := find(t, "url", "urlpass", headers, "", false); err != nil || !slices.Equal(got, fromURL) {
+					t.Errorf("a server with headers only: %q, want %q; error %v", got, fromURL, err)
+				}
+				for _, server := range []string{authorization, pair + authorization} {
+					if got, err := find(t, "hdr", "hdrpass", server, "", false); err != nil || !slices.Equal(got, alone) {
+						t.Errorf("an Authorization header: %q, want %q; error %v", got, alone, err)
+					}
+					got, err := find(t, "url", "urlpass", server, "", false)
+					// Sent again after the 401 next to a username, as Maven does.
+					if err == nil || len(got) == 0 || !slices.Equal(slices.Compact(got), alone) || !strings.Contains(err.Error(), "credentials from settings.xml server corp were rejected") {
+						t.Errorf("a refused Authorization header: %q, want %q; error %v", got, alone, err)
+					}
 				}
 			}
-			// The JDK transport ignores preemptiveAuth.
+			// The JDK transport, Wagon and Maven 3.9.0 ignore preemptiveAuth.
 			want := []string{sent}
-			if tc.version == "4.0.0-rc-5" && tc.config == "" {
+			if jdk || tc.version == "3.8.8" || tc.version == "3.9.0" || strings.HasSuffix(tc.config, "wagon") {
 				want = held
 			}
 			if got, err := find(t, user, pass, pair+headers, preemptive, false); err != nil || !slices.Equal(got, want) {
 				t.Errorf("preemptiveAuth: %q, want %q; error %v", got, want, err)
 			}
-			t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
 			t.Setenv("JVMUP_REPO_CORP_PASSWORD", "envpass")
+			if !jdk {
+				if got, err := find(t, "url", "urlpass", headers, "", false); err != nil || !slices.Equal(got, fromURL) {
+					t.Errorf("JVMUP_REPO_CORP_PASSWORD alone: %q, want %q; error %v", got, fromURL, err)
+				}
+			}
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
 			if got, err := find(t, "env", "envpass", pair+headers, "", false); err != nil || !slices.Equal(got, []string{"basic " + wireHex(latin1Bytes, "env", "envpass") + " v"}) {
 				t.Errorf("JVMUP_REPO_CORP_*: %q, error %v", got, err)
+			}
+		})
+	}
+}
+
+// The Clojure CLI sends the user and password in a repository's URL, JBang
+// those of its settings.xml server, and both the server's <httpHeaders>
+// with every request; next to a server without a username the URL's go,
+// and an Authorization header goes alone (observed with the Clojure CLI
+// 1.12.8.1686 and JBang 0.145.0) (#233).
+func TestResolverToolsUserinfoAndServerHeaders(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	const pair = "<username>own</username><password>ownpass</password>"
+	const test = "<property><name>X-Test</name><value>v</value></property>"
+	authorization := "<property><name>Authorization</name><value>" + "Basic aGRyOmhkcnBhc3M=" + "</value></property>"
+	in := func(headers string) string {
+		return "<configuration><httpHeaders>" + headers + "</httpHeaders></configuration>"
+	}
+	for _, tc := range []struct{ tool, name, server, user, pass string }{
+		{"clojure", "a username", pair + in(test), "url", "urlpass"},
+		{"scripts", "a username", pair + in(test), "own", "ownpass"},
+		{"clojure", "headers only", in(test), "url", "urlpass"},
+		{"scripts", "headers only", in(test), "url", "urlpass"},
+		{"clojure", "an Authorization header", pair + in(test+authorization), "hdr", "hdrpass"},
+		{"scripts", "an Authorization header", pair + in(test+authorization), "hdr", "hdrpass"},
+	} {
+		t.Run(tc.tool+" "+tc.name, func(t *testing.T) {
+			srv, seen, _ := configuredAuthRepo(t, tc.user, tc.pass)
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers><server><id>corp</id>" + tc.server + "</server></servers></settings>"})
+			repo := model.Repository{ID: "corp", URL: strings.Replace(srv.URL, "://", "://url:urlpass@", 1) + "/basic/"}
+			_, err := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool}).Versions(t.Context(), repo, "g", "a")
+			want := []string{"basic  v", "basic " + wireHex(latin1Bytes, tc.user, tc.pass) + " v"}
+			if tc.user == "hdr" {
+				want = want[1:]
+			}
+			if got := seen(); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%q, want %q; error %v", got, want, err)
 			}
 		})
 	}

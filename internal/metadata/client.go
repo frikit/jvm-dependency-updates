@@ -1551,7 +1551,18 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// for one with only those (roundTrip).
 	has := cred.sends() || cred.unsent
 	usedUserinfo := false
-	if hasUserinfo && (!cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")) {
+	// A server's <httpHeaders> go in any case. An Authorization header among
+	// them goes alone: neither the server's nor the URL's user and password
+	// go, also not after a 401. Next to other headers, a server without a
+	// username leaves the answer to the URL's (observed with Maven 3.8.8,
+	// 3.9.0, 3.9.9, 3.9.16, 3.10.3 and 4.0.0-alpha-2 to rc-7 over Wagon and
+	// the native transport, the Clojure CLI and JBang) (#233).
+	serverHeaders := w.serverHeaders && len(cred.headers) > 0
+	urls := !cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")
+	if serverHeaders {
+		urls = !cred.headerAuthorization() && (urls || cred.Username == "")
+	}
+	if hasUserinfo && urls {
 		usedUserinfo = true
 		// Gradle sends the URL's user and password with the first request
 		// when its preemptive authentication is on, which the repository's
@@ -1563,10 +1574,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		headers := cred.headers
 		cred, note = userinfo, ""
 		cred.afterBasic = w.userinfoAfterBasic && !preemptive
-		if w.maven != nil && w.userinfoFirst {
-			// The server's <httpHeaders> still go, from the first request on
-			// (observed with Maven 4.0.0-alpha-9, rc-5 and rc-6 over the
-			// native transport, also for a server without a username) (#230).
+		if serverHeaders {
+			// From the first request on.
 			cred.headers, cred.headersFirst = headers, true
 		}
 	}

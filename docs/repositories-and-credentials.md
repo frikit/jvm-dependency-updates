@@ -495,17 +495,19 @@ that also offers Digest is answered with Digest, which jvmup cannot send,
 and a 403, a 404 or a 401 without a challenge gets nothing. Once a 401 was
 answered with Basic authentication, Maven 3.10 and Maven 4 from rc-6 send
 the credentials at once with the later requests to that repository, and
-Maven 3.9 and 4.0.0-alpha-9 to rc-5 with the later requests to every
+Maven 3.9 and 4.0.0-alpha-3 to rc-5 with the later requests to every
 repository on the same scheme, host and port,
 each with its own server's credentials, also to one whose 401 offers
 Digest. jvmup does the same. With `preemptiveAuth=true` they go with the
 first request (observed with Maven 3.9.11, 3.10.3, 4.0.0-rc-7 and rc-6, and
-rc-5 with `maven.resolver.transport=apache`, through a logging server).
+rc-5 with `maven.resolver.transport=apache`, through a logging server;
+the wait and the kept answer also with 3.9.0, 3.9.16 and 4.0.0-alpha-3 to
+alpha-8).
 Wagon waits for that 401 anew for each file, and so does Maven
 4's JDK transport for each request (see Maven's resolver options and
 [Maven's retries](#maven)). In two cases jvmup sends them with the first
 request although Maven waits for the 401: when it does not know the version
-of Maven, and for 4.0.0-alpha-1 to alpha-8. Only the tool's own
+of Maven, and for 4.0.0-alpha-1 and alpha-2. Only the tool's own
 credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
 other sources the tool never reads go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
@@ -2151,22 +2153,25 @@ jvmup does too:
   `JVMUP_REPO_<ID>_*` are jvmup's own, not Maven's, and go with the first
   request.
 * `credentialEncoding` (`aether.connector.http.credentialEncoding` in
-  Maven 3.9, `aether.transport.http.credentialEncoding` in 3.10 and 4; with
+  Maven 3.9 and 4.0.0-alpha-3 to alpha-8,
+  `aether.transport.http.credentialEncoding` in 3.10 and 4 from alpha-9; with
   `.<repository ID>` added for one repository, which wins) sets the
   charset of the repository's and the proxy's credentials and of
   userinfo. Maven 3.10 ignores the 3.9 name. A charset other than UTF-8,
   ISO-8859-1 and US-ASCII (and their Java aliases) is not followed.
-* `preemptiveAuth` (the same two names; Maven 4 reads the 3.10 one from
-  4.0.0-alpha-9 on, observed up to rc-7) sends the repository's
+* `preemptiveAuth` (the same two names, observed up to rc-7; Maven 3.9.0
+  and 4.0.0-alpha-3 and alpha-4 have no such option, as maven-resolver
+  brought it in 1.9.6) sends the repository's
   credentials with the first request as US-ASCII, whatever
   `credentialEncoding` says, in Maven 3.9, in 3.10 before 3.10.3 and in
-  4.0.0-alpha-9 to rc-7 (maven-resolver before 2.0.27), so `é` goes as `?`;
+  4.0.0-alpha-5 to rc-7 (maven-resolver before 2.0.27), so `é` goes as `?`;
   Maven 3.10.3 keeps `credentialEncoding`, and jvmup takes a Maven 4 after
   rc-7 to do so too. The proxy's credentials are not affected (observed
   with 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3; the repository's
-  also with every Maven 4 from 4.0.0-alpha-9 to rc-7, up to rc-5 with
+  also with every Maven 4 from 4.0.0-alpha-9 to rc-7, from alpha-9 to rc-5 with
   `maven.resolver.transport=apache`, as their JDK transport ignores the
-  option).
+  option, and with alpha-5, alpha-7 and alpha-8; that 3.9.0 and alpha-3
+  ignore it was observed too).
 
 jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
@@ -2600,7 +2605,7 @@ wire):
 | Tool | Userinfo |
 |---|---|
 | Gradle (8.5, 9.9.4) | percent-decoded, US-ASCII, after the 401, or with the first request when the repository's `authentication { }` has a `BasicAuthentication`; it wins over the repository's `credentials` |
-| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; a `settings.xml` server for the repository (or for the mirror whose URL it is) wins in Maven 3.10 and in Maven 4 from rc-7, the URL's in 4.0.0-alpha-3 to rc-6, the server's `<httpHeaders>` going with it (observed with each of these versions, with `maven.resolver.transport=apache` for alpha-9 to rc-5; the headers with alpha-9, rc-5 and rc-6); in 3.9 the URL's does too (3.9.0, 3.9.9, 3.9.11, 3.9.16), but jvmup sends the server's |
+| Maven 3.9 and later (3.9.11, 3.10.3), but Maven 4's JDK transport | percent-decoded, as its `credentialEncoding` (ISO-8859-1), after the 401, or with the first request with `preemptiveAuth`; it wins over a `settings.xml` server for the repository (or for the mirror whose URL it is) in Maven 3.9 (3.9.0, 3.9.9, 3.9.11, 3.9.16) and in 4.0.0-alpha-3 to rc-6 (with `maven.resolver.transport=apache` for alpha-9 to rc-5); the server's wins in Maven 3.10 and in Maven 4 from rc-7, for the files jvmup asks for (their checksums and later jars go with the URL's) |
 | Maven 4's JDK transport (4.0.0-alpha-9 to rc-5; rc-5) | not sent, also not after a 401; a `settings.xml` server's go (alpha-9, rc-4, rc-5) |
 | Maven before 3.9 (3.8.8), and with `maven.resolver.transport=wagon` | as written: percent escapes are sent as they are, after the 401; a `settings.xml` server wins |
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
@@ -2609,6 +2614,22 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
+
+The `<httpHeaders>` of the repository's `settings.xml` server go with
+every request, whichever user and password win, in Maven, the Clojure CLI
+and JBang. With each of them but Maven 4's JDK transport, which never
+sends the URL's, the server's headers also decide which go:
+
+* A server with headers and no username leaves the answer to the URL's
+  user and password, also in the versions where a server's would win.
+* An `Authorization` header goes alone: neither the server's nor the URL's
+  user and password go, also not after a 401.
+
+jvmup does the same (observed with Maven 3.8.8, 3.9.0, 3.9.9, 3.9.16,
+3.10.3 and 4.0.0-alpha-2 to rc-7, the Clojure CLI 1.12.8.1686 and JBang
+0.145.0 through a logging server). `JVMUP_REPO_<ID>_PASSWORD` for a
+repository with no username from a server or a variable is not sent; the
+URL's user and password are.
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
