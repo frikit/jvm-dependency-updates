@@ -275,7 +275,8 @@ arguments and the working directory.
      using the `TAP_DEPLOY_KEY` secret (a deploy key with write access to
      the tap);
    * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
-     checks that `jvmup version` prints the tagged version;
+     checks that `jvmup version` prints the tagged version, or a later one
+     when the next release was out before the job got a runner;
    * **verify-scoop**: runs `scoop install frikit/jvmup` on Windows and
      checks the version the same way;
    * **verify-attestation**: checks the build attestation of every archive

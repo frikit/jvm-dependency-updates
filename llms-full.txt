@@ -5532,61 +5532,69 @@ With a proxy it can use, jvmup takes the one the build tool would:
     (lower case; Windows ignores the case of variable names), for `http`
     and `https` repositories alike, and jvmup does the same:
     `https_proxy`, `HTTPS_PROXY` and `HTTP_PROXY` are not read for a
-    Leiningen build. Leiningen reads the value with `java.net.URL`, again
-    with `http://` in front when that fails (a value without a scheme,
-    `proxy.example.com:3128`), and keeps its host and port; the port is 80
-    when none is given, whatever the scheme, and the proxy is always
-    spoken to in plain HTTP. The user and password are taken as written,
-    without percent-decoding, split at every `:`: the user before the
-    first, the password up to the second (`u:p:q` sends `u:p`), and a user
-    without a password sends `null` as the password. They go in
-    ISO-8859-1 (`€` as `?`) only in answer to a 407, again on each new
-    connection (Leiningen opened one for every request). The hosts that go direct come from `http_no_proxy`, else from
-    `no_proxy`, split at `,` with `*` put before each entry (so
-    `example.com` also covers `repo.example.com`, and an empty entry
-    covers every host); the list is split at `|`, `*` matches any text and
-    the whole host must match, case ignored. Nothing is trimmed: in
-    `a, b` the second entry is ` b`, which no host matches. A value
-    Leiningen cannot read stops it before it resolves anything, whatever
-    the repository's host, and jvmup then fails every lookup: an
-    `http_proxy` that is no URL even with `http://` in front
-    (`proxy.example.com:abc`), or a host entry such as `(` that is no
-    regular expression. Each entry is a Java regular expression, and
-    Leiningen also reads what Go's `regexp` cannot: lookaround,
-    backreferences, possessive quantifiers (observed: `(?=repo)…`,
-    `r(e)p(o).cl\2jars.org` and `…or?+g` sent those hosts direct).
-    jvmup fails every lookup for an entry Java rejects as far as it can
-    tell without Java: parentheses or brackets that do not close (Java's
-    classes nest), a stray `)`, a trailing backslash, an escape Java
-    gives no meaning (`\i`) or that lacks what must follow it (`\x4`),
-    and a `{` that is no `{n}`, `{n,}` or `{n,m}` with n up to m (`{x}`,
-    `a{`, `a{2,1}`; observed: `{x}` and `a{` stop Leiningen with "Illegal
-    repetition"; the rest checked with JDK 21's `java.util.regex`). Any
-    other entry Go cannot read matches no host, so the hosts it may name
-    go through the proxy, and a warning names it: Leiningen may send them
-    direct, or stop if Java cannot read it either (`\p{Foo}`). jvmup sends
-    no repository credentials on that guess: while such an entry is set, a
-    lookup of a plain `http` repository that would send its credentials
-    through the proxy fails and names the entry; lookups without
-    credentials, and `https` ones, whose credentials only the repository
-    sees, go on. These messages quote an entry only when the whole list has
-    no `@`, `%`, `/`, `:` or `=` (but `(?:`, `(?=` and `(?<=`); any other
-    list may hold a user and password, so they give the entry's place in
-    it. In an
-    `http_proxy` whose user or password holds a `/`, `?` or `#`, Leiningen
-    takes what stands before that character for the host and port
-    (`http://user/x:pw@proxy.example`): jvmup sends nothing through such a
-    proxy, and its error leaves the value out. A proxy Leiningen cannot
-    connect to (two `@`, a `file:` URL, port 0 or out of range) fails only
-    the lookups that go through it; hosts that go direct are still asked. All observed with Leiningen 2.13.1
-    through a logging proxy, and read in `leiningen.core.classpath` and
-    maven-resolver 1.9.25's `DefaultProxySelector`. Leiningen and the
-    Clojure CLI take `-DsocksProxyHost` as JBang does, also to
-    `http_proxy`'s proxy, from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-    then the variable their script puts on `java`'s command line unquoted
-    (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS` for the Clojure CLI),
-    then `_JAVA_OPTIONS` (observed with the `lein` script of 2.13.1 and the
-    `clojure` script of 1.12.8.1686 through a logging SOCKS proxy).
+    Leiningen build. All of this was observed with Leiningen 2.13.1 through
+    a logging proxy, and read in `leiningen.core.classpath` and
+    maven-resolver 1.9.25's `DefaultProxySelector`:
+    * **Host and port.** Leiningen reads the value with `java.net.URL`,
+      again with `http://` in front when that fails (a value without a
+      scheme, `proxy.example.com:3128`), and keeps its host and port; the
+      port is 80 when none is given, whatever the scheme, and the proxy is
+      always spoken to in plain HTTP.
+    * **User and password.** They are taken as written, without
+      percent-decoding, split at every `:`: the user before the first, the
+      password up to the second (`u:p:q` sends `u:p`), and a user without a
+      password sends `null` as the password. They go in ISO-8859-1 (`€` as
+      `?`) only in answer to a 407, again on each new connection (Leiningen
+      opened one for every request).
+    * **A `/`, `?` or `#` in the user or password.** Leiningen takes what
+      stands before that character for the host and port
+      (`http://user/x:pw@proxy.example`): jvmup sends nothing through such
+      a proxy, and its error leaves the value out.
+    * **Hosts that go direct.** They come from `http_no_proxy`, else from
+      `no_proxy`, split at `,` with `*` put before each entry (so
+      `example.com` also covers `repo.example.com`, and an empty entry
+      covers every host); the list is split at `|`, `*` matches any text
+      and the whole host must match, case ignored. Nothing is trimmed: in
+      `a, b` the second entry is ` b`, which no host matches.
+    * **Values that stop Leiningen.** A value it cannot read stops it before
+      it resolves anything, whatever the repository's host, and jvmup then
+      fails every lookup: an `http_proxy` that is no URL even with
+      `http://` in front (`proxy.example.com:abc`), or a host entry such as
+      `(` that is no regular expression.
+    * **Host entries are Java regular expressions.** Leiningen also reads
+      what Go's `regexp` cannot: lookaround, backreferences, possessive
+      quantifiers (observed: `(?=repo)…`, `r(e)p(o).cl\2jars.org` and
+      `…or?+g` sent those hosts direct). jvmup fails every lookup for an
+      entry Java rejects as far as it can tell without Java: parentheses or
+      brackets that do not close (Java's classes nest), a stray `)`, a
+      trailing backslash, an escape Java gives no meaning (`\i`) or that
+      lacks what must follow it (`\x4`), and a `{` that is no `{n}`, `{n,}`
+      or `{n,m}` with n up to m (`{x}`, `a{`, `a{2,1}`; observed: `{x}` and
+      `a{` stop Leiningen with "Illegal repetition"; the rest checked with
+      JDK 21's `java.util.regex`).
+    * **Entries jvmup cannot read.** Any other entry Go cannot read matches
+      no host, so the hosts it may name go through the proxy, and a warning
+      names it: Leiningen may send them direct, or stop if Java cannot read
+      it either (`\p{Foo}`). jvmup sends no repository credentials on that
+      guess: while such an entry is set, a lookup of a plain `http`
+      repository that would send its credentials through the proxy fails
+      and names the entry; lookups without credentials, and `https` ones,
+      whose credentials only the repository sees, go on.
+    * **What the messages quote.** An entry is quoted only when the whole
+      list has no `@`, `%`, `/`, `:` or `=` (but `(?:`, `(?=` and `(?<=`);
+      any other list may hold a user and password, so the messages give the
+      entry's place in it.
+    * **A proxy Leiningen cannot connect to** (two `@`, a `file:` URL, port
+      0 or out of range) fails only the lookups that go through it; hosts
+      that go direct are still asked.
+
+    Leiningen and the Clojure CLI take `-DsocksProxyHost` as JBang does,
+    also to `http_proxy`'s proxy, from `JAVA_TOOL_OPTIONS`,
+    `JDK_JAVA_OPTIONS`, then the variable their script puts on `java`'s
+    command line unquoted (`LEIN_JVM_OPTS` for Leiningen, `CLJ_JVM_OPTS`
+    for the Clojure CLI), then `_JAVA_OPTIONS` (observed with the `lein`
+    script of 2.13.1 and the `clojure` script of 1.12.8.1686 through a
+    logging SOCKS proxy).
 
   Later sources override earlier ones.
 * **Mill, scala-cli, Pants and Bazel** also run coursier's own proxy setup,
@@ -5670,14 +5678,15 @@ Proxy credentials:
   * Mill (1.4.1) and scala-cli (1.19.0), through the JDK, ISO-8859-1, and
     UTF-8 once the proxy's 407 challenge asks for `charset="UTF-8"` (of
     several Basic challenges, the last one, as `HttpURLConnection` keeps
-    it). The JDK answers each 407 in that 407's charset and keeps it for
-    the next requests: after a 407 for UTF-8, a later 407 that names no
-    charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
-    `HttpURLConnection` and `HttpClient`, through a logging proxy). For
-    Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to credentials
-    it sent once more only when that 407's charset changes their bytes,
-    never the same bytes twice in a row, where the tools repeat them while
-    the proxy keeps refusing.
+    it):
+    * The JDK answers each 407 in that 407's charset and keeps it for the
+      next requests: after a 407 for UTF-8, a later 407 that names no
+      charset is answered in ISO-8859-1 again (observed with JDK 21 and 25,
+      `HttpURLConnection` and `HttpClient`, through a logging proxy).
+    * For Mill, scala-cli, Pants and Bazel, jvmup answers a 407 to
+      credentials it sent once more only when that 407's charset changes
+      their bytes, never the same bytes twice in a row, where the tools
+      repeat them while the proxy keeps refusing.
 
   Gradle and Maven ignore the charset. Credentials in `HTTPS_PROXY` or
   `HTTP_PROXY` are jvmup's own and go as UTF-8; Leiningen's `http_proxy`
@@ -8452,7 +8461,12 @@ what their build files read by name.
 
 * Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
   "not in this repository"; other HTTP errors, timeouts and network failures
-  are errors that are reported per repository. For a build that resolves
+  are errors that are reported per repository. One exception: for a build
+  that jvmup reads itself, with the maven resolver of rules_jvm_external
+  7.1 or later, a 403, a 429, the last 3xx of a redirect chain and most
+  other statuses but some 5xx also count as "not in this repository",
+  with a warning, as they do for that resolver
+  ([retries](repositories-and-credentials.md#retries)). For a build that resolves
   with coursier (sbt, Mill, scala-cli, bleep, Pants, Bazel), an HTTP error
   or a network failure is asked again as the coursier of that tool's
   version does, for Maven as its transport does (`mavenretry.go`), and
@@ -9577,7 +9591,8 @@ arguments and the working directory.
      using the `TAP_DEPLOY_KEY` secret (a deploy key with write access to
      the tap);
    * **verify**: runs `brew install frikit/tap/jvmup` on macOS and Linux and
-     checks that `jvmup version` prints the tagged version;
+     checks that `jvmup version` prints the tagged version, or a later one
+     when the next release was out before the job got a runner;
    * **verify-scoop**: runs `scoop install frikit/jvmup` on Windows and
      checks the version the same way;
    * **verify-attestation**: checks the build attestation of every archive
