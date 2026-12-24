@@ -47,12 +47,15 @@ func Coordinate(parts ...*string) {
 
 // repositoryPart is a part of the ID, the URL or a content filter of a
 // repository that a coordinate may hold too.
-var repositoryPart = regexp.MustCompile(`[A-Za-z0-9._+-]+`)
+var repositoryPart = regexp.MustCompile(`[` + wordChars + `]+`)
+
+// wordChars are the characters of a repositoryPart, "-" last.
+const wordChars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._+-"
 
 // RepositoryText marks s, the ID or the URL of a repository, a group or an
-// artifact its content filter names, or a path (#227), as Coordinate does a
-// coordinate, up to the query or fragment of a URL: a model whose repository
-// lost a word of them finds nothing there (#223). Nothing is marked when s holds an @, as
+// artifact its content filter names, as Coordinate does a coordinate, up to
+// the query or fragment of a URL: a model whose repository lost a word of
+// them finds nothing there (#223). Nothing is marked when s holds an @, as
 // what is before it may be the user of the URL.
 func RepositoryText(s *string) {
 	if strings.Contains(*s, "@") || !slices.ContainsFunc(knownUsers(), func(u string) bool { return strings.Contains(*s, u) }) {
@@ -63,6 +66,27 @@ func RepositoryText(s *string) {
 		end = i
 	}
 	*s = repositoryPart.ReplaceAllStringFunc((*s)[:end], mark) + (*s)[end:]
+}
+
+// Path marks s, a folder or a file (#227), as RepositoryText does, also when
+// it holds an @, but for the word before it: Jenkins calls the folder of a
+// parallel build app@2 (#229). A text with a scheme is no path.
+func Path(s *string) {
+	if strings.Contains(*s, "://") {
+		RepositoryText(s)
+		return
+	}
+	if slices.ContainsFunc(knownUsers(), func(u string) bool { return strings.Contains(*s, u) }) {
+		parts := strings.SplitAfter(*s, "@")
+		for i, p := range parts {
+			end := len(p)
+			if strings.HasSuffix(p, "@") {
+				end = len(strings.TrimRight(p[:len(p)-1], wordChars))
+			}
+			parts[i] = repositoryPart.ReplaceAllStringFunc(p[:end], mark) + p[end:]
+		}
+		*s = strings.Join(parts, "")
+	}
 }
 
 // mark is s with every character marked.
