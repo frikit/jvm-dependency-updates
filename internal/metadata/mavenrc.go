@@ -813,10 +813,6 @@ var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true,
 // the file unknown.
 const shellJoinedWhy = "in a function, which may not run"
 
-// joinedBody is the open body of a function written name(){: the { that open no
-// block jvmup reads, and the blocks, open before it (readShellRC).
-type joinedBody struct{ loose, blocks int }
-
 // shellJoinedBraces reads a line with a function written name(){: ends are the }
 // on it that end what an earlier line opened, and open the { it leaves open,
 // 0 when it ends each such function itself.
@@ -1168,11 +1164,11 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	}
 	// loose counts the { that open no block here: before a \ at a line's end,
 	// and in name(){, whose lines jvmup reads as the file's own, to mask what
-	// they set. A } each then ends none. joined has loose, and the blocks open,
-	// before each of the latter: a line in such a body that sets or ends
-	// something may never run.
+	// they set. A } each then ends none. joined has loose as it was before each
+	// of the latter: a line in such a body that sets or ends something may never
+	// run.
 	loose := 0
-	var joined []joinedBody
+	var joined []int
 	// openedAt is the line that opened the outermost block still open.
 	openedAt := 0
 	// misread is set after a quote that does not end: jvmup no longer knows
@@ -1372,16 +1368,12 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					lost(i+1, "a } after a $( )")
 				}
 				open := closeShellBlock(blocks, w)
-				if n := len(joined); w == "}" && n > 0 && len(open) < joined[n-1].blocks {
-					// It ends the function, though jvmup goes on as if it ended
-					// the { around it (#244).
-					joined = joined[:n-1]
-				}
 				if joinedName && w == "}" && len(open) < opened || joinedName && w == "}" && len(open) == len(blocks) {
 					if ends == 0 {
 						// The } of a name(){ on this line. jvmup goes on as if
-						// it ended the { around it.
+						// it ended the { around it, in whose lines it still is.
 						if len(open) < len(blocks) {
+							joined = append(joined, loose)
 							blocks = open
 							bodies = bodies[:len(blocks)]
 							opened = min(opened, len(blocks))
@@ -1396,7 +1388,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					blocks = open
 				} else if w == "}" && loose > 0 {
 					loose--
-					for len(joined) > 0 && joined[len(joined)-1].loose >= loose {
+					for len(joined) > 0 && joined[len(joined)-1] >= loose {
 						joined = joined[:len(joined)-1]
 					}
 				} else {
@@ -1465,7 +1457,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		again = again || inLoop(blocks, bodies)
 		if joinedOpen > 0 {
 			// The { on the line that jvmup reads as blocks count there.
-			joined = append(joined, joinedBody{loose, min(opened, len(blocks))})
+			joined = append(joined, loose)
 			for _, b := range blocks[min(opened, len(blocks)):] {
 				if b == "{" {
 					joinedOpen--

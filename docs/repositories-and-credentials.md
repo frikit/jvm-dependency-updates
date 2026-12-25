@@ -627,11 +627,7 @@ earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 `set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), or may not read the file as the
-shell does (it defines a function or an alias named as a command jvmup reads
-itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or one
-whose name starts with a `{`, as bash reads `{f()`; or jvmup does not find
-where a block or a here-document ends, or may take the end of a `$(...)` or of
-`{a,$(b)}` for that of a block), it takes the safe side for
+shell does, it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -639,6 +635,16 @@ the file and line. The `mvn` script sources its rc files in one shell, so
 a function one file defines runs when a later file calls it (checked with
 Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
 sets what Maven sees).
+jvmup may not read a file as the shell does when:
+
+* it defines a function or an alias named as a command jvmup reads itself:
+  `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
+* it defines a function whose name starts with a `{`, as bash reads `{f()`;
+* jvmup does not find where a block or a here-document ends;
+* a `$(...)` in a `( )` group goes over several lines or holds a `case`, or a
+  `}` follows a `$(...)` at once, as in `{a,$(b)}`: jvmup may take their end
+  for that of a block.
+
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 
