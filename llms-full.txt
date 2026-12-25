@@ -2754,8 +2754,10 @@ earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), or may not read the file as the
 shell does (it defines a function or an alias named as a command jvmup reads
-itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or jvmup
-does not find where a block or a here-document ends), it takes the safe side for
+itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or one
+whose name starts with a `{`, as bash reads `{f()`; or jvmup does not find
+where a block or a here-document ends, or may take the end of a `$(...)` or of
+`{a,$(b)}` for that of a block), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -3041,7 +3043,9 @@ What jvmup reads and masks of such a line:
   with the variables' values where the line runs, at the end of the files,
   and every value a line it reads gave them before or after (a function
   that sets `MAVEN_OPTS` from `$PW` and is called after a later `PW=...`):
-  masking more than Maven gets does no harm.
+  masking more than Maven gets does no harm. When a line copies such a
+  variable to another (`Q=$P`), jvmup follows at most 512 values of each; past
+  that it only warns.
 
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
