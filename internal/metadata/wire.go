@@ -932,6 +932,12 @@ func (w wire) forRepository(repo model.Repository) wire {
 		// It answers as Maven 3.10 (observed), Kotlin scripts' resolver as
 		// 3.9 (not measured) (#226).
 		w.ownBeforeLocation = true
+	case model.ClientKotlinScript:
+		// Kotlin's scripts take only the username and the password of a
+		// settings.xml server, not its <httpHeaders>, and send the URL's
+		// first, as the Clojure CLI does with the same resolver (observed
+		// with 2.5.0) (#240).
+		w.serverHeaders, w.userinfoFirst = false, true
 	}
 	if repo.ReadByIvy() {
 		// Ivy's credentials wait for their realm (held && cred.ivy), and
