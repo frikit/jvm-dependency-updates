@@ -6,6 +6,53 @@ change behaviour.
 
 ## Unreleased
 
+## 0.62.0 — 2026-12-25
+
+### Security
+
+- Maven's rc files: more places where jvmup may not read a file as the shell
+  does get the warning that it cannot mask what the file sets. These gave none
+  although a password could show: `function name(){` with an `exit` or `return`
+  in it; two functions written `name(){` that start on one line; `name(){` with
+  a `{ }` group on that line or `{a,$(b)}` in the function; a call of a function
+  that a file read with `source` defines, or that sources a file which defines a
+  function named `command` or an alias named `[`; `{name()` in bash; and a
+  `$(...)` over several lines, or with a `case`, in a `( )` group (#244).
+- Maven's rc files: when a line copies a variable to another (`Q=$P`), jvmup
+  masks up to 512 values it may have, not 64 (#244).
+- Maven's rc files: jvmup also masks the values in a file that a line it does
+  not read as a plain command names with `source`, as it did for `.` (#244).
+
+### Added
+
+- Kotlin scripts: the `username` and `password` in the `options` of
+  `@file:Repository` are sent to that repository, as Kotlin 2.5.0 sends them:
+  after a 401 and instead of a `settings.xml` server's; a login in the URL
+  wins. A value that starts with `$` is read from the environment. When it is
+  not set, or Kotlin cannot parse the options, nothing is sent and a warning
+  says why (#241).
+
+### Fixed
+
+- Kotlin scripts: the same repository URL declared twice with different
+  `options` is searched with each login (#241).
+- Kotlin scripts: `"""..."""` strings keep their backslashes, and `$$"..."`
+  strings and `${'$'}` are read as Kotlin reads them. In all scripts
+  `\uXXXX`, `\r` and `\b` in a string are the characters they stand for (#241).
+- Scripts: a comment before the name of an annotation's argument no longer hides
+  the argument (#241).
+- Test cleanup: a sweep no longer passes over the record of an ended test
+  process because another cleanup, or its own process, looks at that record at
+  the same moment. The sweep took the look for a claim, so the files that
+  the record lists stayed until a later sweep; `TestRemoveAtExitLegacy` failed now and then.
+  Tests only, jvmup itself does not change (#243).
+- Maven's rc files: no needless warning for a function written
+  `function name(){`, for one that holds a `{ }` group on its first line, for two
+  functions that start on one line, or for `echo A=$(cmd) for ...` (#244).
+- Maven's rc files that source a long file (`nvm.sh`) no longer make a check
+  wait for seconds: jvmup keeps what it read while neither the files nor the
+  variables they use change (#244).
+
 ## 0.61.1 — 2026-12-25
 
 ### Security
