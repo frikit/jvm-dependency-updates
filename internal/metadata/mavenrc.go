@@ -805,6 +805,10 @@ func closeShellBlock(blocks []string, w string) []string {
 // shellPrefixWords are reserved words after which a command starts.
 var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true, "do": true, "!": true, "if": true, "while": true, "until": true, "{": true, "(": true}
 
+// shellJoinedWhy is why a line in the body of a function written name(){ leaves
+// the file unknown.
+const shellJoinedWhy = "in a function, which may not run"
+
 // shellInnerEnd stands for a ) that ends no block (shellCommandWords).
 const shellInnerEnd = "$)"
 
@@ -872,10 +876,7 @@ func shellCommandWords(line string) []string {
 		case c == '(' || c == ')':
 			if inWord && c == '(' && i+1 < len(line) && line[i+1] == ')' {
 				word.WriteString("()")
-				if i++; i+1 < len(line) && line[i+1] == '{' {
-					// name(){
-					endWord()
-				}
+				i++
 				continue
 			}
 			alone, assigns := !inWord, shellAssignmentWord.MatchString(word.String())
@@ -1078,9 +1079,11 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		rc.any, rc.always, rc.certain, rc.home, anyName = true, true, map[string]bool{}, true, true
 		rc.sets = append(rc.sets, rcSet{where: where, why: why, names: slices.Clone(launcherVariables), any: true})
 	}
-	// loose counts the { before a \ at a line's end, which open no block here:
-	// a } each then ends none.
-	loose := 0
+	// loose counts the { that open no block here: before a \ at a line's end,
+	// and in name(){, whose lines jvmup reads as the file's own, to mask what
+	// they set. A } each then ends none. joined counts the latter: a line in
+	// such a body that sets or ends something may never run.
+	loose, joined := 0, 0
 	// openedAt is the line that opened the outermost block still open.
 	openedAt := 0
 	// misread is set after a quote that does not end: jvmup no longer knows
@@ -1151,6 +1154,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
 				ended := rc.ended
+				if joined > 0 {
+					lost(i+1, shellJoinedWhy)
+				}
 				if file == "" || readSourced(rc, display, file, lookup) {
 					if wasOpen {
 						// The line may not run, or not on its own: an exit
@@ -1200,13 +1206,17 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		if shellLooseBrace.MatchString(line) {
 			loose++
 		}
+		joinedName := slices.ContainsFunc(words, func(w string) bool { return strings.HasSuffix(w, "(){") })
+		if joinedName {
+			loose, joined = loose+1, joined+1
+		}
 		ran := !stopped
 		defined := 0
 		for _, m := range shellFunctionName.FindAllStringSubmatch(line, -1) {
 			rc.addFunction(m[1] + m[2])
 			own[m[1]+m[2]] = true
 			defined++
-			if ran && shellReadAs[m[1]+m[2]] && slices.Contains(words, "()") {
+			if ran && shellReadAs[m[1]+m[2]] && (joinedName || slices.Contains(words, "()")) {
 				lost(i+1, "a function named "+m[1]+m[2])
 			}
 		}
@@ -1264,6 +1274,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					blocks = open
 				} else if w == "}" && loose > 0 {
 					loose--
+					joined = min(joined, loose)
 				} else {
 					lost(i+1, "a "+w+" that ends no block jvmup reads")
 				}
@@ -1303,6 +1314,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					doubts = append(doubts, "a "+w+" that may not run")
 				} else {
 					stopped = true
+					if joined > 0 {
+						lost(i+1, shellJoinedWhy)
+					}
 					// exit, and exec of a command, end the mvn script: also
 					// a file that sources this one, and the rc files after
 					// it; return ends only this file (#188).
@@ -1395,6 +1409,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			}
 			rc.recordSecrets(rcSet{where: where, text: line, at: rc.rcValues(line), unreached: true}, shellMaybeSet(line), before, indirect)
 			continue
+		}
+		if joined > 0 && len(assigns)+len(exports) > 0 {
+			lost(i+1, shellJoinedWhy)
 		}
 		// A value made from a variable jvmup may not know is not known
 		// either; one made from a variable a line that may set any (a

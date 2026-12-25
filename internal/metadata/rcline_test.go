@@ -1027,6 +1027,8 @@ func TestMavenrcNotFollowed(t *testing.T) {
 		"F=.s\n(\nX=$(echo)\nF=.a\n)\n. \"$HOME/$F\"\n":                 true,
 		"alias test=\". ~/.s\"\n" + set + "test -f ~/.a && . ~/.a\n":    true,
 
+		"F=.s\nf(){\nF=.a\n}\n. \"$HOME/$F\"\n":                                       true,
+		"die(){\necho \"$1\"\nexit 1\n}\neval \". ~/.s\"\n":                           true,
 		"f() { echo $${x; }\nMAVEN_OPTS=-Xmx1g\n":                                     false,
 		"log(){ echo \"$@\" >&2; }\nMAVEN_OPTS=-Xmx1g\n":                              false,
 		"log(){\necho \"$@\" >&2\n}\nMAVEN_OPTS=-Xmx1g\n":                             false,
@@ -1067,6 +1069,20 @@ func TestMavenrcNotFollowed(t *testing.T) {
 	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
 	if got := redact.Text("the value is s3cret-238"); got != "the value is ***" || len(env.unmaskedSecrets(project)) != 0 {
 		t.Errorf("$${: %q", got)
+	}
+	// What a function written name(){ sets is masked, with a warning.
+	for _, rc := range []string{
+		"setpw(){\nP=s3cret-238\n}\nsetpw\nMAVEN_OPTS=-Drepo.password=$P\n",
+		"F=.a\npick(){\nF=.s\n}\npick\n. \"$HOME/$F\"\n",
+		"up(){\nHOME=\"$HOME/alt\"\n}\nup\n. ~/.a\n",
+	} {
+		redact.ForgetSecrets()
+		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
+			".a": "Z=1\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-238\n", "alt/.a": "MAVEN_OPTS=-Drepo.password=s3cret-238\n"})
+		RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+		if got := redact.Text("the value is s3cret-238"); got != "the value is ***" || len(env.unmaskedSecrets(project)) == 0 {
+			t.Errorf("%q: %q", rc, got)
+		}
 	}
 	// Many values of a variable, copied many times: quick.
 	var many strings.Builder
