@@ -1915,6 +1915,11 @@ func (s *settings) authHint(status int, id string, u *url.URL, sent server, note
 		return " (credentials from " + sent.source + " were rejected)"
 	}
 	parts := slices.Clone(s.notes)
+	if sent.unsent && s.tool == "scripts" {
+		// The options of a Kotlin script's @file:Repository, whose source
+		// says why they give no login (#241).
+		return " (" + strings.Join(append(parts, sent.source+"; set "+envPrefix(id)+"USERNAME and "+envPrefix(id)+"PASSWORD"), "; ") + ")"
+	}
 	if sent.unsent {
 		// Gradle holds the repository's HTTP header credentials but sends
 		// nothing (model.Credential's Unsent), or its username and password

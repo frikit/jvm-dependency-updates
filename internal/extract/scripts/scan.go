@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -70,6 +71,7 @@ func contains(list []string, s string) bool {
 type scanner struct {
 	src         string
 	interpolate bool // "..." strings may contain $templates (Groovy, Kotlin)
+	kotlin      bool // no escapes in """...""", and $$"..." needs $$ for a template
 	lines       []int
 }
 
@@ -115,6 +117,10 @@ func (s *scanner) str(i int) (int, *literal) {
 	if triple {
 		start = i + 3
 	}
+	template := "$"
+	for k := i - 2; s.kotlin && k >= 0 && src[k] == '$' && src[k+1] == '$'; k-- {
+		template += "$"
+	}
 	var b strings.Builder
 	lit := &literal{}
 	for j := start; j < len(src); j++ {
@@ -129,17 +135,33 @@ func (s *scanner) str(i int) (int, *literal) {
 		case !triple && c == '\n':
 			lit.value = b.String()
 			return j, lit
-		case c == '\\' && j+1 < len(src):
+		case c == '\\' && j+1 < len(src) && !(triple && s.kotlin):
 			j++
 			switch src[j] {
 			case 'n':
 				b.WriteByte('\n')
 			case 't':
 				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			case 'b':
+				b.WriteByte('\b')
+			case 'u':
+				if n, err := strconv.ParseUint(src[j+1:min(j+5, len(src))], 16, 16); err == nil && j+5 <= len(src) {
+					b.WriteRune(rune(n))
+					j += 4
+				} else {
+					b.WriteByte('u')
+				}
 			default:
 				b.WriteByte(src[j])
 			}
-		case c == '$' && q == `"` && s.interpolate && j+1 < len(src) && (src[j+1] == '{' || isIdentStart(src[j+1])):
+		case s.kotlin && q == `"` && strings.HasPrefix(src[j:], template+"{'$'}"):
+			// A dollar sign as raw strings write it.
+			b.WriteByte('$')
+			j += len(template+"{'$'}") - 1
+		case q == `"` && s.interpolate && strings.HasPrefix(src[j:], template) && j+len(template) < len(src) &&
+			(src[j+len(template)] == '{' || isIdentStart(src[j+len(template)])):
 			lit.template = true
 			b.WriteByte(c)
 		default:

@@ -92,6 +92,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root}
+	var logins *kotlinLogins
+	if !opts.SkipBuildConfig {
+		logins = &kotlinLogins{}
+	}
 	g := &grapeState{root: root, skipCredentials: opts.SkipBuildConfig}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -114,7 +118,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if f == none {
 			return nil
 		}
-		s := &script{file: path, src: strings.ReplaceAll(string(data), "\r\n", "\n")}
+		s := &script{file: path, src: strings.ReplaceAll(string(data), "\r\n", "\n"), logins: logins}
 		switch f {
 		case jbang:
 			err = s.jbang()
@@ -146,6 +150,13 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	// Grape's settings, read once for every Grape script.
 	p.Warnings = append(p.Warnings, g.warnings...)
 	extract.AddCredentials(p, g.credentials...)
+	if logins != nil && len(logins.credentials) > 0 {
+		// Also those with nothing to send, which AddCredentials leaves out.
+		if p.Build == nil {
+			p.Build = &model.BuildConfig{}
+		}
+		p.Build.Credentials = append(p.Build.Credentials, logins.credentials...)
+	}
 	return p, nil
 }
 
@@ -157,7 +168,8 @@ type script struct {
 	declaredRepos []string // as written, for the "replaces the default" rule
 	repos         []model.Repository
 	warnings      []string
-	incomplete    string // model.Module's RepositoriesIncomplete
+	incomplete    string        // model.Module's RepositoriesIncomplete
+	logins        *kotlinLogins // nil when credentials are not read
 }
 
 func (s *script) source(line int) *model.Source { return &model.Source{File: s.file, Line: line} }
@@ -168,7 +180,7 @@ func (s *script) warn(line int, format string, args ...any) {
 
 func (s *script) addRepo(r model.Repository) {
 	for _, have := range s.repos {
-		if strings.TrimSuffix(have.URL, "/") == strings.TrimSuffix(r.URL, "/") {
+		if strings.TrimSuffix(have.URL, "/") == strings.TrimSuffix(r.URL, "/") && have.Scope == r.Scope {
 			return
 		}
 	}

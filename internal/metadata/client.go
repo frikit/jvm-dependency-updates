@@ -1562,6 +1562,11 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	if serverHeaders {
 		urls = !cred.headerAuthorization() && (urls || cred.Username == "")
 	}
+	if cred.unsent && repo.Client == model.ClientKotlinScript {
+		// Kotlin fails on such options before it sends the URL's (observed
+		// with 2.5.0) (#241).
+		urls = false
+	}
 	if hasUserinfo && urls {
 		usedUserinfo = true
 		// Gradle sends the URL's user and password with the first request

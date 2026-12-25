@@ -146,6 +146,7 @@ func FuzzScripts(f *testing.F) {
 		"//DEPS g:a:1 g:b:${v} https://github.com/x/y\n//REPOS central,mine=https://u:p@r.example.com/m2\n@Grab('g:c:1')\n",
 		"@GrabResolver(name = 'r', root = 'https://r.example.com/m2')\n@Grapes([@Grab(group = 'g', module = 'a', version = '1')])\n",
 		"@file:Repository(\"https://r.example.com/m2\")\n@file:DependsOn(\"g:a:jar:1\", \"lib/\")\n/* @DependsOn(\"x\") */ \"\"\"${x}\"\"\"\n",
+		"@file:Repository(\"https://r.example.com/m2\", options = [\"username=\\u0061 password\", $$\"\"\"password=${'$'}X\"\"\" + \"y\"])\n",
 		"@Grab(value = \"g:a:${v}\") @GrabResolver('''https://x''')",
 	} {
 		f.Add(s)
@@ -153,7 +154,7 @@ func FuzzScripts(f *testing.F) {
 	f.Fuzz(func(t *testing.T, src string) {
 		lines := strings.Count(src, "\n") + 1
 		for _, run := range []func(*script) error{(*script).jbang, grapeDefault, (*script).kotlin} {
-			s := &script{file: "S", src: src}
+			s := &script{file: "S", src: src, logins: &kotlinLogins{}}
 			if err := run(s); err != nil {
 				continue
 			}
