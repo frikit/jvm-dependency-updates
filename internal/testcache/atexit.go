@@ -240,7 +240,7 @@ func adoptLegacy(legacy, base string, now time.Time) {
 		}
 		f, ok := claimEntries(entries)
 		if !ok {
-			return !claimHeld(entries[0])
+			return true
 		}
 		if list, _ := readEntries(f); len(list) == 0 || adoptRecord(base, list, now) == nil {
 			dropClaimed(f, rec)
@@ -253,10 +253,12 @@ func adoptLegacy(legacy, base string, now time.Time) {
 
 // eachRecord calls claim for each entry of base, a folder of records, and
 // again for up to lookWait for those it reports busy: whose entries file
-// could not be claimed, though no other cleanup has claimed it. A test
-// process or its child holds it, or another cleanup only looks at it this
-// moment (recordHeld), which tells nothing: the record of an ended test
-// process would stay for a later sweep (#199).
+// could not be claimed. A test process or its child holds it, another
+// cleanup has claimed it, or one only looks at it this moment (recordHeld),
+// which tells nothing: the record of an ended test process would stay for a
+// later sweep (#199). A look is not told from a claim: except on Windows, it
+// takes the same lock for a moment. The look may be this child's own, whose
+// removals run beside its sweep (#243).
 func eachRecord(base string, claim func(rec string) (busy bool)) {
 	des, _ := readRecords(base)
 	var busy []string
@@ -1299,7 +1301,7 @@ func sweepRecords(bases []string, own string, now time.Time, handedOnly bool) (c
 					contested = true
 					return false
 				}
-				return !claimHeld(entries[0])
+				return true
 			}
 			list, _ := readEntries(f)
 			claims = append(claims, claim{rec, f, list})
