@@ -64,7 +64,7 @@ repositories on the same host share the ID and so its credentials.
 host when a model gives none.
 
 When jvmup runs Gradle, sbt or Mill itself, or reads a Leiningen, Ivy, Bazel,
-Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
+Amper, JeKa, bld or bleep build or a Kotlin script (not with `--model`), the credentials the
 build tool resolved or the build files give win over sources 1 to 5, and
 `JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
 resolved](#credentials-gradle-and-sbt-resolved), [credentials Mill
@@ -2051,6 +2051,34 @@ own, and jvmup sends it the same way: see
   token, for example `JVMUP_REPO_<ID>_PASSWORD=$(gh auth token)`. The
   warning goes once the password is set. The ID is the resolver's `name`,
   else its URI as written.
+* **Kotlin scripts.** `username` and `password` in the `options` of
+  `@file:Repository`, sent after a 401:
+
+  ```kotlin
+  @file:Repository("https://repo.example/m2/", options = ["username=reader", "password=\$REPO_PASSWORD"])
+  ```
+
+  They go to that declaration only, also when the script declares the same
+  URL again with other options, and take the place of a `settings.xml`
+  server; a user and password in the URL win over them. jvmup reads them as
+  Kotlin does (observed with 2.5.0 through a logging server):
+  * The names are in lower case, with or without blanks around `=`; one
+    string may hold several options.
+  * A value may hold letters, digits and `-_,/$.:`, and a space or a
+    backslash when a backslash stands before it. With any other character
+    Kotlin does not run the script. The value of an environment variable may
+    hold any character.
+  * A value that starts with `$` is the environment variable of that name.
+    In the script the `$` is written `\$NAME`, `${'$'}NAME` or in a
+    `$$"..."` string.
+  * A `username` alone is sent with the password `null`.
+
+  An environment variable that is not set or empty, options Kotlin cannot
+  parse, a string with script code in it (`"password=$x"`) and a `password`
+  without a `username` give no login: a warning says why, and nothing is
+  sent, neither the options' nor the URL's login nor a `settings.xml`
+  server's. `key_file` and `key_passphrase` add nothing to the login of an
+  HTTP repository.
 
 Header values are secrets like passwords: they never appear in output, and
 `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
@@ -2640,7 +2668,7 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
@@ -2668,7 +2696,9 @@ of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
 one, else one with the repository's ID in jvmup, and sends no headers
-(observed with Kotlin 2.5.0 through a logging server).
+(observed with Kotlin 2.5.0 through a logging server). A login in the
+annotation's `options` goes instead of the server's (see
+[credentials in build files](#credentials-in-build-files)).
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
