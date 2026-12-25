@@ -1276,8 +1276,16 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// withheld is true when the settings.xml server's username and
 	// password are held back (note says why).
 	withheld := false
+	kotlinScript := repo.Client == model.ClientKotlinScript
 	for _, v := range s.Servers {
-		if v.ID == id && !ivyOnly && !scalafmt {
+		if (v.ID == id || kotlinScript && declared && v.ID == kotlinRepositoryID(repo.URL)) && !ivyOnly && !scalafmt {
+			if kotlinScript {
+				// Its resolver takes only the username and the password of a
+				// server (observed with 2.5.0) (#240).
+				if v.headers = nil; v.Username == "" {
+					continue
+				}
+			}
 			if s.wagonReads(repo) {
 				v = v.withWagon()
 			}
@@ -1349,8 +1357,13 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		}
 	}
 	prefix := envPrefix(id)
-	_, hasUser := os.LookupEnv(prefix + "USERNAME")
+	envUser, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if (hasUser || hasPass) && len(c.headers) > 0 && envUser == "" && (hasUser || c.Username == "" && c.digestUser == "") {
+		// Without a username they are not sent, and take no header away
+		// (#240).
+		return c, note
+	}
 	if (hasUser || hasPass) && withheld {
 		// The variables are sent in place of what was held back.
 		note = ""
@@ -1382,6 +1395,16 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	}
 	return c, note
 }
+
+// kotlinForbidden are the characters Kotlin's script resolver replaces in a
+// repository's URL to make its ID.
+var kotlinForbidden = strings.NewReplacer("/", "_", `\`, "_", ":", "_", "<", "_", ">", "_", `"`, "_", "|", "_", "?", "_", "*", "_")
+
+// kotlinRepositoryID is the ID that a Kotlin script's repository at raw has for
+// a settings.xml server (MavenDependenciesResolver, observed with 2.5.0). That
+// of a URL with a user and password holds them, and does not matter: they win
+// over the server's (#240).
+func kotlinRepositoryID(raw string) string { return kotlinForbidden.Replace(raw) }
 
 // buildCredential returns the credentials the build tool resolved for the
 // repository: by its ID when it was declared (not a mirror) and, if the entry

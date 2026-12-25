@@ -411,6 +411,10 @@ func TestMavenUserinfoAndServerCredentials(t *testing.T) {
 					t.Errorf("JVMUP_REPO_CORP_PASSWORD alone: %q, want %q; error %v", got, fromURL, err)
 				}
 			}
+			// Not sent, it leaves the server's Authorization header (#240).
+			if got, err := find(t, "hdr", "hdrpass", authorization, "", false); err != nil || !slices.Equal(got, alone) {
+				t.Errorf("JVMUP_REPO_CORP_PASSWORD alone, an Authorization header: %q, want %q; error %v", got, alone, err)
+			}
 			t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
 			if got, err := find(t, "env", "envpass", pair+headers, "", false); err != nil || !slices.Equal(got, []string{"basic " + wireHex(latin1Bytes, "env", "envpass") + " v"}) {
 				t.Errorf("JVMUP_REPO_CORP_*: %q, error %v", got, err)
@@ -452,6 +456,46 @@ func TestResolverToolsUserinfoAndServerHeaders(t *testing.T) {
 				want = want[1:]
 			}
 			if got := seen(); err != nil || !slices.Equal(got, want) {
+				t.Errorf("%q, want %q; error %v", got, want, err)
+			}
+		})
+	}
+}
+
+// A Kotlin script takes only the username and the password of a settings.xml
+// server, whose ID is the repository's URL with / and the like as _, and
+// sends the URL's user and password first (observed with 2.5.0) (#240).
+func TestKotlinScriptServer(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	const pair = "<username>own</username><password>ownpass</password>"
+	const headers = "<configuration><httpHeaders><property><name>X-Test</name><value>v</value></property><property><name>Authorization</name><value>" + "Basic aGRyOmhkcnBhc3M=" + "</value></property></httpHeaders></configuration>"
+	for _, tc := range []struct {
+		name, server string
+		login        bool
+		user, pass   string
+	}{
+		{"a username", pair, false, "own", "ownpass"},
+		{"a username and headers", pair + headers, false, "own", "ownpass"},
+		{"headers only", headers, false, "", ""},
+		{"a username, login in the URL", pair + headers, true, "url", "urlpass"},
+		{"headers only, login in the URL", headers, true, "url", "urlpass"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, seen, _ := configuredAuthRepo(t, tc.user, tc.pass)
+			repo := model.Repository{ID: "corp", URL: srv.URL + "/basic/", Client: model.ClientKotlinScript}
+			id := strings.NewReplacer(":", "_", "/", "_").Replace(repo.URL)
+			if tc.login {
+				id, repo.URL = "corp", strings.Replace(repo.URL, "://", "://url:urlpass@", 1)
+			}
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers><server><id>" + id + "</id>" + tc.server + "</server></servers></settings>"})
+			_, err := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"}).Versions(t.Context(), repo, "g", "a")
+			want := []string{"basic  "}
+			if tc.user != "" {
+				want = append(want, "basic "+wireHex(latin1Bytes, tc.user, tc.pass)+" ")
+			}
+			if got := seen(); (err == nil) != (tc.user != "") || !slices.Equal(got, want) {
 				t.Errorf("%q, want %q; error %v", got, want, err)
 			}
 		})

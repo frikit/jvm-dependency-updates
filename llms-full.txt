@@ -4764,13 +4764,15 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI
-and JBang. With each of them but Maven 4's JDK transport, which never
+and JBang (Maven 4.0.0-rc-5 with `maven.resolver.transport=apache` asks for
+a parent POM without them, but not for `maven-metadata.xml`, which jvmup
+reads). With each of them but Maven 4's JDK transport, which never
 sends the URL's, the server's headers also decide which go:
 
 * A server with headers and no username leaves the answer to the URL's
@@ -4781,8 +4783,16 @@ sends the URL's, the server's headers also decide which go:
 jvmup does the same (observed with Maven 3.8.8, 3.9.0, 3.9.9, 3.9.16,
 3.10.3 and 4.0.0-alpha-2 to rc-7, the Clojure CLI 1.12.8.1686 and JBang
 0.145.0 through a logging server). `JVMUP_REPO_<ID>_PASSWORD` for a
-repository with no username from a server or a variable is not sent; the
-URL's user and password are.
+repository with no username from a server or a variable is not sent: the
+server's `Authorization` header goes as without the variable, else the URL's
+user and password.
+
+A Kotlin script (`@file:Repository`) takes only the username and the password
+of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
+the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
+`https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
+one, and one with the repository's ID in jvmup, and sends no headers
+(observed with Kotlin 2.5.0 through a logging server).
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any

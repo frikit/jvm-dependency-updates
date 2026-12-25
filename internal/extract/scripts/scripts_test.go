@@ -381,6 +381,22 @@ func TestEndToEnd(t *testing.T) {
 	})
 }
 
+// So is a Kotlin script's (#240).
+func TestKotlinUserinfo(t *testing.T) {
+	p := extractDir(t, map[string]string{"a.main.kts": "@file:Repository(\"https://user:pw@repo.example/m2/\")\n@file:DependsOn(\"org.example:lib:1.0\")\n"})
+	extract.MoveUserinfo(p)
+	m := module(t, p, "a.main.kts")
+	if want := []model.Repository{{ID: "repo.example", URL: "https://repo.example/m2/", URLUserinfo: true, Client: model.ClientKotlinScript}}; !reflect.DeepEqual(m.Repositories, want) {
+		t.Errorf("repositories %+v, want %+v", m.Repositories, want)
+	}
+	if p.Build == nil || len(p.Build.Credentials) != 1 {
+		t.Fatalf("build %+v", p.Build)
+	}
+	if c := p.Build.Credentials[0]; c.FromURL != "https://repo.example/m2" || c.Username != "user" || c.Password != "pw" {
+		t.Errorf("credential for %s", c.FromURL)
+	}
+}
+
 // A JBang repository with userinfo is the one written, under its ID: a URL
 // of Maven Central is not turned into the stock "central" (repo1), whose
 // lookups would carry the password to another host and repository (#43).
