@@ -604,10 +604,13 @@ those a line sources in a condition, a loop, a `{ }` group or a function, or
 before other commands (`. ~/.secrets; true`). What such a file sets is not
 used for the lookups, and the line counts as below; a later line that gives
 Maven a variable the file sets (`MAVEN_OPTS=-Drepo.password=$P`) is masked with
-the file's value too. A line also counts as below when jvmup is not sure
+the file's value too, also when a line it reads first copies the variable to
+another (`Q=$P`), but not from `${P:-x}`, `` `echo $P` `` or a here-document,
+which get the warning alone. A line also counts as below when jvmup is not sure
 which file it reads, or whether it does: the path is made from a variable that
 an earlier line, or the same one, may have changed (`HOME` for `~`; what only a
-function sets that the files never call does not count), it has a redirection
+function sets that the files never call does not count, unless the function is
+named as a command jvmup reads itself, such as `command` or `test`), it has a redirection
 to another file, which may fail, or more words after the path
 (`. ~/.secrets word`). jvmup reads at most 64 sourced files, for the lookups and
 for the passwords together, each time a file is read counted, and 1 MiB of
@@ -623,7 +626,10 @@ When jvmup cannot tell what a file sets (it calls a function it or an
 earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 `set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
-file any line it is not certain of, as above), it takes the safe side for
+file any line it is not certain of, as above), or may not read the file as the
+shell does (it defines a function or an alias named as a command jvmup reads
+itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or jvmup
+does not find where a block or a here-document ends), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -2047,7 +2053,8 @@ own, and jvmup sends it the same way: see
   else its URI as written.
 
 Header values are secrets like passwords: they never appear in output, and
-`JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header.
+`JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
+but not a password without a username, which is not sent.
 
 ### 6. Environment variables
 
@@ -2633,13 +2640,15 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI
-and JBang. With each of them but Maven 4's JDK transport, which never
+and JBang (Maven 4.0.0-rc-5 with `maven.resolver.transport=apache` asks for
+a parent POM without them, but not for `maven-metadata.xml`, which jvmup
+reads). With each of them but Maven 4's JDK transport, which never
 sends the URL's, the server's headers also decide which go:
 
 * A server with headers and no username leaves the answer to the URL's
@@ -2650,8 +2659,16 @@ sends the URL's, the server's headers also decide which go:
 jvmup does the same (observed with Maven 3.8.8, 3.9.0, 3.9.9, 3.9.16,
 3.10.3 and 4.0.0-alpha-2 to rc-7, the Clojure CLI 1.12.8.1686 and JBang
 0.145.0 through a logging server). `JVMUP_REPO_<ID>_PASSWORD` for a
-repository with no username from a server or a variable is not sent; the
-URL's user and password are.
+repository with no username from a server or a variable is not sent: the
+server's `Authorization` header goes as without the variable, else the URL's
+user and password.
+
+A Kotlin script (`@file:Repository`) takes only the username and the password
+of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
+the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
+`https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
+one, else one with the repository's ID in jvmup, and sends no headers
+(observed with Kotlin 2.5.0 through a logging server).
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any

@@ -1276,21 +1276,34 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// withheld is true when the settings.xml server's username and
 	// password are held back (note says why).
 	withheld := false
+	serverID, kotlinScript := id, repo.Client == model.ClientKotlinScript
+	if kotlinScript && declared {
+		if k := kotlinRepositoryID(repo.URL); slices.ContainsFunc(s.Servers, func(v server) bool { return v.ID == k }) {
+			serverID = k
+		}
+	}
 	for _, v := range s.Servers {
-		if v.ID == id && !ivyOnly && !scalafmt {
+		if v.ID == serverID && !ivyOnly && !scalafmt {
+			if kotlinScript {
+				// Its resolver takes only the username and the password of a
+				// server (observed with 2.5.0) (#240).
+				if v.headers = nil; v.Username == "" {
+					continue
+				}
+			}
 			if s.wagonReads(repo) {
 				v = v.withWagon()
 			}
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
-				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
+				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", serverID, v.unresolved)
 				if v.file != "" {
-					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", id, v.file, v.unresolved)
+					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", serverID, v.file, v.unresolved)
 				}
 			} else {
 				c = v
 				c.settingsServer = true
-				c.source = "settings.xml server " + id
+				c.source = "settings.xml server " + serverID
 				if v.file != "" {
 					c.source += " (" + v.file + ")"
 				}
@@ -1351,6 +1364,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if hasPass && !hasUser && len(c.headers) > 0 && c.Username == "" && c.digestUser == "" {
+		// A password without a username is not sent, and takes no header
+		// away (#240).
+		return c, note
+	}
 	if (hasUser || hasPass) && withheld {
 		// The variables are sent in place of what was held back.
 		note = ""
@@ -1382,6 +1400,16 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	}
 	return c, note
 }
+
+// kotlinForbidden are the characters Kotlin's script resolver replaces in a
+// repository's URL to make its ID.
+var kotlinForbidden = strings.NewReplacer("/", "_", `\`, "_", ":", "_", "<", "_", ">", "_", `"`, "_", "|", "_", "?", "_", "*", "_")
+
+// kotlinRepositoryID is the ID that a Kotlin script's repository at raw has for
+// a settings.xml server (MavenDependenciesResolver, observed with 2.5.0). That
+// of a URL with a user and password holds them, and does not matter: they win
+// over the server's (#240).
+func kotlinRepositoryID(raw string) string { return kotlinForbidden.Replace(raw) }
 
 // buildCredential returns the credentials the build tool resolved for the
 // repository: by its ID when it was declared (not a mirror) and, if the entry

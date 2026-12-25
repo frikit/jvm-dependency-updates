@@ -434,7 +434,11 @@ func (s *script) kotlin() error {
 				}
 				urlRepos = true
 				s.declaredRepos = append(s.declaredRepos, l.value)
-				if r, err := repository("", l.value); err == nil && !l.template {
+				// Its resolver sends the user and password written into the
+				// URL, as JBang's does (jbangRepo; observed with 2.5.0) (#240).
+				_, _, _, hasUserinfo := redact.SplitUserinfo(strings.TrimSpace(l.value))
+				if r, err := repositoryAs("", l.value, !hasUserinfo); err == nil && !l.template {
+					r.URL = extract.WithUserinfo(r.URL, l.value)
 					s.addRepo(r)
 				} else if redact.Refused(err) {
 					s.warn(a.line, "%v", err)
