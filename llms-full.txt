@@ -2761,6 +2761,7 @@ the file and line. The `mvn` script sources its rc files in one shell, so
 a function one file defines runs when a later file calls it (checked with
 Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
 sets what Maven sees).
+
 jvmup may not read a file as the shell does when:
 
 * it defines a function or an alias named as a command jvmup reads itself:
@@ -3050,8 +3051,8 @@ What jvmup reads and masks of such a line:
   and every value a line it reads gave them before or after (a function
   that sets `MAVEN_OPTS` from `$PW` and is called after a later `PW=...`):
   masking more than Maven gets does no harm. When a line copies such a
-  variable to another (`Q=$P`), jvmup follows at most 512 values of each; past
-  that it only warns.
+  variable to another (`Q=$P`), jvmup follows at most 512 values of each,
+  and 4,096 in all such lines together; past that it only warns.
 
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not

@@ -233,11 +233,14 @@ type mavenrc struct {
 	inEnv func(name string) bool
 	// defining are the shell rc files read so far that define functions.
 	defining []shellRCFile
+	// inputs records what the read looks at (memoRC); nil when nobody asks.
+	inputs *rcInputs
 }
 
 // rcReads counts what jvmup reads of the files that the rc files source.
 type rcReads struct {
-	files int
+	inputs *rcInputs
+	files  int
 	// seen are the files read, and bytes what reading them again took: a
 	// large file of its own does not keep the next one from being read.
 	seen  map[string]bool
@@ -305,7 +308,7 @@ const (
 // read reads the regular file at file, unless it is larger than 1 MiB or
 // passes the limits.
 func (r *rcReads) read(file string) (string, bool) {
-	info, err := os.Stat(file)
+	info, err := r.inputs.stat(file)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 || r.files >= maxRCReads {
 		return "", false
 	}
@@ -676,17 +679,38 @@ func readMavenrc(lookupEnv func(string) (string, bool), goos string) mavenrc {
 // readMavenrcOf is readMavenrc for the mvn script at script ("" for the
 // mvn on PATH), whose system rc files it reads.
 func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) mavenrc {
+	config, inEnv := wrapperMain(script), func(name string) bool {
+		_, set := lookupEnv(name)
+		return set
+	}
+	if v, _ := lookupEnv("MAVEN_SKIP_RC"); v != "" {
+		return mavenrc{vars: map[string]string{}, config: config, inEnv: inEnv}
+	}
+	if goos == "windows" {
+		return readMavenrcFiles(lookupEnv, goos, script, config, nil, nil)
+	}
+	files := mavenrcSystemFiles(script)
+	if home, _ := lookupEnv("HOME"); home != "" {
+		files = append(slices.Clone(files), filepath.Join(home, ".mavenrc"))
+	}
+	rc := memoRC(goos, config, files, lookupEnv, func(in *rcInputs) mavenrc {
+		return readMavenrcFiles(in.lookup(lookupEnv), goos, script, config, files, in)
+	})
+	rc.inEnv = inEnv
+	return rc
+}
+
+// readMavenrcFiles reads files, the shell rc files of readMavenrcOf, or on
+// Windows the batch files of script. in records what it looks at.
+func readMavenrcFiles(lookupEnv func(string) (string, bool), goos, script string, config bool, files []string, in *rcInputs) mavenrc {
 	getenv := func(name string) string {
 		v, _ := lookupEnv(name)
 		return v
 	}
-	rc := mavenrc{vars: map[string]string{}, config: wrapperMain(script), inEnv: func(name string) bool {
+	rc := mavenrc{vars: map[string]string{}, config: config, inputs: in, inEnv: func(name string) bool {
 		_, set := lookupEnv(name)
 		return set
 	}}
-	if getenv("MAVEN_SKIP_RC") != "" {
-		return rc
-	}
 	lookup := func(name string) string {
 		if v, ok := rc.vars[name]; ok {
 			return v
@@ -705,11 +729,8 @@ func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) m
 		}
 		return rc
 	}
-	files := mavenrcSystemFiles(script)
-	if home := getenv("HOME"); home != "" {
-		files = append(files, filepath.Join(home, ".mavenrc"))
-	}
 	for _, file := range files {
+		in.stat(file)
 		data, err := os.ReadFile(file)
 		if err != nil {
 			continue
@@ -736,7 +757,7 @@ func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) m
 // as they are, and its lines get no warning. dead is what rc would be after
 // the file.
 func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) (dead mavenrc) {
-	dead = mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions), state: rc.state,
+	dead = mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inputs: rc.inputs, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions), state: rc.state,
 		sourced: rc.sourced, reads: rc.reads, home: rc.homeDoubt(), alwaysInBody: rc.alwaysInBody}
 	readShellRC(&dead, name, text, func(name string) string {
 		if v, ok := dead.vars[name]; ok {
@@ -966,7 +987,7 @@ func shellCommandWords(line string) []string {
 				}
 				if !p.block {
 					out = append(out, shellInnerEnd)
-					if i+1 < len(line) && line[i+1] == '}' {
+					if i+1 < len(line) && line[i+1] == '}' && braces == 0 {
 						out[len(out)-1] = shellInnerBrace
 					}
 					atStart = p.assigns
@@ -1106,7 +1127,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		rc.functions = map[string]bool{}
 	}
 	if rc.reads == nil {
-		rc.reads = &rcReads{seen: map[string]bool{}, masked: map[rcMaskedRead][4]bool{}}
+		rc.reads = &rcReads{inputs: rc.inputs, seen: map[string]bool{}, masked: map[rcMaskedRead][4]bool{}}
 	}
 	if rc.history == nil {
 		rc.history = map[string][]string{}
@@ -2550,7 +2571,7 @@ func shellSourced(rc *mavenrc, line string, lookup func(string) string) (file, d
 		return "", "", false, false
 	}
 	if test != "" {
-		info, err := os.Stat(value)
+		info, err := rc.inputs.stat(value)
 		if err == nil && !info.Mode().IsRegular() && test != "f" {
 			// A pipe or a device passes the test, and the shell then reads
 			// it: jvmup does not, nor opens it, which may not return (#177).
@@ -2627,7 +2648,7 @@ func maskSourced(rc *mavenrc, line string, body, plain bool, lookup func(string)
 				if len(dead.functions) > 0 {
 					rc.defining = append(rc.defining, dead.defining...)
 				}
-			} else if _, err := os.Stat(file); err == nil {
+			} else if _, err := rc.inputs.stat(file); err == nil {
 				after[0] = true
 			}
 		}

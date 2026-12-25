@@ -1137,6 +1137,10 @@ func TestMavenrcFunctionEnds(t *testing.T) {
 		"false && { \\\nf(){\n:\n}\nexit 1\n}\n" + last:                       true,
 		"a(){\nif true; then :; fi\n{ :; }\nexit 1\n}\n" + last:               true,
 
+		"f() { echo ${1:-$(pwd)}; }\nMAVEN_OPTS=-Xmx1g\n":                                        false,
+		"{ X=${X:-$(pwd)}; }\nMAVEN_OPTS=-Xmx1g\n":                                               false,
+		"[ -n \"$J\" ] || { export J=${J:-$(date)}; }\nMAVEN_OPTS=-Xmx1g\n":                      false,
+		"if true; then { J=${J:-$(date)}; } fi\nMAVEN_OPTS=-Xmx1g\n":                             false,
 		"f() { X=$(date); }\nMAVEN_OPTS=-Xmx1g\n":                                                false,
 		"f() {\nX=$(date)\n}\nMAVEN_OPTS=-Xmx1g\n":                                               false,
 		"f() {\n{ X=$(date) ; }\n[ -d \"$(pwd)\" ] && { echo $(date); }\n}\nMAVEN_OPTS=-Xmx1g\n": false,
