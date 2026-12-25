@@ -2729,10 +2729,13 @@ those a line sources in a condition, a loop, a `{ }` group or a function, or
 before other commands (`. ~/.secrets; true`). What such a file sets is not
 used for the lookups, and the line counts as below; a later line that gives
 Maven a variable the file sets (`MAVEN_OPTS=-Drepo.password=$P`) is masked with
-the file's value too. A line also counts as below when jvmup is not sure
+the file's value too, also when a line it reads first copies the variable to
+another (`Q=$P`), but not from `${P:-x}`, `` `echo $P` `` or a here-document,
+which get the warning alone. A line also counts as below when jvmup is not sure
 which file it reads, or whether it does: the path is made from a variable that
 an earlier line, or the same one, may have changed (`HOME` for `~`; what only a
-function sets that the files never call does not count), it has a redirection
+function sets that the files never call does not count, unless the function is
+named as a command jvmup reads itself, such as `command` or `test`), it has a redirection
 to another file, which may fail, or more words after the path
 (`. ~/.secrets word`). jvmup reads at most 64 sourced files, for the lookups and
 for the passwords together, each time a file is read counted, and 1 MiB of
@@ -2748,7 +2751,10 @@ When jvmup cannot tell what a file sets (it calls a function it or an
 earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 `set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
-file any line it is not certain of, as above), it takes the safe side for
+file any line it is not certain of, as above), or may not read the file as the
+shell does (it defines a function or an alias named as a command jvmup reads
+itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or jvmup
+does not find where a block or a here-document ends), it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming

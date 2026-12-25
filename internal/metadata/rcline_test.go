@@ -976,6 +976,8 @@ func TestMavenrcSourcedVariableMasked(t *testing.T) {
 		"{ . ~/.p; }\nexport REPO_PASSWORD=$P\n",
 		"\\command . ~/.s\n",
 		"\"command\" -p \\. ~/.s\n",
+		"if true; then\n. ~/.p\nfi\nQ=$P\nMAVEN_OPTS=-Drepo.password=$Q\n",
+		"if true; then\n. ~/.p\nfi\nQ=-Drepo.password=$P\nR=\"-B $Q\"\nexport MAVEN_OPTS=\"$R\"\n",
 	} {
 		env, home, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{".p": "P=s3cret-236\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-236\n"})
 		if got := env.unmaskedSecrets(project); len(got) == 0 || strings.Contains(strings.Join(got, ""), "s3cret") {
@@ -986,5 +988,71 @@ func TestMavenrcSourcedVariableMasked(t *testing.T) {
 			t.Errorf("%q: %q", rc, got)
 		}
 		redact.ForgetSecrets()
+	}
+}
+
+// A file that jvmup may not read as the shell does gets the warning that
+// jvmup cannot mask what it sets, though no line it reads would give Maven a
+// password: a function whose name is unusual or that of a command jvmup reads
+// as the shell's own, a command after the end of a function, or a block whose
+// end jvmup does not find. Each form gives Maven the password in one of sh,
+// dash and bash (#238).
+func TestMavenrcNotFollowed(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const set = "MAVEN_OPTS=\nMAVEN_ARGS=\nMAVEN_DEBUG_OPTS=\n"
+	for rc, warned := range map[string]bool{
+		"my+f() {\neval \". ~/.s\"\n}\nmy+f\n":                                  true,
+		"function my+f {\neval \". ~/.s\"\n}\nmy+f\n":                           true,
+		"@f() {\neval \". ~/.s\"\n}\n@f\n":                                      true,
+		"1f() {\neval \". ~/.s\"\n}\n1f\n":                                      true,
+		"if true; then g() { eval \". ~/.s\"; }; fi\ng\n":                       true,
+		"read F < ~/.n\nf() (\n:\n); \\command . \"$HOME/$F\"\n":                true,
+		"read F < ~/.n\nf() {\n:\n}; \\command . \"$HOME/$F\"\n":                true,
+		"f() {\n:\nif true; then :; fi }\nHOME=\"$HOME/alt\"\n. ~/.a\n":         true,
+		"f() {\nfor i in 1; do :; done }\nHOME=\"$HOME/alt\"\n. ~/.a\n":         true,
+		"f() {\ncase a in b) ;; esac }\nHOME=\"$HOME/alt\"\n. ~/.a\n":           true,
+		"f() {\n( : ) }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                          true,
+		"f() {\n{ :; } }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                         true,
+		"f() {\nif true; then :; fi >/dev/null }\nHOME=\"$HOME/alt\"\n. ~/.a\n": true,
+		"command() {\n. ~/.h\n}\ncommand -v java\n. \"$HOME/.a\"\n":             true,
+		"command() {\n. ~/.s\n}\n" + set + "command -v java\n":                  true,
+		"test() {\n. ~/.h\n}\ntest -f x\n. \"$HOME/.a\"\n":                      true,
+		"alias test=\". ~/.s\"\n" + set + "test -f ~/.a && . ~/.a\n":            true,
+
+		"f() {\nif true; then :; fi\n}\n. ~/.a\n":                                     false,
+		"f() { if true; then :; fi; }\n. ~/.a\n":                                      false,
+		"f() (\n:\n)\nMAVEN_OPTS=-Xmx1g\n":                                            false,
+		"my-f() {\necho x\n}\nMAVEN_OPTS=-Xmx1g\n":                                    false,
+		"f () {\necho x\n}\nX=$(echo a)\nMAVEN_OPTS=-Xmx1g\n":                         false,
+		"case $X in\na) echo a ;;\nb|c) echo b ;;\nesac\nMAVEN_OPTS=-Xmx1g\n":         false,
+		"cat <<E\nif {\nE\nMAVEN_OPTS=-Xmx1g\n":                                       false,
+		"for i in 1 2; do\nif [ $i = 1 ]; then echo a; fi\ndone\nMAVEN_OPTS=-Xmx1g\n": false,
+		"while true; do\ncase x in\n(x) break ;;\nesac\ndone\nMAVEN_OPTS=-Xmx1g\n":    false,
+		"if true; then\necho \"a }\" ')'\nfi\nA=x # fi }\nMAVEN_OPTS=-Xmx1g\n":        false,
+		"cat <<<\"$X\" >/dev/null\nf() {\n:\n}\nMAVEN_OPTS=-Xmx1g\n":                  false,
+		"cat <<<\"$X\" >/dev/null\neval \". ~/.s\"\n":                                 true,
+		"f() {\nlocal A=()\nA=()\n}\n[ -d /x ] || {\necho a\n}\nMAVEN_OPTS=-Xmx1g\n":  false,
+		"[ -d /x ] || {\necho a\n}\n(\ncd /\n)\nMAVEN_OPTS=-Xmx1g\n":                  false,
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
+			".a": "Z=1\n", ".n": ".s\n", ".h": "HOME=\"$HOME/alt\"\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-238\n", "alt/.a": "MAVEN_OPTS=-Drepo.password=s3cret-238\n"})
+		if got := env.unmaskedSecrets(project); len(got) > 0 != warned {
+			t.Errorf("%q: %q", rc, got)
+		}
+	}
+	// The lines after a here-string are read.
+	env, home, project := rcEvalEnv(t, "3.9.9", "cat <<<\"$X\"\nMAVEN_OPTS=-Drepo.password=s3cret-238\n", nil)
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+	if got := redact.Text("the value is s3cret-238"); got != "the value is ***" || len(env.unmaskedSecrets(project)) != 0 {
+		t.Errorf("here-string: %q", got)
+	}
+	// One warning, however many lines.
+	env, _, project = rcEvalEnv(t, "3.9.9", strings.Repeat("fi\n", 50), nil)
+	if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.Contains(got[0], "line 1 ") {
+		t.Errorf("%q", got)
 	}
 }
