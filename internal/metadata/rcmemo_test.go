@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -110,5 +111,17 @@ func TestRCMemoShared(t *testing.T) {
 	fresh := read()
 	if !reflect.DeepEqual(after, fresh) {
 		t.Errorf("the kept read was changed:\n%+v\nread again:\n%+v", after, fresh)
+	}
+}
+
+// A sourced file of some hundred lines is read once (#244).
+func TestRCMemoAfter(t *testing.T) {
+	home := t.TempDir()
+	writeFiles(t, home, map[string]string{".mavenrc": "source ~/.env\n", ".env": strings.Repeat("export V=value\nfn() {\necho a\n}\n", 250)})
+	vars := map[string]string{"HOME": home}
+	lookup := func(name string) (string, bool) { v, ok := vars[name]; return v, ok }
+	first := readMavenrcOf(lookup, "linux", "/opt/none/bin/mvn")
+	if again := readMavenrcOf(lookup, "linux", "/opt/none/bin/mvn"); first.reads == nil || first.reads != again.reads {
+		t.Error("read twice")
 	}
 }

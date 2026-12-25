@@ -9,9 +9,9 @@ import (
 
 // rcMemoAfter is how long a read of the rc files must take for its result to be
 // kept: a check asks for them more than a hundred times, which takes seconds
-// when they source a file of some thousand lines (nvm.sh). Small files are read
-// each time (#244).
-var rcMemoAfter = 20 * time.Millisecond
+// when they source a file of some hundred lines or more (nvm.sh). Small files
+// are read each time (#244).
+var rcMemoAfter = time.Millisecond
 
 // rcMemos are the results kept, the newest last.
 var rcMemos struct {
