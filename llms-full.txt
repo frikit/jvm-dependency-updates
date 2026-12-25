@@ -4178,7 +4178,8 @@ own, and jvmup sends it the same way: see
   else its URI as written.
 
 Header values are secrets like passwords: they never appear in output, and
-`JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header.
+`JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
+but not a password without a username, which is not sent.
 
 ### 6. Environment variables
 
@@ -4791,7 +4792,7 @@ A Kotlin script (`@file:Repository`) takes only the username and the password
 of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
-one, and one with the repository's ID in jvmup, and sends no headers
+one, else one with the repository's ID in jvmup, and sends no headers
 (observed with Kotlin 2.5.0 through a logging server).
 
 The Clojure CLI refuses an `http://` repository unless

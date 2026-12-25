@@ -415,6 +415,11 @@ func TestMavenUserinfoAndServerCredentials(t *testing.T) {
 			if got, err := find(t, "hdr", "hdrpass", authorization, "", false); err != nil || !slices.Equal(got, alone) {
 				t.Errorf("JVMUP_REPO_CORP_PASSWORD alone, an Authorization header: %q, want %q; error %v", got, alone, err)
 			}
+			// An empty username keeps the server's back.
+			t.Setenv("JVMUP_REPO_CORP_USERNAME", "")
+			if got, err := find(t, "own", "ownpass", pair+headers, "", false); err == nil || slices.ContainsFunc(got, func(s string) bool { return strings.Contains(s, wireHex(latin1Bytes, "own", "ownpass")) }) {
+				t.Errorf("an empty JVMUP_REPO_CORP_USERNAME: %q, error %v", got, err)
+			}
 			t.Setenv("JVMUP_REPO_CORP_USERNAME", "env")
 			if got, err := find(t, "env", "envpass", pair+headers, "", false); err != nil || !slices.Equal(got, []string{"basic " + wireHex(latin1Bytes, "env", "envpass") + " v"}) {
 				t.Errorf("JVMUP_REPO_CORP_*: %q, error %v", got, err)
@@ -489,7 +494,12 @@ func TestKotlinScriptServer(t *testing.T) {
 				id, repo.URL = "corp", strings.Replace(repo.URL, "://", "://url:urlpass@", 1)
 			}
 			home := t.TempDir()
-			writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers><server><id>" + id + "</id>" + tc.server + "</server></servers></settings>"})
+			// The one with Kotlin's ID, not one before it with jvmup's.
+			other := "<server><id>corp</id><username>other</username><password>otherpass</password></server>"
+			if tc.login {
+				other = ""
+			}
+			writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings><servers>" + other + "<server><id>" + id + "</id>" + tc.server + "</server></servers></settings>"})
 			_, err := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"}).Versions(t.Context(), repo, "g", "a")
 			want := []string{"basic  "}
 			if tc.user != "" {

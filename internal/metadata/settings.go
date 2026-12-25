@@ -1276,9 +1276,14 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// withheld is true when the settings.xml server's username and
 	// password are held back (note says why).
 	withheld := false
-	kotlinScript := repo.Client == model.ClientKotlinScript
+	serverID, kotlinScript := id, repo.Client == model.ClientKotlinScript
+	if kotlinScript && declared {
+		if k := kotlinRepositoryID(repo.URL); slices.ContainsFunc(s.Servers, func(v server) bool { return v.ID == k }) {
+			serverID = k
+		}
+	}
 	for _, v := range s.Servers {
-		if (v.ID == id || kotlinScript && declared && v.ID == kotlinRepositoryID(repo.URL)) && !ivyOnly && !scalafmt {
+		if v.ID == serverID && !ivyOnly && !scalafmt {
 			if kotlinScript {
 				// Its resolver takes only the username and the password of a
 				// server (observed with 2.5.0) (#240).
@@ -1291,14 +1296,14 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			}
 			// An unexpanded ${env.X} is never sent: the entry is ignored.
 			if v.unresolved != "" {
-				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", id, v.unresolved)
+				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", serverID, v.unresolved)
 				if v.file != "" {
-					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", id, v.file, v.unresolved)
+					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", serverID, v.file, v.unresolved)
 				}
 			} else {
 				c = v
 				c.settingsServer = true
-				c.source = "settings.xml server " + id
+				c.source = "settings.xml server " + serverID
 				if v.file != "" {
 					c.source += " (" + v.file + ")"
 				}
@@ -1357,11 +1362,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		}
 	}
 	prefix := envPrefix(id)
-	envUser, hasUser := os.LookupEnv(prefix + "USERNAME")
+	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
-	if (hasUser || hasPass) && len(c.headers) > 0 && envUser == "" && (hasUser || c.Username == "" && c.digestUser == "") {
-		// Without a username they are not sent, and take no header away
-		// (#240).
+	if hasPass && !hasUser && len(c.headers) > 0 && c.Username == "" && c.digestUser == "" {
+		// A password without a username is not sent, and takes no header
+		// away (#240).
 		return c, note
 	}
 	if (hasUser || hasPass) && withheld {
