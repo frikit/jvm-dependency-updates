@@ -1128,9 +1128,11 @@ func TestRunChildBaseWithPatternChars(t *testing.T) {
 // The record of an ended test process that cannot be claimed because another
 // cleanup looks at it this moment is claimed once it is let go, in the
 // folder of records and in the old one, and not left to a sweep a minute
-// later; one that stays held, or that another cleanup has claimed, is left
-// (#199). holdRecord stands in for the look: it holds the file against a
-// claim everywhere, a look only for a moment nothing can hit on purpose.
+// later; one that stays held or claimed is left (#199). holdRecord and
+// claimEntries stand in for the look: they hold the file against a claim
+// everywhere, a look only for a moment nothing can hit on purpose. Except on
+// Windows, a look (recordHeld) takes the lock of the one and then that of
+// the other, and a sweep that met the second left the record (#243).
 func TestRecordLookedAt(t *testing.T) {
 	if !canClaim {
 		t.Skip("records are not claimed here")
@@ -1139,12 +1141,12 @@ func TestRecordLookedAt(t *testing.T) {
 	t.Cleanup(func() { lookWait, deniedWait = savedLook, savedDenied })
 	deniedWait = 0 // Only the claim pauses.
 	for _, where := range []string{"records", "old folder"} {
-		for _, how := range []string{"let go", "held", "claimed"} {
+		for _, how := range []string{"let go", "held", "claim let go", "claimed"} {
 			t.Run(where+" "+how, func(t *testing.T) {
 				base, target := ownBase(t), t.TempDir()
 				rec := writeRecord(t, filepath.Join(base, "rec"), atExitEntry{Dir: target, Pattern: "."})
 				var f *os.File
-				if how == "claimed" {
+				if strings.HasPrefix(how, "claim") {
 					var ok bool
 					if f, ok = claimEntries(filesOf(rec)); !ok {
 						t.Fatal("not claimed")
@@ -1156,12 +1158,13 @@ func TestRecordLookedAt(t *testing.T) {
 					}
 				}
 				defer f.Close()
+				kept := how == "held" || how == "claimed"
 				lookWait = time.Hour
-				if how == "held" {
+				if kept {
 					lookWait = 10 * time.Millisecond
 				}
 				pauses := onTryPause(t, func(int) {
-					if how == "held" {
+					if kept {
 						time.Sleep(time.Millisecond)
 					} else {
 						f.Close()
@@ -1175,10 +1178,10 @@ func TestRecordLookedAt(t *testing.T) {
 					adoptLegacy(base, moved, now)
 					sweep([]string{moved}, "", now)
 				}
-				if kept := how != "let go"; exists(target) != kept || exists(rec) != kept {
+				if exists(target) != kept || exists(rec) != kept {
 					t.Errorf("kept the path (%v) and the record (%v), want %v", exists(target), exists(rec), kept)
 				}
-				if n := pauses(); how == "let go" && n != 1 || how == "held" && n == 0 || how == "claimed" && n != 0 {
+				if n := pauses(); !kept && n != 1 || kept && n == 0 {
 					t.Errorf("%d pauses", n)
 				}
 			})
