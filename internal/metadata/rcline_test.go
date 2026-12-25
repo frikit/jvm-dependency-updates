@@ -1101,3 +1101,78 @@ func TestMavenrcNotFollowed(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// Where a function written name(){ ends, what a file sourced in a function or
+// with source defines, and a $(...) over several lines in a ( ) group: each
+// form with a warning gives Maven the password in one of sh, dash and bash
+// (#244).
+func TestMavenrcFunctionEnds(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("~/.mavenrc")
+	}
+	redact.ForgetSecrets()
+	t.Cleanup(redact.ForgetSecrets)
+	const set, last = "MAVEN_OPTS=\nMAVEN_ARGS=\nMAVEN_DEBUG_OPTS=\n", "eval \". ~/.s\"\n"
+	for rc, warned := range map[string]bool{
+		"ld() {\n. ~/.c\n}\nld\n" + set + "command -v java\n":                 true,
+		"ld() {\n. ~/.c\n}\nh() {\nld\n}\nh\n" + set + "command -v java\n":    true,
+		"ld() {\n. ~/.l\n}\nld\n" + set + "[ -f /x ]\n":                       true,
+		"source ~/.g\n" + set + "g\n":                                         true,
+		"if true; then\nsource ~/.c\nfi\n" + set + "command -v java\n":        true,
+		"F=.s\n(\nX=$(\necho\n)\nF=.a\n)\n. \"$HOME/$F\"\n":                   true,
+		"F=.s\n(\nX=$(case x in x) echo 1;; esac)\nF=.a\n)\n. \"$HOME/$F\"\n": true,
+		"f(){ { :; }\nreturn\n}\n" + last:                                     true,
+		"f(){ { :; }\nexit 1\n}\n" + last:                                     true,
+		"{f() {\n" + last + "}\n{f\n":                                         true,
+		"function die(){\necho \"$1\"\nexit 1\n}\n" + last:                    true,
+		"function die(){\nreturn\n}\n" + last:                                 true,
+		"a(){ :; }; die(){\nexit 1\n}\n" + last:                               true,
+		"a(){ :; }; b(){ :; }; die(){\nexit 1\n}\n" + last:                    true,
+		"a(){\nX={a,$(echo b)}\nexit 1\n}\n" + last:                           true,
+		"a() {\nX={a,$(echo b)}\nexit 1\n}\n" + last:                          true,
+		"g() {\nf(){\n:\n}\nexit 1\n}\n" + last:                               true,
+		"g() {\nf(){ :; }\nexit 1\n}\n" + last:                                true,
+		"false && {\nf(){\n:\n}\nexit 1\n}\n" + last:                          true,
+		"false && {\na(){ :; }; f(){ :; }\nreturn\n}\n" + last:                true,
+		"false && { \\\nf(){\n:\n}\nexit 1\n}\n" + last:                       true,
+		"a(){\nif true; then :; fi\n{ :; }\nexit 1\n}\n" + last:               true,
+
+		"f() { echo ${1:-$(pwd)}; }\nMAVEN_OPTS=-Xmx1g\n":                                        false,
+		"{ X=${X:-$(pwd)}; }\nMAVEN_OPTS=-Xmx1g\n":                                               false,
+		"[ -n \"$J\" ] || { export J=${J:-$(date)}; }\nMAVEN_OPTS=-Xmx1g\n":                      false,
+		"if true; then { J=${J:-$(date)}; } fi\nMAVEN_OPTS=-Xmx1g\n":                             false,
+		"f() { X=$(date); }\nMAVEN_OPTS=-Xmx1g\n":                                                false,
+		"f() {\nX=$(date)\n}\nMAVEN_OPTS=-Xmx1g\n":                                               false,
+		"f() {\n{ X=$(date) ; }\n[ -d \"$(pwd)\" ] && { echo $(date); }\n}\nMAVEN_OPTS=-Xmx1g\n": false,
+		"f() {\nX=(\na\nb\n)\nY=$(\necho a\n)\n}\nMAVEN_OPTS=-Xmx1g\n":                           false,
+		"function log(){\necho \"$@\" >&2\n}\nMAVEN_OPTS=-Xmx1g\n":                               false,
+		"function log(){ echo \"$@\" >&2; }\nMAVEN_OPTS=-Xmx1g\n":                                false,
+		"log(){ { echo \"$@\"; } >&2; }\nMAVEN_OPTS=-Xmx1g\n":                                    false,
+		"log(){ { echo a; }\necho b\n}\nMAVEN_OPTS=-Xmx1g\n":                                     false,
+		"a(){ :; }; log(){\necho b\n}\nMAVEN_OPTS=-Xmx1g\n":                                      false,
+		"a(){ :; }; b(){ echo b; }\nMAVEN_OPTS=-Xmx1g\n":                                         false,
+		"a(){\n:\n}; b(){\necho b\n}\nMAVEN_OPTS=-Xmx1g\n":                                       false,
+		"die(){ echo \"$1\" >&2; exit 1; }\nMAVEN_OPTS=-Xmx1g\n":                                 false,
+		"X=$(\necho\n)\nMAVEN_OPTS=-Xmx1g\n":                                                     false,
+		"echo JAVA=$(which java) for Maven\nMAVEN_OPTS=-Xmx1g\n":                                 false,
+		"X=$(echo a)\nif [ -n \"$X\" ]; then echo $(echo b); fi\nMAVEN_OPTS=-Xmx1g\n":            false,
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
+			".a": "Z=1\n", ".g": "g() {\neval \". ~/.s\"\n}\n", ".c": "command() { eval \". ~/.s\"; }\n", ".l": "alias [='eval . ~/.s; :'\n",
+			".s": "MAVEN_OPTS=-Drepo.password=s3cret-244\n"})
+		if got := env.unmaskedSecrets(project); len(got) > 0 != warned {
+			t.Errorf("%q: %q", rc, got)
+		}
+	}
+	// A copy of a variable with many values is masked.
+	var many strings.Builder
+	for i := range 100 {
+		fmt.Fprintf(&many, "P=a%d\n", i)
+	}
+	many.WriteString("if true; then\n. ~/.p\nfi\nQ=$P\nMAVEN_OPTS=-Drepo.password=$Q\n")
+	_, home, project := rcEvalEnv(t, "3.9.9", many.String(), map[string]string{".p": "P=s3cret-244\n"})
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+	if got := redact.Text("the value is s3cret-244"); got != "the value is ***" {
+		t.Errorf("copy: %q", got)
+	}
+}
