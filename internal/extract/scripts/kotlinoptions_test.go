@@ -35,6 +35,7 @@ func TestKotlinOptions(t *testing.T) {
 		{`["username=own", "password"]`, "own", "true", ""},
 		{`["username=own", "password=ownpass", "key_file=/x"]`, "own", "ownpass", ""},
 		{`["username=own"]`, "own", "null", ""},
+		{"/* a = \"b\" */ [\"username=own\", /* , */ \"password=ownpass\"]", "own", "ownpass", ""},
 		// Environment variables.
 		{`["username=\$OWNUSER", "password=\$OWNPASS"]`, "own", "ownpass", ""},
 		{`["username=own", "password=\$ODD"]`, "own", "p@s=s \u00e9", ""},
@@ -66,6 +67,7 @@ func TestKotlinOptions(t *testing.T) {
 		{`["username=own", "password=" + secret]`, "", "", "not plain strings"},
 		{`["username=own", secret("a")]`, "", "", "not plain strings"},
 		{`login`, "", "", "not plain strings"},
+		{`['username=own', 'password=ownpass']`, "", "", "not plain strings"},
 		// No login.
 		{`["Username=own", "PASSWORD=ownpass"]`, "", "", ""},
 		{`["foo=bar"]`, "", "", ""},
@@ -86,6 +88,25 @@ func TestKotlinOptions(t *testing.T) {
 				t.Errorf("a value in %q", got.why)
 			}
 		})
+	}
+}
+
+// A comment before or in an argument's name does not hide the options (#241).
+func TestKotlinOptionsAfterComment(t *testing.T) {
+	const own = `["username=own", "password=ownpass"]`
+	for _, args := range []string{
+		"\"https://repo.example/m2/\", // internal, = \"x\"\n  options = " + own,
+		"\"https://repo.example/m2/\",\n  /* the login */\n  options = " + own + " // end\n",
+		"\"https://repo.example/m2/\", options /* c */ = " + own,
+		"/* first */ options = " + own + ", repositoriesCoordinates = [\"https://repo.example/m2/\" /* http://x */]",
+	} {
+		p := extractDir(t, map[string]string{"a.main.kts": "@file:Repository(" + args + ")\n@file:DependsOn(\"com.example:lib:1\")\n"})
+		if p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Username != "own" || p.Build.Credentials[0].Password != "ownpass" || len(p.Warnings) != 0 {
+			t.Errorf("%s: %+v, warnings %q", args, p.Build, p.Warnings)
+		}
+		if rs := module(t, p, "a.main.kts").Repositories; len(rs) != 1 || rs[0].URL != "https://repo.example/m2/" {
+			t.Errorf("%s: %+v", args, rs)
+		}
 	}
 }
 

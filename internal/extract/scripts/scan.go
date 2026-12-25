@@ -229,6 +229,26 @@ func prefixFile(s string) string { return fileTarget.FindString(s) }
 
 var namedArg = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*=([^=]|$)`)
 
+// uncommented is the source from start to end with a blank for each comment.
+func (s *scanner) uncommented(start, end int) string {
+	var b strings.Builder
+	for i := start; i < end; {
+		j, lit := s.skip(i)
+		switch {
+		case j == i:
+			b.WriteByte(s.src[i])
+			i++
+			continue
+		case lit != nil:
+			b.WriteString(s.src[i:j])
+		default:
+			b.WriteByte(' ')
+		}
+		i = j
+	}
+	return b.String()
+}
+
 // args parses the argument list whose "(" is at open. It returns the
 // position after the closing ")".
 func (s *scanner) args(open int) ([]arg, int, error) {
@@ -238,7 +258,7 @@ func (s *scanner) args(open int) ([]arg, int, error) {
 	argStart := open + 1
 	depth := 0
 	finish := func(end int) {
-		text := src[argStart:end]
+		text := s.uncommented(argStart, end)
 		if m := namedArg.FindStringSubmatch(text); m != nil {
 			cur.name = m[1]
 			cur.rawValue = strings.TrimSpace(text[strings.IndexByte(text, '=')+1:])

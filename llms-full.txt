@@ -4190,11 +4190,13 @@ own, and jvmup sends it the same way: see
   Kotlin does (observed with 2.5.0 through a logging server):
   * The names are in lower case, with or without blanks around `=`; one
     string may hold several options.
-  * A value has letters, digits and `-_,/$.:` only, and a space or a
-    backslash after a backslash. With any other character Kotlin does not
-    run the script; an environment variable may hold any.
+  * A value may hold letters, digits and `-_,/$.:`, and a space or a
+    backslash when a backslash stands before it. With any other character
+    Kotlin does not run the script. The value of an environment variable may
+    hold any character.
   * A value that starts with `$` is the environment variable of that name.
-    The script writes it `\$NAME`, `${'$'}NAME` or in a `$$"..."` string.
+    In the script the `$` is written `\$NAME`, `${'$'}NAME` or in a
+    `$$"..."` string.
   * A `username` alone is sent with the password `null`.
 
   An environment variable that is not set or empty, options Kotlin cannot

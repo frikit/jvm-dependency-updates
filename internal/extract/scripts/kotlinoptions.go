@@ -128,7 +128,7 @@ func kotlinStrings(src string) (list []string, ok bool) {
 	for i := len(open); i < len(src); {
 		j, lit := s.skip(i)
 		if lit != nil {
-			if closed || lit.template || have && !join {
+			if closed || lit.template || have && !join || src[i] == '\'' {
 				return nil, false
 			}
 			item, have, join = item+lit.value, true, false
