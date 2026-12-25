@@ -6,6 +6,39 @@ change behaviour.
 
 ## Unreleased
 
+## 0.61.1 — 2026-12-25
+
+### Security
+
+- Maven's rc files: where jvmup may not read a file as the shell does, it now
+  says that it cannot mask what the file sets. These gave no warning although
+  a password could show: a call of a function with a name such as `my+f`,
+  written after `then`, or defined in a file that is sourced in a block; a
+  function written `name(){` that sets a variable, sources a file or exits, and
+  may never run; a command after the `)` that ends a function; a block that ends
+  without a `;` before the next one's end (`if ...; fi }`); `$(...)` in a
+  `( )` group; a function or an alias named as a command jvmup reads itself
+  (`command`, `test`). Such files may get a warning they do not need (#238).
+- Maven's rc files: a password that a file sourced in a block gives a variable
+  is masked too after a line copies it to another (`Q=$P`) (#238).
+- Maven's rc files: jvmup reads the lines after a here-string (`<<<"$X"`).
+  It took them for a here-document's, so it neither masked a password there nor
+  warned (#238).
+
+### Fixed
+
+- Maven's rc files: a function written `f () {`, with a space, that the files
+  never call gives no warning (#238).
+- `JVMUP_REPO_<ID>_PASSWORD` for a repository without a username is not sent,
+  and no longer keeps back the `Authorization` header of the repository's
+  `settings.xml` server or build (#240).
+- Kotlin scripts: jvmup sends what Kotlin's resolver sends (measured with
+  2.5.0). The username and password in the repository's URL, which it left
+  out, go after a 401 and win over a `settings.xml` server's, whose
+  `<httpHeaders>` do not go; the server is also found by the ID Kotlin gives
+  the repository, its URL with `/`, `:` and the like as `_`
+  (`https___repo.example_m2_`) (#240).
+
 ## 0.61.0 — 2026-12-24
 
 ### Security
