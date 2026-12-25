@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -70,6 +71,7 @@ func contains(list []string, s string) bool {
 type scanner struct {
 	src         string
 	interpolate bool // "..." strings may contain $templates (Groovy, Kotlin)
+	kotlin      bool // no escapes in """...""", and $$"..." needs $$ for a template
 	lines       []int
 }
 
@@ -115,6 +117,10 @@ func (s *scanner) str(i int) (int, *literal) {
 	if triple {
 		start = i + 3
 	}
+	template := "$"
+	for k := i - 2; s.kotlin && k >= 0 && src[k] == '$' && src[k+1] == '$'; k-- {
+		template += "$"
+	}
 	var b strings.Builder
 	lit := &literal{}
 	for j := start; j < len(src); j++ {
@@ -129,17 +135,33 @@ func (s *scanner) str(i int) (int, *literal) {
 		case !triple && c == '\n':
 			lit.value = b.String()
 			return j, lit
-		case c == '\\' && j+1 < len(src):
+		case c == '\\' && j+1 < len(src) && !(triple && s.kotlin):
 			j++
 			switch src[j] {
 			case 'n':
 				b.WriteByte('\n')
 			case 't':
 				b.WriteByte('\t')
+			case 'r':
+				b.WriteByte('\r')
+			case 'b':
+				b.WriteByte('\b')
+			case 'u':
+				if n, err := strconv.ParseUint(src[j+1:min(j+5, len(src))], 16, 16); err == nil && j+5 <= len(src) {
+					b.WriteRune(rune(n))
+					j += 4
+				} else {
+					b.WriteByte('u')
+				}
 			default:
 				b.WriteByte(src[j])
 			}
-		case c == '$' && q == `"` && s.interpolate && j+1 < len(src) && (src[j+1] == '{' || isIdentStart(src[j+1])):
+		case s.kotlin && q == `"` && strings.HasPrefix(src[j:], template+"{'$'}"):
+			// A dollar sign as raw strings write it.
+			b.WriteByte('$')
+			j += len(template+"{'$'}") - 1
+		case q == `"` && s.interpolate && strings.HasPrefix(src[j:], template) && j+len(template) < len(src) &&
+			(src[j+len(template)] == '{' || isIdentStart(src[j+len(template)])):
 			lit.template = true
 			b.WriteByte(c)
 		default:
@@ -207,6 +229,26 @@ func prefixFile(s string) string { return fileTarget.FindString(s) }
 
 var namedArg = regexp.MustCompile(`^\s*([A-Za-z_]\w*)\s*=([^=]|$)`)
 
+// uncommented is the source from start to end with a blank for each comment.
+func (s *scanner) uncommented(start, end int) string {
+	var b strings.Builder
+	for i := start; i < end; {
+		j, lit := s.skip(i)
+		switch {
+		case j == i:
+			b.WriteByte(s.src[i])
+			i++
+			continue
+		case lit != nil:
+			b.WriteString(s.src[i:j])
+		default:
+			b.WriteByte(' ')
+		}
+		i = j
+	}
+	return b.String()
+}
+
 // args parses the argument list whose "(" is at open. It returns the
 // position after the closing ")".
 func (s *scanner) args(open int) ([]arg, int, error) {
@@ -216,7 +258,7 @@ func (s *scanner) args(open int) ([]arg, int, error) {
 	argStart := open + 1
 	depth := 0
 	finish := func(end int) {
-		text := src[argStart:end]
+		text := s.uncommented(argStart, end)
 		if m := namedArg.FindStringSubmatch(text); m != nil {
 			cur.name = m[1]
 			cur.rawValue = strings.TrimSpace(text[strings.IndexByte(text, '=')+1:])

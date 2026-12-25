@@ -946,7 +946,8 @@ Each script is one module:
 * **JBang**: `//DEPS` (several per line, `@pom` for BOMs), `//REPOS` with
   JBang's shorthands, and `@Grab`.
 * **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
-  `@file:Repository`.
+  `@file:Repository`, with the login in its `options`
+  ([credentials in build files](repositories-and-credentials.md#credentials-in-build-files)).
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
   Grape's own repositories come from the Ivy settings Groovy reads, found
   as Groovy 6.0.1 finds them: the file the system property `grape.config`

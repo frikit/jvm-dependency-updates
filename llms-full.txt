@@ -231,7 +231,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.61.1
+VERSION=0.62.0
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -289,7 +289,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.61.2-0.20261225120000-abcdef123456`.
+`0.62.1-0.20261225120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -1609,7 +1609,8 @@ Each script is one module:
 * **JBang**: `//DEPS` (several per line, `@pom` for BOMs), `//REPOS` with
   JBang's shorthands, and `@Grab`.
 * **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
-  `@file:Repository`.
+  `@file:Repository`, with the login in its `options`
+  ([credentials in build files](repositories-and-credentials.md#credentials-in-build-files)).
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.
   Grape's own repositories come from the Ivy settings Groovy reads, found
   as Groovy 6.0.1 finds them: the file the system property `grape.config`
@@ -2189,7 +2190,7 @@ repositories on the same host share the ID and so its credentials.
 host when a model gives none.
 
 When jvmup runs Gradle, sbt or Mill itself, or reads a Leiningen, Ivy, Bazel,
-Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
+Amper, JeKa, bld or bleep build or a Kotlin script (not with `--model`), the credentials the
 build tool resolved or the build files give win over sources 1 to 5, and
 `JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
 resolved](#credentials-gradle-and-sbt-resolved), [credentials Mill
@@ -2752,9 +2753,7 @@ earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 `set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), or may not read the file as the
-shell does (it defines a function or an alias named as a command jvmup reads
-itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or jvmup
-does not find where a block or a here-document ends), it takes the safe side for
+shell does, it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -2762,6 +2761,17 @@ the file and line. The `mvn` script sources its rc files in one shell, so
 a function one file defines runs when a later file calls it (checked with
 Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
 sets what Maven sees).
+
+jvmup may not read a file as the shell does when:
+
+* it defines a function or an alias named as a command jvmup reads itself:
+  `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
+* it defines a function whose name starts with a `{`, as bash reads `{f()`;
+* jvmup does not find where a block or a here-document ends;
+* a `$(...)` in a `( )` group goes over several lines or holds a `case`, or a
+  `}` follows a `$(...)` at once, as in `{a,$(b)}`: jvmup may take their end
+  for that of a block.
+
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 
@@ -3040,7 +3050,9 @@ What jvmup reads and masks of such a line:
   with the variables' values where the line runs, at the end of the files,
   and every value a line it reads gave them before or after (a function
   that sets `MAVEN_OPTS` from `$PW` and is called after a later `PW=...`):
-  masking more than Maven gets does no harm.
+  masking more than Maven gets does no harm. When a line copies such a
+  variable to another (`Q=$P`), jvmup follows at most 512 values of each,
+  and 4,096 in all such lines together; past that it only warns.
 
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
@@ -4176,6 +4188,34 @@ own, and jvmup sends it the same way: see
   token, for example `JVMUP_REPO_<ID>_PASSWORD=$(gh auth token)`. The
   warning goes once the password is set. The ID is the resolver's `name`,
   else its URI as written.
+* **Kotlin scripts.** `username` and `password` in the `options` of
+  `@file:Repository`, sent after a 401:
+
+  ```kotlin
+  @file:Repository("https://repo.example/m2/", options = ["username=reader", "password=\$REPO_PASSWORD"])
+  ```
+
+  They go to that declaration only, also when the script declares the same
+  URL again with other options, and take the place of a `settings.xml`
+  server; a user and password in the URL win over them. jvmup reads them as
+  Kotlin does (observed with 2.5.0 through a logging server):
+  * The names are in lower case, with or without blanks around `=`; one
+    string may hold several options.
+  * A value may hold letters, digits and `-_,/$.:`, and a space or a
+    backslash when a backslash stands before it. With any other character
+    Kotlin does not run the script. The value of an environment variable may
+    hold any character.
+  * A value that starts with `$` is the environment variable of that name.
+    In the script the `$` is written `\$NAME`, `${'$'}NAME` or in a
+    `$$"..."` string.
+  * A `username` alone is sent with the password `null`.
+
+  An environment variable that is not set or empty, options Kotlin cannot
+  parse, a string with script code in it (`"password=$x"`) and a `password`
+  without a `username` give no login: a warning says why, and nothing is
+  sent, neither the options' nor the URL's login nor a `settings.xml`
+  server's. `key_file` and `key_passphrase` add nothing to the login of an
+  HTTP repository.
 
 Header values are secrets like passwords: they never appear in output, and
 `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
@@ -4765,7 +4805,7 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
@@ -4793,7 +4833,9 @@ of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
 one, else one with the repository's ID in jvmup, and sends no headers
-(observed with Kotlin 2.5.0 through a logging server).
+(observed with Kotlin 2.5.0 through a logging server). A login in the
+annotation's `options` goes instead of the server's (see
+[credentials in build files](#credentials-in-build-files)).
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any
@@ -7817,7 +7859,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.61.1
+          VERSION: 0.62.0
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -7882,8 +7924,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.61.1/jvmup_0.61.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.61.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.61.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.62.0/jvmup_0.62.0_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.62.0_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.62.0_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -10049,6 +10091,53 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.62.0 — 2026-12-25
+
+### Security
+
+- Maven's rc files: more places where jvmup may not read a file as the shell
+  does get the warning that it cannot mask what the file sets. These gave none
+  although a password could show: `function name(){` with an `exit` or `return`
+  in it; two functions written `name(){` that start on one line; `name(){` with
+  a `{ }` group on that line or `{a,$(b)}` in the function; a call of a function
+  that a file read with `source` defines, or that sources a file which defines a
+  function named `command` or an alias named `[`; `{name()` in bash; and a
+  `$(...)` over several lines, or with a `case`, in a `( )` group (#244).
+- Maven's rc files: when a line copies a variable to another (`Q=$P`), jvmup
+  masks up to 512 values it may have, not 64 (#244).
+- Maven's rc files: jvmup also masks the values in a file that a line it does
+  not read as a plain command names with `source`, as it did for `.` (#244).
+
+### Added
+
+- Kotlin scripts: the `username` and `password` in the `options` of
+  `@file:Repository` are sent to that repository, as Kotlin 2.5.0 sends them:
+  after a 401 and instead of a `settings.xml` server's; a login in the URL
+  wins. A value that starts with `$` is read from the environment. When it is
+  not set, or Kotlin cannot parse the options, nothing is sent and a warning
+  says why (#241).
+
+### Fixed
+
+- Kotlin scripts: the same repository URL declared twice with different
+  `options` is searched with each login (#241).
+- Kotlin scripts: `"""..."""` strings keep their backslashes, and `$$"..."`
+  strings and `${'$'}` are read as Kotlin reads them. In all scripts
+  `\uXXXX`, `\r` and `\b` in a string are the characters they stand for (#241).
+- Scripts: a comment before the name of an annotation's argument no longer hides
+  the argument (#241).
+- Test cleanup: a sweep no longer passes over the record of an ended test
+  process because another cleanup, or its own process, looks at that record at
+  the same moment. The sweep took the look for a claim, so the files that
+  the record lists stayed until a later sweep; `TestRemoveAtExitLegacy` failed now and then.
+  Tests only, jvmup itself does not change (#243).
+- Maven's rc files: no needless warning for a function written
+  `function name(){`, for one that holds a `{ }` group on its first line, for two
+  functions that start on one line, or for `echo A=$(cmd) for ...` (#244).
+- Maven's rc files that source a long file (`nvm.sh`) no longer make a check
+  wait for seconds: jvmup keeps what it read while neither the files nor the
+  variables they use change (#244).
 
 ## 0.61.1 — 2026-12-25
 

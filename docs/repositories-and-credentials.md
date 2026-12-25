@@ -64,7 +64,7 @@ repositories on the same host share the ID and so its credentials.
 host when a model gives none.
 
 When jvmup runs Gradle, sbt or Mill itself, or reads a Leiningen, Ivy, Bazel,
-Amper, JeKa, bld or bleep build (not with `--model`), the credentials the
+Amper, JeKa, bld or bleep build or a Kotlin script (not with `--model`), the credentials the
 build tool resolved or the build files give win over sources 1 to 5, and
 `JVMUP_REPO_*` still wins over them: see [credentials Gradle and sbt
 resolved](#credentials-gradle-and-sbt-resolved), [credentials Mill
@@ -627,9 +627,7 @@ earlier rc file defines, uses `eval`, a `source` or `.` it does not read,
 `set`, `read`, `printf -v`, `declare` and the like, assigns inside a condition, loop or
 subshell, or has a `return`, `exit` or `exec` that may not run; in a batch
 file any line it is not certain of, as above), or may not read the file as the
-shell does (it defines a function or an alias named as a command jvmup reads
-itself: `command`, `test`, `[`, `export`, `exit`, `return`, `exec`; or jvmup
-does not find where a block or a here-document ends), it takes the safe side for
+shell does, it takes the safe side for
 credentials: for Maven 3.10 and later it assumes
 `maven.repository.credentialScope=strict`, so settings.xml credentials go
 only to repositories they declare an origin for, and warns once, naming
@@ -637,6 +635,17 @@ the file and line. The `mvn` script sources its rc files in one shell, so
 a function one file defines runs when a later file calls it (checked with
 Maven 3.9.16: a function of a system `mavenrc` that `~/.mavenrc` calls
 sets what Maven sees).
+
+jvmup may not read a file as the shell does when:
+
+* it defines a function or an alias named as a command jvmup reads itself:
+  `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
+* it defines a function whose name starts with a `{`, as bash reads `{f()`;
+* jvmup does not find where a block or a here-document ends;
+* a `$(...)` in a `( )` group goes over several lines or holds a `case`, or a
+  `}` follows a `$(...)` at once, as in `{a,$(b)}`: jvmup may take their end
+  for that of a block.
+
 The shell cases were checked against `/bin/sh`; the batch rules come from
 cmd's documented behaviour and were not run on Windows.
 
@@ -915,7 +924,9 @@ What jvmup reads and masks of such a line:
   with the variables' values where the line runs, at the end of the files,
   and every value a line it reads gave them before or after (a function
   that sets `MAVEN_OPTS` from `$PW` and is called after a later `PW=...`):
-  masking more than Maven gets does no harm.
+  masking more than Maven gets does no harm. When a line copies such a
+  variable to another (`Q=$P`), jvmup follows at most 512 values of each,
+  and 4,096 in all such lines together; past that it only warns.
 
 jvmup warns when it cannot read the value (a variable such a line may
 set) or when the `eval` of rc-4 to rc-7 would read it again and it is not
@@ -2051,6 +2062,34 @@ own, and jvmup sends it the same way: see
   token, for example `JVMUP_REPO_<ID>_PASSWORD=$(gh auth token)`. The
   warning goes once the password is set. The ID is the resolver's `name`,
   else its URI as written.
+* **Kotlin scripts.** `username` and `password` in the `options` of
+  `@file:Repository`, sent after a 401:
+
+  ```kotlin
+  @file:Repository("https://repo.example/m2/", options = ["username=reader", "password=\$REPO_PASSWORD"])
+  ```
+
+  They go to that declaration only, also when the script declares the same
+  URL again with other options, and take the place of a `settings.xml`
+  server; a user and password in the URL win over them. jvmup reads them as
+  Kotlin does (observed with 2.5.0 through a logging server):
+  * The names are in lower case, with or without blanks around `=`; one
+    string may hold several options.
+  * A value may hold letters, digits and `-_,/$.:`, and a space or a
+    backslash when a backslash stands before it. With any other character
+    Kotlin does not run the script. The value of an environment variable may
+    hold any character.
+  * A value that starts with `$` is the environment variable of that name.
+    In the script the `$` is written `\$NAME`, `${'$'}NAME` or in a
+    `$$"..."` string.
+  * A `username` alone is sent with the password `null`.
+
+  An environment variable that is not set or empty, options Kotlin cannot
+  parse, a string with script code in it (`"password=$x"`) and a `password`
+  without a `username` give no login: a warning says why, and nothing is
+  sent, neither the options' nor the URL's login nor a `settings.xml`
+  server's. `key_file` and `key_passphrase` add nothing to the login of an
+  HTTP repository.
 
 Header values are secrets like passwords: they never appear in output, and
 `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
@@ -2640,7 +2679,7 @@ wire):
 | Mill (1.4.1), scala-cli (1.19.0) | as written, UTF-8 |
 | sbt (1.11.7), with coursier or Ivy | not sent |
 | Groovy Grape (6.0.1), Ant with Ivy (1.10.18, Ivy 2.6.0, with or without HttpClient), JeKa (0.11.79) | not sent |
-| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password` and over a `settings.xml` server for the repository |
+| Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
 
@@ -2668,7 +2707,9 @@ of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
 one, else one with the repository's ID in jvmup, and sends no headers
-(observed with Kotlin 2.5.0 through a logging server).
+(observed with Kotlin 2.5.0 through a logging server). A login in the
+annotation's `options` goes instead of the server's (see
+[credentials in build files](#credentials-in-build-files)).
 
 The Clojure CLI refuses an `http://` repository unless
 `CLOJURE_CLI_ALLOW_HTTP_REPO` is set, and fails before it asks any

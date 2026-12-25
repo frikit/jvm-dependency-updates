@@ -418,12 +418,18 @@ func without(list []model.Repository, r model.Repository) []model.Repository {
 // --- Kotlin scripting ---
 
 func (s *script) kotlin() error {
-	anns, err := newScanner(s.src, true).annotations("DependsOn", "Repository")
+	sc := newScanner(s.src, true)
+	sc.kotlin = true
+	anns, err := sc.annotations("DependsOn", "Repository")
 	if err != nil {
 		return err
 	}
 	urlRepos := false
 	for _, a := range anns {
+		var login kotlinLogin
+		if a.name == "Repository" && s.logins != nil {
+			login = kotlinLoginOf(a)
+		}
 		for _, l := range a.positional("artifactsCoordinates", "repositoriesCoordinates") {
 			if a.name == "Repository" {
 				// MavenDependenciesResolver accepts anything java.net.URL
@@ -437,7 +443,11 @@ func (s *script) kotlin() error {
 				// Its resolver sends the user and password written into the
 				// URL, as JBang's does (jbangRepo; observed with 2.5.0) (#240).
 				_, _, _, hasUserinfo := redact.SplitUserinfo(strings.TrimSpace(l.value))
-				if r, err := repositoryAs("", l.value, !hasUserinfo); err == nil && !l.template {
+				if r, err := repositoryAs("", l.value, !hasUserinfo && login == kotlinLogin{}); err == nil && !l.template {
+					if login.why != "" {
+						s.warn(a.line, "repository %s: %s%s", redact.URL(r.URL), noKotlinLogin, login.why)
+					}
+					s.logins.give(&r, login)
 					r.URL = extract.WithUserinfo(r.URL, l.value)
 					s.addRepo(r)
 				} else if redact.Refused(err) {
