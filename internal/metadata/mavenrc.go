@@ -463,7 +463,9 @@ const (
 // password that a file sourced in a block gives P is also in Q after Q=$P
 // (#238).
 func (rc *mavenrc) carry(line string, reads []string, lookup func(string) string) {
-	if len(reads) == 0 {
+	if len(reads) == 0 || rc.reads.carried >= maxRCCarried ||
+		slices.ContainsFunc(reads, func(n string) bool { return len(rc.history[n]) > maxRCCarried/8 }) {
+		// lookups takes time with the square of the values.
 		return
 	}
 	for _, get := range rc.lookups(reads, nil, lookup) {
@@ -727,10 +729,10 @@ func readMavenrcOf(lookupEnv func(string) (string, bool), goos, script string) m
 // maskShellRC reads a shell rc file only for the values it may give the
 // variables a password may reach Maven's output from, which jvmup then masks:
 // a file that is not sourced, or that jvmup is not sure is. The variables stay
-// as they are, and its lines get no warning. home and homeInBody are those of
-// mavenrc after the file.
-func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) (home, homeInBody bool) {
-	dead := mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions), state: rc.state,
+// as they are, and its lines get no warning. dead is what rc would be after
+// the file.
+func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) (dead mavenrc) {
+	dead = mavenrc{vars: maps.Clone(rc.vars), config: rc.config, inEnv: rc.inEnv, history: rc.history, functions: maps.Clone(rc.functions), state: rc.state,
 		sourced: rc.sourced, reads: rc.reads, home: rc.homeDoubt()}
 	readShellRC(&dead, name, text, func(name string) string {
 		if v, ok := dead.vars[name]; ok {
@@ -752,7 +754,7 @@ func maskShellRC(rc *mavenrc, name, text string, lookup func(string) string) (ho
 			rc.sets = append(rc.sets, rcSet{where: name, text: n + "='" + strings.ReplaceAll(v, "'", `'\''`) + "'", unreached: true})
 		}
 	}
-	return dead.home, dead.homeInBody
+	return dead
 }
 
 // names are the variables of the rc files that jvmup reads, and whose
@@ -803,18 +805,26 @@ func closeShellBlock(blocks []string, w string) []string {
 // shellPrefixWords are reserved words after which a command starts.
 var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true, "do": true, "!": true, "if": true, "while": true, "until": true, "{": true, "(": true}
 
+// shellInnerEnd stands for a ) that ends no block (shellCommandWords).
+const shellInnerEnd = "$)"
+
 // shellCommandWords returns the first word of each command on a line, as
 // the shell finds reserved words there: at the start, after ;, &, |, (
 // and ), and after a reserved word that starts a command (then, do, ...).
 // Quotes and escapes are skipped over; a # starting a word ends the line.
 // A function definition (name() or function name) gives "()", and command -v
-// or -V, which only tells what a name is, "type" (#227).
+// or -V, which only tells what a name is, "type" (#227); the ) of a $(...) or
+// an array shellInnerEnd.
 func shellCommandWords(line string) []string {
 	var out []string
 	atStart, inWord, name, closed := true, false, false, false
 	// braces counts the ${ still open, and command is the length of out after
 	// a command's first word until the next one starts.
 	braces, command := 0, 0
+	// parens are the ( still open: whether each opens a block, or else ($(...),
+	// an array) belongs to an assignment, after which a command may start.
+	type paren struct{ block, assigns bool }
+	var parens []paren
 	i := 0
 	var word strings.Builder
 	endWord := func() {
@@ -862,10 +872,13 @@ func shellCommandWords(line string) []string {
 		case c == '(' || c == ')':
 			if inWord && c == '(' && i+1 < len(line) && line[i+1] == ')' {
 				word.WriteString("()")
-				i++
+				if i++; i+1 < len(line) && line[i+1] == '{' {
+					// name(){
+					endWord()
+				}
 				continue
 			}
-			alone := !inWord
+			alone, assigns := !inWord, shellAssignmentWord.MatchString(word.String())
 			endWord()
 			if end := strings.TrimLeft(line[i+1:], " \t"); c == '(' && alone && command > 0 && command == len(out) && line[i-1] <= ' ' && strings.HasPrefix(end, ")") &&
 				len(strings.Fields(line[:i])) > 0 && strings.HasSuffix(strings.TrimRight(line[:i], " \t"), out[command-1]) {
@@ -873,6 +886,19 @@ func shellCommandWords(line string) []string {
 				out[command-1], command = "()", 0
 				i, atStart = len(line)-len(end), true
 				continue
+			}
+			if c == ')' {
+				p := paren{block: true}
+				if n := len(parens); n > 0 {
+					p, parens = parens[n-1], parens[:n-1]
+				}
+				if !p.block {
+					out = append(out, shellInnerEnd)
+					atStart = p.assigns
+					continue
+				}
+			} else {
+				parens = append(parens, paren{atStart, assigns})
 			}
 			if atStart || c == ')' {
 				out = append(out, string(c))
@@ -908,8 +934,15 @@ func shellCommandWords(line string) []string {
 				atStart = false
 			}
 		default:
-			if c == '$' && i+1 < len(line) && line[i+1] == '{' {
-				braces++
+			if c == '$' && i+1 < len(line) {
+				switch line[i+1] {
+				case '{':
+					braces++
+				case '$':
+					// The shell's process ID: $${ opens nothing.
+					word.WriteByte(c)
+					i++
+				}
 			}
 			word.WriteByte(c)
 			inWord = true
@@ -1173,7 +1206,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			rc.addFunction(m[1] + m[2])
 			own[m[1]+m[2]] = true
 			defined++
-			if ran && shellReadAs[m[1]+m[2]] {
+			if ran && shellReadAs[m[1]+m[2]] && slices.Contains(words, "()") {
 				lost(i+1, "a function named "+m[1]+m[2])
 			}
 		}
@@ -1240,6 +1273,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				continue
 			case w == "()":
 				function, block = true, true
+				continue
+			case w == shellInnerEnd:
+				block = true
 				continue
 			case shellPrefixWords[w] || w == "esac":
 				block = true
@@ -2427,8 +2463,18 @@ func maskSourced(rc *mavenrc, line string, body, plain bool, lookup func(string)
 			if text, ok := rc.reads.read(file); ok {
 				// Also while it is read: a file that sources itself.
 				rc.reads.masked[read] = after
-				after[0], after[1] = maskShellRC(rc, display, text, lookup)
+				dead := maskShellRC(rc, display, text, lookup)
+				after = [2]bool{dead.home, dead.homeInBody}
 				rc.reads.masked[read] = after
+				// If the line runs, later lines may call its functions, and what
+				// may set any variable at any time does (#238).
+				for f := range dead.functions {
+					rc.addFunction(f)
+				}
+				rc.always = rc.always || dead.always && !(c.body && plain)
+				if len(dead.functions) > 0 {
+					rc.defining = append(rc.defining, dead.defining...)
+				}
 			} else if _, err := os.Stat(file); err == nil {
 				after[0] = true
 			}
@@ -2780,9 +2826,9 @@ func (rc *mavenrc) indirectSets(line string, body bool, lookup func(string) stri
 			for _, a := range args {
 				if n, _, _, assigns := shellSetTarget(a); assigns {
 					rc.addFunction(n)
-					if shellReadAs[n] {
-						found(nil, true, true, "an alias named "+n)
-					}
+				}
+				if n, _, assigns := strings.Cut(shellUnquoted.Replace(a), "="); assigns && shellReadAs[n] {
+					found(nil, true, true, "an alias named "+n)
 				}
 			}
 		case namer:

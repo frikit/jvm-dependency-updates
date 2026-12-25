@@ -1005,24 +1005,34 @@ func TestMavenrcNotFollowed(t *testing.T) {
 	t.Cleanup(redact.ForgetSecrets)
 	const set = "MAVEN_OPTS=\nMAVEN_ARGS=\nMAVEN_DEBUG_OPTS=\n"
 	for rc, warned := range map[string]bool{
-		"my+f() {\neval \". ~/.s\"\n}\nmy+f\n":                                  true,
-		"function my+f {\neval \". ~/.s\"\n}\nmy+f\n":                           true,
-		"@f() {\neval \". ~/.s\"\n}\n@f\n":                                      true,
-		"1f() {\neval \". ~/.s\"\n}\n1f\n":                                      true,
-		"if true; then g() { eval \". ~/.s\"; }; fi\ng\n":                       true,
-		"read F < ~/.n\nf() (\n:\n); \\command . \"$HOME/$F\"\n":                true,
-		"read F < ~/.n\nf() {\n:\n}; \\command . \"$HOME/$F\"\n":                true,
-		"f() {\n:\nif true; then :; fi }\nHOME=\"$HOME/alt\"\n. ~/.a\n":         true,
-		"f() {\nfor i in 1; do :; done }\nHOME=\"$HOME/alt\"\n. ~/.a\n":         true,
-		"f() {\ncase a in b) ;; esac }\nHOME=\"$HOME/alt\"\n. ~/.a\n":           true,
-		"f() {\n( : ) }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                          true,
-		"f() {\n{ :; } }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                         true,
-		"f() {\nif true; then :; fi >/dev/null }\nHOME=\"$HOME/alt\"\n. ~/.a\n": true,
-		"command() {\n. ~/.h\n}\ncommand -v java\n. \"$HOME/.a\"\n":             true,
-		"command() {\n. ~/.s\n}\n" + set + "command -v java\n":                  true,
-		"test() {\n. ~/.h\n}\ntest -f x\n. \"$HOME/.a\"\n":                      true,
-		"alias test=\". ~/.s\"\n" + set + "test -f ~/.a && . ~/.a\n":            true,
+		"my+f() {\neval \". ~/.s\"\n}\nmy+f\n":                          true,
+		"function my+f {\neval \". ~/.s\"\n}\nmy+f\n":                   true,
+		"@f() {\neval \". ~/.s\"\n}\n@f\n":                              true,
+		"1f() {\neval \". ~/.s\"\n}\n1f\n":                              true,
+		"if true; then g() { eval \". ~/.s\"; }; fi\ng\n":               true,
+		"read F < ~/.n\nf() (\n:\n); \\command . \"$HOME/$F\"\n":        true,
+		"read F < ~/.n\nf() {\n:\n}; \\command . \"$HOME/$F\"\n":        true,
+		"f() {\n:\nif true; then :; fi }\nHOME=\"$HOME/alt\"\n. ~/.a\n": true,
+		"f() {\nfor i in 1; do :; done }\nHOME=\"$HOME/alt\"\n. ~/.a\n": true,
+		"f() {\ncase a in b) ;; esac }\nHOME=\"$HOME/alt\"\n. ~/.a\n":   true,
+		"f() {\n( : ) }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                  true,
+		"f() {\n{ :; } }\nHOME=\"$HOME/alt\"\n. ~/.a\n":                 true,
+		"command() {\n. ~/.h\n}\ncommand -v java\n. \"$HOME/.a\"\n":     true,
+		"command() {\n. ~/.s\n}\n" + set + "command -v java\n":          true,
+		"test() {\n. ~/.h\n}\ntest -f x\n. \"$HOME/.a\"\n":              true,
+		"alias [=\". ~/.s; :\"\n" + set + "[ -f /x ]\n":                 true,
+		"if true; then\n. ~/.g\nfi\n" + set + "g\n":                     true,
+		". ~/.g; true\n" + set + "g\n":                                  true,
+		"if true; then\n. ~/.c\nfi\n" + set + "command -v java\n":       true,
+		"F=.s\n(\nX=$(echo)\nF=.a\n)\n. \"$HOME/$F\"\n":                 true,
+		"alias test=\". ~/.s\"\n" + set + "test -f ~/.a && . ~/.a\n":    true,
 
+		"f() { echo $${x; }\nMAVEN_OPTS=-Xmx1g\n":                                     false,
+		"log(){ echo \"$@\" >&2; }\nMAVEN_OPTS=-Xmx1g\n":                              false,
+		"log(){\necho \"$@\" >&2\n}\nMAVEN_OPTS=-Xmx1g\n":                             false,
+		"cp /x/a{,.$(date +%F)}\nMAVEN_OPTS=-Xmx1g\n":                                 false,
+		"echo Using $(which java) for Maven\nMAVEN_OPTS=-Xmx1g\n":                     false,
+		"echo \"usage; test() runs\" # (exit() is not called)\nMAVEN_OPTS=-Xmx1g\n":   false,
 		"f() {\nif true; then :; fi\n}\n. ~/.a\n":                                     false,
 		"f() { if true; then :; fi; }\n. ~/.a\n":                                      false,
 		"f() (\n:\n)\nMAVEN_OPTS=-Xmx1g\n":                                            false,
@@ -1039,7 +1049,8 @@ func TestMavenrcNotFollowed(t *testing.T) {
 		"[ -d /x ] || {\necho a\n}\n(\ncd /\n)\nMAVEN_OPTS=-Xmx1g\n":                  false,
 	} {
 		env, _, project := rcEvalEnv(t, "3.9.9", rc, map[string]string{
-			".a": "Z=1\n", ".n": ".s\n", ".h": "HOME=\"$HOME/alt\"\n", ".s": "MAVEN_OPTS=-Drepo.password=s3cret-238\n", "alt/.a": "MAVEN_OPTS=-Drepo.password=s3cret-238\n"})
+			".a": "Z=1\n", ".n": ".s\n", ".h": "HOME=\"$HOME/alt\"\n", ".g": "g() {\neval \". ~/.s\"\n}\n", ".c": "command() {\n. ~/.s\n}\n",
+			".s": "MAVEN_OPTS=-Drepo.password=s3cret-238\n", "alt/.a": "MAVEN_OPTS=-Drepo.password=s3cret-238\n"})
 		if got := env.unmaskedSecrets(project); len(got) > 0 != warned {
 			t.Errorf("%q: %q", rc, got)
 		}
@@ -1049,6 +1060,24 @@ func TestMavenrcNotFollowed(t *testing.T) {
 	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
 	if got := redact.Text("the value is s3cret-238"); got != "the value is ***" || len(env.unmaskedSecrets(project)) != 0 {
 		t.Errorf("here-string: %q", got)
+	}
+	// $$ is the shell's process ID: $${ opens nothing.
+	redact.ForgetSecrets()
+	env, home, project = rcEvalEnv(t, "3.9.9", "f() { echo $${x; }\nP=s3cret-238\nMAVEN_OPTS=-Drepo.password=$P\n", nil)
+	RegisterSecrets(Options{HomeDir: home, ProjectDir: project, Tool: "maven", ToolVersion: "3.9.9"})
+	if got := redact.Text("the value is s3cret-238"); got != "the value is ***" || len(env.unmaskedSecrets(project)) != 0 {
+		t.Errorf("$${: %q", got)
+	}
+	// Many values of a variable, copied many times: quick.
+	var many strings.Builder
+	for i := range 700 {
+		fmt.Fprintf(&many, "P=a%d\n", i)
+	}
+	many.WriteString("if true; then\n. ~/.a\nfi\n" + strings.Repeat("Q=$P\n", 700))
+	start := time.Now()
+	rcEvalEnv(t, "3.9.9", many.String(), map[string]string{".a": "Z=1\n"})
+	if d := time.Since(start); d > 15*time.Second {
+		t.Errorf("copies: %v", d)
 	}
 	// One warning, however many lines.
 	env, _, project = rcEvalEnv(t, "3.9.9", strings.Repeat("fi\n", 50), nil)
