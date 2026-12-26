@@ -642,6 +642,9 @@ jvmup may not read a file as the shell does when:
   `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
 * it defines a function whose name starts with a `{`, as bash reads `{f()`;
 * jvmup does not find where a block or a here-document ends;
+* a function is written `name(){` in a `{ }` group or another block: jvmup may
+  take the function's `}` for the group's. The warning then says that the line
+  is in a condition, loop, subshell or `{ }` group, or after a function;
 * a `$(...)` in a `( )` group goes over several lines or holds a `case`, or a
   `}` follows a `$(...)` at once, as in `{a,$(b)}`: jvmup may take their end
   for that of a block.
