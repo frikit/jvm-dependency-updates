@@ -4483,7 +4483,7 @@ A repository that answers with an error (HTTP 401/402/5xx, timeout, network
 failure) is reported once, grouped:
 
 ```
-Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
+Error: company: metadata request returned HTTP 500 (after 5 attempts, as sbt 1.13.2 makes) (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
 ```
 
 The dependency is still decided from the repositories that did answer, so
