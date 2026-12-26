@@ -143,11 +143,17 @@ project (sbt build)
   more than one module (here `scala-library` and `scala3-library`).
 
 When a repository fails, an `Error` line above the summary names it; the
-check still uses the repositories that answered. For example, a build that
-still declares the retired `oss.sonatype.org` repository prints:
+check still uses the repositories that answered. For example, a build whose
+`company` repository answers HTTP 500 prints:
 
 ```
-Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+```
+
+A retired repository is not searched and gets a `Warning` line instead:
+
+```
+Warning: repository sonatype-releases not searched: Sonatype shut down OSSRH (oss.sonatype.org) in June 2025 and this address answers every request with HTTP 402; its releases are on Maven Central
 ```
 
 See [troubleshooting](troubleshooting.md).

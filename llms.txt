@@ -4,15 +4,15 @@
 
 Key facts:
 
-- Usage: `jvmup [check] [flags] [dir]`, `jvmup export [dir]`, `jvmup check --model FILE|-`, `jvmup version`.
+- Usage: `jvmup [check] [flags] [dir]`, `jvmup export [flags] [dir]`, `jvmup check --model FILE|-`, `jvmup version`, `jvmup help`.
 - Exit codes: 0 ok; 1 updates found with `--fail-on-updates`; 2 error; 3 incomplete check with `--strict`. 2 wins over 3, 3 over 1.
 - Statuses: outdated, current, managed (owned by a parent/BOM/platform), missing (no declared repository has it), unchecked (with a reason).
 - Stable versions are never offered pre-releases unless `--pre-release`; flavours like `-jre` stay put; scala-library stays on its binary line.
 - `--include`/`--exclude` globs match `group:physicalArtifact` (e.g. `org.typelevel:cats-core*`).
-- Credentials: `~/.m2/settings.xml` servers and mirrors, `~/.sbt/*credentials*`, `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`.
+- Credentials: where the build tool reads them (`~/.m2/settings.xml` servers and mirrors, sbt and coursier credentials, Gradle properties, `~/.netrc` for Bazel, the build files), and `JVMUP_REPO_<ID>_USERNAME/_PASSWORD`.
 - Plugins (`sbt jvmupUpdates`, Gradle `io.github.frikit.jvmup`, `jvmup-maven-plugin:updates`, Mill `Jvmup/updates`) only run the binary; they are not published yet.
-- Install: `brew install frikit/tap/jvmup`, a release archive, or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
-- Supported platforms: macOS and Linux. Windows is not supported yet.
+- Install: `brew install frikit/tap/jvmup`, `scoop install frikit/jvmup` on Windows (bucket `https://github.com/frikit/homebrew-tap`), a release archive, or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
+- Supported platforms: macOS, Linux and Windows, on amd64 and arm64.
 - Full documentation in one file: llms-full.txt
 
 ## Docs

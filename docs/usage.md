@@ -245,9 +245,11 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. `jvmup export --model old.json` prints a
-model again with the current field names, for example one written by
-jvmup 0.6 (see [the model](integration/model.md#compatibility)). The model format is documented in
+found, and to debug a wrong result. `jvmup export --model saved.json` prints
+a saved model again as this jvmup reads it. A model with the field names of
+jvmup 0.6 (`unchecked`, a content rule's `module`) is refused with exit `2`
+and a message that names the new field: rename the fields (see
+[the model](integration/model.md#compatibility)). The model format is documented in
 [the model](integration/model.md).
 
 A partial model, one whose export exited `2` because jvmup could read only

@@ -36,8 +36,10 @@ release 2019), Buildr (2019, now in the Apache Attic), Kobalt (2020), CBT
 | **`--model`** | the dependencies fit the model, but the tool is too small or too varied for a built-in exporter; a script can write the model |
 | **No** | dead, no dependency model, or not Maven coordinates |
 
-Model limits that apply to every tool: repository `layout` is `maven` or
-sbt-style `ivy` only, so custom Ivy patterns cannot be expressed; git and
+Model limits that apply to every tool: repository `layout` is `maven`,
+sbt-style `ivy` or `ivy-orgpath` (version folders under `org/path/module/`,
+as a Mill Ivy repository with `[orgPath]`) only, so other custom Ivy patterns
+cannot be expressed; git and
 local-path dependencies must be reported as unchecked (`uncheckedReason`).
 
 ## Summary
@@ -63,7 +65,7 @@ local-path dependencies must be reported as unchecked (`uncheckedReason`).
 | [Bach](#bach) | Java (modules) | experimental; tag 2024.05.23, last commit 2026-03-16 | Java code in `.bach/` | **No** |
 | [JBang](#jbang) | Java, Kotlin, Groovy scripts | active; 0.144.0, 2026-11-30 | `//DEPS` comments | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
 | [Groovy Grape](#groovy-grape) | Groovy scripts | active (part of Groovy 6.0.1, 2026-11-27) | `@Grab` annotations | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
-| [Kotlin scripting](#kotlin-scripting) | Kotlin scripts | active (part of Kotlin 2.5.0, 2026-12-02) | `@file:DependsOn` in `*.main.kts` | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
+| [Kotlin scripting](#kotlin-scripting) | Kotlin scripts | active (part of Kotlin 2.5.0, 2026-12-02) | `@file:DependsOn` in `*.kts` (not `*.gradle.kts`) | **Supported** since 0.3.0 ([details](supported-builds.md#scripts-jbang-kotlin-groovy)) |
 | [Ammonite](#ammonite) | Scala scripts | deprecated; 3.0.9, 2026-03-27 | `import $ivy` | **No** (use scala-cli) |
 | [Leiningen](#leiningen) | Clojure | active, moved to Codeberg; 2.13.1, 2026-11-11 | `project.clj` | **Supported** since 0.3.0 ([details](supported-builds.md#leiningen)) |
 | [Clojure CLI / tools.deps](#clojure-cli-and-toolsdeps) | Clojure | active; CLI 1.12.8.1686, 2026-12-03 | `deps.edn` | **Supported** since 0.3.0 ([details](supported-builds.md#clojure-cli)) |
@@ -380,9 +382,9 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 ## Scripts
 
 All four declare Maven coordinates inline in a source file, one per line or
-annotation. A single static reader for these patterns (plus scala-cli
-directives) would be cheap in Go; whether it is worth it depends on demand,
-since scripts have few dependencies.
+annotation. Since 0.3.0 `jvmup` reads the JBang, Kotlin and Groovy forms from
+the files (the `scripts` tool) and scala-cli directives (the `scala-cli`
+tool); Ammonite's `import $ivy` is not read.
 
 ### JBang
 
@@ -418,7 +420,7 @@ since scripts have few dependencies.
 
 ### Kotlin scripting
 
-* **Ecosystem:** Kotlin scripts (`*.main.kts`).
+* **Ecosystem:** Kotlin scripts (`*.main.kts`; jvmup reads any `*.kts` but `*.gradle.kts`).
 * **Status:** active, part of Kotlin (2.5.0, 2026-12-02;
   `kotlin-main-kts` 2.5.0 on Central).
 * **Declared in:** `@file:DependsOn("org.jetbrains.lets-plot:lets-plot-kotlin-jvm:3.0.2")`,
@@ -443,8 +445,8 @@ since scripts have few dependencies.
 
 Both use Maven coordinates in Maven-layout repositories, with Maven
 Central and Clojars as the defaults. The files are EDN or Clojure, which
-the Go standard library cannot parse; an exporter needs a small EDN reader
-or a JVM helper.
+the Go standard library cannot parse; `jvmup` reads them with its own small
+EDN reader (`internal/edn`), without a JVM.
 
 ### Leiningen
 
@@ -509,8 +511,8 @@ Smaller, niche or dead tools, checked more briefly.
 | [jgo](https://github.com/apposed/jgo) | Python launcher for Maven artifacts | active; 3.3.3 (PyPI), 2026-11-19 | command line `g:a:v`, `jgo.toml` | `--model` |
 | [bnd workspace](https://github.com/bndtools/bnd) | OSGi builds (also Maven and Gradle plugins) | active; 7.5.0, 2026-11-12 | `MavenBndRepository` index file (`cnf/*.mvn`), one GAV per line, e.g. `org.osgi:osgi.core:6.0.0` | `--model`; the index file is trivial to read |
 | [Eclipse Tycho](https://github.com/eclipse-tycho/tycho) | Maven extension for Eclipse/OSGi | active; 5.0.4, 2026-08-16 | OSGi metadata; resolves from update sites and p2 repositories | No (p2, not Maven layout); whether the Maven exporter handles Tycho builds is **unverified** |
-| [shadow-cljs](https://github.com/thheller/shadow-cljs) | ClojureScript compiler and build tool | active; 3.5.15 (Clojars), 2026-11-30 | `shadow-cljs.edn` | with the Clojure candidates; antq reads it |
-| [Babashka](https://github.com/babashka/babashka) | Clojure scripting | active; 1.13.230, 2026-11-19 | `bb.edn` (`deps.edn` format) | with the Clojure candidates; Renovate and antq read it |
+| [shadow-cljs](https://github.com/thheller/shadow-cljs) | ClojureScript compiler and build tool | active; 3.5.15 (Clojars), 2026-11-30 | `shadow-cljs.edn` | not read yet, see [Candidates](#candidates-for-jvmup); antq reads it |
+| [Babashka](https://github.com/babashka/babashka) | Clojure scripting | active; 1.13.230, 2026-11-19 | `bb.edn` (`deps.edn` format) | not read yet, see [Candidates](#candidates-for-jvmup); Renovate and antq read it |
 | [Elide](https://github.com/elide-dev/elide) | polyglot runtime with `elide install` and `elide build` for JVM projects | active; 1.7.0+20261205, 2026-12-05 | manifest format **unverified** | not assessed |
 
 Not researched: historical tools such as Gant, Raven and Quokka, and

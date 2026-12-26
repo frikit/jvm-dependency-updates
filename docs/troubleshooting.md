@@ -162,9 +162,10 @@ is Maven's own warning for an ID with no declared origin: the credentials
 are sent, and adding the origin to `<repositoryOrigins>` silences both.
 
 Gradle builds that read credentials in the build script under their own
-property names (`providers.gradleProperty("artifactoryUser")`) need the
-`JVMUP_REPO_*` variables: jvmup only knows Gradle's `<name>Username` and
-`<name>Password` convention.
+property names (`providers.gradleProperty("artifactoryUser")`) need no
+variables when jvmup runs Gradle, which reports the credentials it resolved.
+With `jvmup check --model` they need the `JVMUP_REPO_*` variables: there
+jvmup only knows Gradle's `<name>Username` and `<name>Password` convention.
 
 ## Lookups time out or fail to connect behind a company proxy
 
@@ -174,8 +175,8 @@ The build works but jvmup reports `metadata request timed out` or
 it), else the proxy the build tool uses: Maven's
 `settings.xml` `<proxies>` (and `-DsocksProxyHost`, for example in
 `MAVEN_OPTS`); for
-Gradle and sbt the proxy properties of the JVM jvmup ran them in, wherever
-they were set; for other tools `-Dhttps.proxyHost`, the legacy
+Gradle, sbt and Mill the proxy properties of the JVM jvmup ran them in,
+wherever they were set; for other tools `-Dhttps.proxyHost`, the legacy
 `-DproxyHost` or `-DsocksProxyHost` in `JAVA_TOOL_OPTIONS` and the tool's
 options files; for Mill, scala-cli, Pants and Bazel also the
 `settings.xml` proxy and the scala-cli `httpProxy` setting that coursier
@@ -354,7 +355,7 @@ paths with spaces. jvmup runs the project's `gradlew.bat`, `mvnw.cmd` or
   Move the project, or set `TEMP` and `TMP` to a directory without them.
 * **sbt**: `sbt.bat` hands `-D` arguments to sbt as commands, so jvmup
   passes its JVM properties in `JAVA_TOOL_OPTIONS`; every JVM then prints
-  "Picked up JAVA_TOOL_OPTIONS" in the `--verbose` log.
+  "Picked up JAVA_TOOL_OPTIONS" in the `-v` log.
 * **sbt 2, project on another drive than `%TEMP%`**: sbt 2 cannot store
   build output across drives ("'other' has different root"), so jvmup
   compiles its plugin in `project\target\jvmup-meta-*` instead of the temp
