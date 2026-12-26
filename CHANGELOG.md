@@ -21,7 +21,8 @@ change behaviour.
 - Maven's rc files: a line with very many open blocks is read faster, in 1 s
   instead of 10 for 50,000 of them (#250).
 - The docs were compared with the code, and what was found out of date, incomplete
-  or contradictory is corrected (what a build tool itself does was not checked again): the platforms, what jvmup runs and reads
+  or contradictory is corrected (what a build tool itself does was not checked
+  again): the platforms, what jvmup runs and reads
   (`SECURITY.md`), Gradle credentials set in the build script, an example for
   `COURSIER_CREDENTIALS` that older coursier versions ignored, and Buck2's
   `maven_repo`, among about 60 passages (#251).
