@@ -6,6 +6,29 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.1 — 2026-12-26
+
+### Fixed
+
+- A login in an sbt credentials file in `~/.sbt` no longer goes instead of one
+  that the build tool reads itself, when the tool is not sbt. An old sbt login gave
+  a 401 where the build resolves (#249). It now gives way to:
+  - coursier's login for the host (`COURSIER_CREDENTIALS`,
+    `credentials.properties`, scala-cli's `repositories.credentials`) with
+    scala-cli, Mill, bleep, Pants and Bazel's coursier resolver;
+  - the user and password in the repository's URL, for example in a JBang script;
+  - a `~/.netrc` entry that Bazel's resolvers read.
+- Maven's rc files: a line with very many open blocks is read faster, in 1 s
+  instead of 10 for 50,000 of them (#250).
+- Every page was checked against the code, and what was out of date, incomplete
+  or contradictory is corrected: the platforms, what jvmup runs and reads
+  (`SECURITY.md`), Gradle credentials set in the build script, an example for
+  `COURSIER_CREDENTIALS` that older coursier versions ignored, and Buck2's
+  `maven_repo`, among about 60 passages (#251).
+- The warning about a build tool on a Java before 17 says that jvmup looks
+  versions up with the rules of Java 17, no longer "as if" the tool ran on it: the
+  Java version that a POM reads stays the real one (#251).
+
 ## 0.63.0 — 2026-12-26
 
 ### Security
