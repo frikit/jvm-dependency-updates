@@ -71,7 +71,7 @@ var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
 // kotlinRepositoryID is the maven_repository_id in the options of
 // @file:Repository, "" without one: the ID that Kotlin looks up in
 // settings.xml, as written, also when it starts with $ (observed with 2.5.0)
-// (#245).
+// (#245). A line break or tab in it becomes a blank, as jvmup prints the ID.
 func kotlinRepositoryID(a annotation) string {
 	raw, _ := a.raw("options")
 	list, ok := kotlinStrings(raw)
@@ -79,7 +79,7 @@ func kotlinRepositoryID(a annotation) string {
 		return ""
 	}
 	options, _ := kotlinOptions(list)
-	return options["maven_repository_id"]
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(options["maven_repository_id"])
 }
 
 // kotlinLoginOf reads the login in the options of @file:Repository as

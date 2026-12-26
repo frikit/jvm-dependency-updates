@@ -150,6 +150,7 @@ func TestKotlinRepositoryID(t *testing.T) {
 		{repo(`"maven_repository_id=corp"`), []string{"corp"}},
 		{repo(`"foo=bar maven_repository_id=a/b:c"`), []string{"a/b:c"}},
 		{repo(`"maven_repository_id=\$NAME"`), []string{"$NAME"}},
+		{repo(`"maven_repository_id=a\\nError:\\ b\\tc"`), []string{"a Error: b c"}},
 		{repo(`"maven_repository_id=corp"`) + repo(`"maven_repository_id=other"`) + repo(`"foo=bar"`) + repo(`"maven_repository_id=corp"`), []string{"corp", "other", "repo.example"}},
 		{repo(`"maven_repository_id=corp", "maven_repository_id=other"`), []string{"repo.example"}}, // Kotlin fails
 		{strings.Replace(repo(`"maven_repository_id=corp"`), url, "https://repo.maven.apache.org/maven2/", 1), []string{"corp"}},
