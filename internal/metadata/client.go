@@ -1539,6 +1539,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		sc = c.settings.scope(repo.ID)
 	}
 	sc.scalafmt = repo.Client == model.ClientScalafmtDynamic
+	sc.urlLogin = hasUserinfo
 	cred, note := c.settings.repoCredentials(repo, sc, u, declared)
 	// The build tool fails every request to the repository before it sends
 	// anything (model.Credential's Fails): so does jvmup.
@@ -1558,10 +1559,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// 3.9.0, 3.9.9, 3.9.16, 3.10.3 and 4.0.0-alpha-2 to rc-7 over Wagon and
 	// the native transport, the Clojure CLI and JBang) (#233).
 	serverHeaders := w.serverHeaders && len(cred.headers) > 0
-	// Nor does an sbt credentials file, which only sbt reads, take the place
-	// of the URL's (#249).
-	urls := !cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_") ||
-		c.settings.tool != "sbt" && strings.HasPrefix(cred.source, sbtFileSource)
+	urls := !cred.sends() || w.userinfoFirst && !strings.HasPrefix(cred.source, "JVMUP_REPO_")
 	if serverHeaders {
 		urls = !cred.headerAuthorization() && (urls || cred.Username == "")
 	}

@@ -658,7 +658,8 @@ files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
 for an environment variable, `buildroot`, `homedir`, `user`,
 `pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
 and of the value's own section. A placeholder in a value that replaces one
-is replaced in turn, also in an environment variable's value; the options
+is replaced in turn; jvmup does so in an environment variable's value too,
+which was not compared with a run of Pants. The options
 that `PANTS_*` variables set are taken literally. A
 placeholder without a value, in any section, also inside nested arrays
 and the tables of an array, stops Pants before it
@@ -668,7 +669,9 @@ dependency is unchecked with Pants' reason; so do placeholders that lead
 back to one another, on which Pants recurses without end. jvmup expands
 at most 63 rounds and 1 MiB per value, and writes at most 8 MiB for all
 the values of a file (array items included), and skips a value past that
-with a warning, as Pants would expand it. A value `@path` (relative to the build root; `@?path` when the
+with a warning, although Pants would expand it. These limits are jvmup's
+own and were not compared with a run of Pants. A value `@path` (relative to
+the build root; `@?path` when the
 file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;

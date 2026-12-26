@@ -6,6 +6,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.2 — 2026-12-26
+
+### Fixed
+
+- With only one of `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` set, and a login in
+  the repository's URL, jvmup no longer joins that variable with the other half of a
+  login in an sbt credentials file, when the tool is not sbt (#253).
+- Docs: the example of a failing repository names the number of attempts, as jvmup
+  prints it, and the page on Pants says what was not compared with Pants (#254).
+
 ## 0.63.1 — 2026-12-26
 
 ### Fixed
@@ -20,8 +30,9 @@ change behaviour.
   - a `~/.netrc` entry that Bazel's resolvers read.
 - Maven's rc files: a line with very many open blocks is read faster, in 1 s
   instead of 10 for 50,000 of them (#250).
-- Every page was checked against the code, and what was out of date, incomplete
-  or contradictory is corrected: the platforms, what jvmup runs and reads
+- The docs were compared with the code, and what was found out of date, incomplete
+  or contradictory is corrected (what a build tool itself does was not checked
+  again): the platforms, what jvmup runs and reads
   (`SECURITY.md`), Gradle credentials set in the build script, an example for
   `COURSIER_CREDENTIALS` that older coursier versions ignored, and Buck2's
   `maven_repo`, among about 60 passages (#251).
