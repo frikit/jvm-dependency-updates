@@ -187,6 +187,13 @@ user=reader
 password=secret
 ```
 
+Only sbt reads these files itself; jvmup uses them for other builds too. For
+a build that resolves with coursier, an entry of source 3 that coursier can
+use for the repository's URL goes instead, after the repository asks for a
+login. That holds for an entry with a realm too: when the repository names
+another realm, no login goes, as in the build. Up to jvmup 0.63.0 the entry
+of the sbt file went instead of coursier's.
+
 ### 3. Coursier credentials
 
 Mill, scala-cli, bleep, Pants and Bazel's coursier resolver download
