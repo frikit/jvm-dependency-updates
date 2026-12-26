@@ -6,6 +6,42 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.0 — 2026-12-26
+
+### Security
+
+- Kotlin scripts: comments nest, as in Kotlin. With a commented-out login that
+  held a comment itself, jvmup sent that login to the repository, not the real
+  one (#245).
+- Kotlin scripts: the warning about a password in the `options` of
+  `@file:Repository` that starts with `$` and names no set variable no longer
+  shows the text, which may be the password itself (#245).
+
+### Added
+
+- Kotlin scripts: `maven_repository_id` in the `options` of `@file:Repository`
+  is the ID of the repository's server and mirror in `settings.xml`, as in Kotlin
+  2.5.0 (#245).
+
+### Changed
+
+- Kotlin scripts: a repository with a `maven_repository_id` has that ID in jvmup
+  too. If you set its login with `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD`, use
+  the new ID: `JVMUP_REPO_CORP_...` for `maven_repository_id=corp`, no longer the
+  host's (#245).
+
+### Fixed
+
+- Kotlin scripts: a repository whose URL has a blank or a line break before it
+  is looked up. jvmup took it for a local folder, without a warning. As in
+  Kotlin, no `settings.xml` server is used for a URL with a blank before or after
+  it, unless the script gives an ID (#245).
+- Kotlin scripts: a warning when jvmup cannot read the URL of a
+  `@file:Repository` (#245).
+- Maven's rc files: a warning said that a line was in a function when it was in
+  the `{ }` group around one written `name(){`, or after it. It now says so. What
+  jvmup masks and which files get a warning stay the same (#247).
+
 ## 0.62.0 — 2026-12-25
 
 ### Security
