@@ -830,9 +830,36 @@ func closeShellBlock(blocks []string, w string) []string {
 // shellPrefixWords are reserved words after which a command starts.
 var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true, "do": true, "!": true, "if": true, "while": true, "until": true, "{": true, "(": true}
 
-// shellJoinedWhy is why a line in the body of a function written name(){ leaves
-// the file unknown.
-const shellJoinedWhy = "in a function, which may not run"
+// shellJoinedWhy is why a line that jvmup may take for one in the body of a
+// function written name(){ leaves the file unknown. lines are those up to it:
+// jvmup takes the } of such a function in a { } for that of the { }, so the
+// line may be after the function, still in the { } (#247).
+func shellJoinedWhy(lines []string) string {
+	var blocks []string
+	var bodies []bool
+	for _, line := range lines {
+		function := false
+		for _, w := range shellCommandWords(strings.ReplaceAll(line, "(){", "() {")) {
+			switch d := shellBlockWords[w]; {
+			case w == "()":
+				function = true
+			case d > 0:
+				blocks, bodies = append(blocks, w), append(bodies, function && (w == "{" || w == "("))
+				function = false
+			case d < 0:
+				blocks = closeShellBlock(blocks, w)
+				bodies = bodies[:len(blocks)]
+			}
+		}
+	}
+	switch {
+	case slices.Contains(bodies, true):
+		return "in a function, which may not run"
+	case len(blocks) > 0:
+		return "in a condition, loop, subshell or { } group, which may not run"
+	}
+	return "after a function whose end jvmup may misplace"
+}
 
 // shellJoinedBraces reads a line with a function written name(){: ends are the }
 // on it that end what an earlier line opened, and open the { it leaves open,
@@ -1190,6 +1217,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 	// run.
 	loose := 0
 	var joined []int
+	// read are the lines read so far, without those of here-documents.
+	var read []string
 	// openedAt is the line that opened the outermost block still open.
 	openedAt := 0
 	// misread is set after a quote that does not end: jvmup no longer knows
@@ -1227,6 +1256,7 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			continue
 		}
 		heredocs = shellHeredocs(line)
+		read = append(read, line)
 		wasOpen := open || isTail
 		open = open || shellOpenAtEnd(line)
 		if rc.tool == "" && !stopped && len(heredocs) == 0 {
@@ -1260,8 +1290,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 				// reads them in their place, for Maven's rc files, whose
 				// scripts were checked (#177).
 				ended := rc.ended
-				if len(joined) > 0 {
-					lost(i+1, shellJoinedWhy)
+				if len(joined) > 0 && !isLost {
+					lost(i+1, shellJoinedWhy(read))
 				}
 				if file == "" || readSourced(rc, display, file, lookup) {
 					if wasOpen {
@@ -1457,8 +1487,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 					doubts = append(doubts, "a "+w+" that may not run")
 				} else {
 					stopped = true
-					if len(joined) > 0 {
-						lost(i+1, shellJoinedWhy)
+					if len(joined) > 0 && !isLost {
+						lost(i+1, shellJoinedWhy(read))
 					}
 					// exit, and exec of a command, end the mvn script: also
 					// a file that sources this one, and the rc files after
@@ -1566,8 +1596,8 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 			rc.recordSecrets(rcSet{where: where, text: line, at: rc.rcValues(line), unreached: true}, shellMaybeSet(line), before, indirect)
 			continue
 		}
-		if len(joined) > 0 && len(assigns)+len(exports) > 0 {
-			lost(i+1, shellJoinedWhy)
+		if len(joined) > 0 && !isLost && len(assigns)+len(exports) > 0 {
+			lost(i+1, shellJoinedWhy(read))
 		}
 		// A value made from a variable jvmup may not know is not known
 		// either; one made from a variable a line that may set any (a
