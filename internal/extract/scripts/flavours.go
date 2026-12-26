@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -427,15 +428,24 @@ func (s *script) kotlin() error {
 	urlRepos := false
 	for _, a := range anns {
 		var login kotlinLogin
-		if a.name == "Repository" && s.logins != nil {
-			login = kotlinLoginOf(a)
+		id := ""
+		if a.name == "Repository" {
+			id = kotlinRepositoryID(a)
+			if s.logins != nil {
+				login = kotlinLoginOf(a)
+			}
 		}
 		for _, l := range a.positional("artifactsCoordinates", "repositoriesCoordinates") {
 			if a.name == "Repository" {
 				// MavenDependenciesResolver accepts anything java.net.URL
 				// parses; any such repository replaces Maven Central.
+				written := l.value
+				l.value = strings.TrimFunc(written, func(r rune) bool { return r <= ' ' }) // as java.net.URL does (#245)
 				u, err := url.Parse(l.value)
 				if err != nil || u.Scheme == "" || len(u.Scheme) == 1 {
+					if strings.Contains(l.value, "://") {
+						s.warn(a.line, "jvmup cannot read the URL of this @file:Repository and does not ask it")
+					}
 					continue // a local directory, for the file-system resolver
 				}
 				urlRepos = true
@@ -443,13 +453,22 @@ func (s *script) kotlin() error {
 				// Its resolver sends the user and password written into the
 				// URL, as JBang's does (jbangRepo; observed with 2.5.0) (#240).
 				_, _, _, hasUserinfo := redact.SplitUserinfo(strings.TrimSpace(l.value))
-				if r, err := repositoryAs("", l.value, !hasUserinfo && login == kotlinLogin{}); err == nil && !l.template {
+				login := login
+				if r, err := repositoryAs("", l.value, !hasUserinfo && id == "" && login == kotlinLogin{}); err == nil && !l.template {
+					if id != "" {
+						r.ID = id
+					} else if l.value != written && !hasUserinfo && login == (kotlinLogin{}) && r != model.MavenCentral {
+						login.noServer = true
+					}
 					if login.why != "" {
 						s.warn(a.line, "repository %s: %s%s", redact.URL(r.URL), noKotlinLogin, login.why)
 					}
 					s.logins.give(&r, login)
 					r.URL = extract.WithUserinfo(r.URL, l.value)
-					s.addRepo(r)
+					// The same URL with another ID is another lookup.
+					if !slices.ContainsFunc(s.repos, func(have model.Repository) bool { return have.ID == r.ID && sameRepository(have, r) }) {
+						s.repos = append(s.repos, r)
+					}
 				} else if redact.Refused(err) {
 					s.warn(a.line, "%v", err)
 				} else if u.Scheme != "file" {

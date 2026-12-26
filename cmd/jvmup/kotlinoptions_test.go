@@ -37,11 +37,11 @@ func TestKotlinScriptOptions(t *testing.T) {
 		{"a login", login, false, false, "own:option-pass", "credentials from the options of its @file:Repository were rejected"},
 		{"a variable", `["username=own", "password=\$REPO_PASSWORD"]`, false, false, "own:variable-pass", "were rejected"},
 		{"a username", `["username=own"]`, false, false, "own:null", "were rejected"},
-		{"a variable that is not set", `["username=own", "password=\$NOT_SET"]`, false, false, "", "environment variable NOT_SET for the password is not set; set JVMUP_REPO_"},
+		{"a variable that is not set", `["username=own", "password=\$NOT_SET"]`, false, false, "", "the environment variable for the password is not set; set JVMUP_REPO_"},
 		{"a password", `["password=option-pass"]`, false, false, "", "they have no username; set JVMUP_REPO_"},
 		{"no login", `["foo=bar"]`, false, false, "srv:server-pass", "settings.xml server"},
 		{"a login in the URL", login, true, false, "url:url-pass", "were rejected"},
-		{"a variable that is not set, a login in the URL", `["username=own", "password=\$NOT_SET"]`, true, false, "", "environment variable NOT_SET for the password is not set"},
+		{"a variable that is not set, a login in the URL", `["username=own", "password=\$NOT_SET"]`, true, false, "", "the environment variable for the password is not set"},
 		{"a password, a login in the URL", `["password=option-pass"]`, true, false, "", "they have no username"},
 		{"JVMUP_REPO_", `["password=option-pass"]`, false, true, "env:jvmup-pass", "JVMUP_REPO_"},
 	} {

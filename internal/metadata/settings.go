@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
@@ -1277,7 +1278,8 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// password are held back (note says why).
 	withheld := false
 	serverID, kotlinScript := id, repo.Client == model.ClientKotlinScript
-	if kotlinScript && declared {
+	if kotlinScript && declared && (id == extract.HostID(u) || id == model.MavenCentral.ID) {
+		// Without a maven_repository_id in the script, which goes as the ID (#245).
 		if k := kotlinRepositoryID(repo.URL); slices.ContainsFunc(s.Servers, func(v server) bool { return v.ID == k }) {
 			serverID = k
 		}
