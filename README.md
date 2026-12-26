@@ -28,7 +28,7 @@ project (sbt build)
   Tested with sbt 1.9.9, 1.11.7, 1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.2.5,
   3.5.4, 3.6.0, 3.6.2, 3.6.3, 3.8.8, 3.9.15, 3.10.2 and 3.10.3 (3.2.5 is the
   oldest Maven jvmup runs), Gradle
-  8.5, 9.8.1 and 9.9.3.
+  8.5, 8.10.1, 8.14.4, 9.0.0, 9.9.3 and 9.9.4.
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
   Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen,
   Clojure CLI, Ant with Ivy or Maven Resolver, scala-cli, JBang, Kotlin and
@@ -72,7 +72,7 @@ build ──(exporter: runs the build tool once)──▶ JSON model ──(nati
 ```
 
 Exporters ask the build tool what is declared (an injected sbt AutoPlugin,
-`mill show` and a Mill plugin loaded with `--import`, Maven's effective POM,
+`mill showNamed` and a Mill plugin loaded with `--import`, Maven's effective POM,
 a Gradle init script) and never resolve
 dependencies. The Go core fetches `maven-metadata.xml` concurrently from the
 declared repositories and applies the version rules. See
@@ -88,12 +88,14 @@ Prefer a task inside your build tool? Plugins and drop-in files for
 |---|---|
 | [Getting started](docs/getting-started.md) | install, first run, reading the report |
 | [Usage](docs/usage.md) | commands, flags, output formats, exit codes |
+| [Supported builds](docs/supported-builds.md) | what jvmup reads for each build tool, defaults and limits |
 | [Version rules](docs/version-rules.md) | what counts as an update; statuses |
 | [Repositories and credentials](docs/repositories-and-credentials.md) | private repositories, mirrors, failures |
 | [Build-tool plugins](docs/integration/build-tool-plugins.md) | sbt, Gradle, Maven, Mill |
 | [CI](docs/integration/ci.md) | GitHub Actions, GitLab CI |
 | [The dependency model](docs/integration/model.md) | JSON contract for other tools |
 | [Troubleshooting](docs/troubleshooting.md) | common errors |
+| [Compatibility](docs/compatibility.md) | what stays stable across 1.x releases |
 | [Architecture](docs/architecture.md) | design, invariants, packages |
 | [Comparison](docs/comparison.md) | other update checkers, side-by-side runs, gaps |
 | [JVM build tools](docs/jvm-build-tools.md) | every JVM build tool, how it declares dependencies, which jvmup could support next |
@@ -137,7 +139,8 @@ Prefer a task inside your build tool? Plugins and drop-in files for
   * the tokens bleep gets from `gh`, `gcloud` or `glab` for its `github://`,
     `artifactregistry://` and `gitlab://` resolvers;
   * Gradle AWS credentials, credentials of sbt before 1.3, passwords in
-    Maven 4's encryption format and scala-cli `config.json` credentials;
+    Maven 4's encryption format and scala-cli `config.json` credentials
+    whose user or password is a `command:`;
   * with `--model`, anything but the files and variables jvmup reads.
 * Maven: only profiles active in the export run are reported (activated by
   JDK, OS, property, file, `.mvn/maven.config` or `settings.xml`, as Maven

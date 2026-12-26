@@ -43,7 +43,7 @@ A stable version is never offered a pre-release unless you pass
 * `alpha`, `beta`, `milestone`, `M<n>`, `rc`, `cr`, `snapshot`, `snap`
   (ScalaTest's `-SNAP4`), `preview`, `pre`, `eap`, `canary`, `dev`, `ea`,
   `nightly`, `incubating`;
-* `a<n>` / `b<n>` directly after a number (`1.0a1`);
+* `a<n>` / `b<n>` anywhere after the version's first number (`1.0a1`, `3.0.1-b12`);
 * git-describe builds such as `1.2.3-4-gabc1234`.
 
 A current pre-release is offered later pre-releases and its own release
@@ -110,16 +110,18 @@ order:
    `changelist` and `sha1`. Their values are those `mvn -v` shows exactly
    when `jvmup` ran it (`os.name` only on macOS and Linux, `os.version`
    only without letters, as `mvn -v` prints them in lower case; the
-   specification and class versions follow from a Java version of 9 or
-   later: 21 is `21` and `65.0`), or, when the Maven wrapper names the
+   specification and class versions follow from the Java version: 21 is
+   `21` and `65.0`), or, when the Maven wrapper names the
    version and `mvn -v` did not run, that version and the Java version of
    `JAVA_HOME`'s `release` file (no `java.vendor` then). The runtime, VM
    and vendor versions come from the `release` file of the JDK `mvn -v`
    showed (`JAVA_RUNTIME_VERSION`, `JVM_VERSION`, `IMPLEMENTOR_VERSION`),
    when its `JAVA_VERSION` is that Java version. Then come the `-D` options
    of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-   `.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`, `.mvn/maven.config` and
-   `MAVEN_ARGS`, a later one winning, as the JVM and Maven apply them (the
+   `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `_JAVA_OPTIONS`,
+   `.mvn/maven.config` and `MAVEN_ARGS`, a later one winning, as the JVM and
+   Maven apply them (but Maven 4's scripts put `.mvn/jvm.config` after
+   `MAVEN_OPTS`; the
    JVM keeps its own `java.version`, `java.vendor`, runtime, VM, vendor,
    specification and class versions over a `-D` option it starts with);
 5. the unprefixed `groupId`, `artifactId`, `version`, `packaging` and
@@ -150,7 +152,8 @@ otherwise put a secret from your environment into the report.
 `jvmup` runs Maven itself, so `-D` options typed on your own `mvn` command
 line (also with [the Maven plugin](../plugins/README.md)'s `updates` goal)
 are not seen: put them in `.mvn/maven.config`, or in `MAVEN_ARGS` with Maven
-3.9 and later. `.mvn/maven.config` and `.mvn/jvm.config` are those of the
+3.9 and later (in `MAVEN_CONFIG` when a JAR-based Maven wrapper runs the
+build, which does not read `MAVEN_ARGS`). `.mvn/maven.config` and `.mvn/jvm.config` are those of the
 folder Maven takes as the project's base, the nearest one up from the build
 with a `.mvn` folder, as for a module of a larger build
 ([how `.mvn/maven.config` is read](repositories-and-credentials.md#how-mvnmavenconfig-is-read)).
@@ -240,16 +243,24 @@ hold.
 
 * **Maven**: `<activeByDefault>` when no other profile of that POM is
   active; `<jdk>` against the build's Java version (a prefix such as `21`,
-  a range, `!` to negate); `<os>` against the system `jvmup` runs on (Maven
-  runs there too; an `<os>` with no `name`, `family`, `arch` or `version`
-  never holds, so neither does its profile); `<property>` against the system properties above and
-  the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (with Maven 3.9
+  a range, `!` to negate); `<os>` against the `os.name`, `os.arch` and
+  `os.version` above, those of the system `jvmup` and Maven run on (a
+  condition on one that is not known, as `os.name` on Windows, is not
+  decided, and neither is a `version` with Maven 4 or one that starts with
+  `regex:`; an `<os>` with no `name`, `family`, `arch` or `version`
+  never holds, so neither does its profile); `<property>` against the system properties above,
+  also when a `-D` option of `.mvn/maven.config` or `MAVEN_ARGS` sets them; a `-D` option of
+  another name, whose value `jvmup` does not take, and another name the JVM or Maven may set
+  on its own (`java.*`, `os.*`, `user.*`, `maven.*` and the like) are not decided (with Maven 3.9
   and 4, `packaging` is the packaging of the requested POM, also in its
   parents' profiles, `jar` when it declares none, whatever `-Dpackaging`
   says; Maven 3.10 sets no `packaging`), and with Maven 4 also against the POM's own and inherited
-  properties. `env.NAME` is the environment variable `NAME`: one exported
-  empty is set, so `<value>!</value>` does not hold for it; one an rc
-  file may change in a way `jvmup` cannot follow is not decided. A `<file>`
+  properties. `env.NAME` is the environment variable `NAME`, whose value
+  `jvmup` never takes: a condition on it is decided only when the variable
+  is not set or is exported empty (one exported empty is set, so
+  `<value>!</value>` does not hold for it); one that has a value, one an rc
+  file may change in a way `jvmup` cannot follow, and any `env.` name on
+  Windows are not decided. A `<file>`
   condition never holds with Maven 3.10 and later; with older versions it
   is not decided.
 * **Bazel's `maven` resolver** (rules_jvm_external 6.1 and later): Maven
@@ -264,7 +275,9 @@ hold.
   and `<os>` against the Java version and system `jvmup` cannot know for
   coursier, so not decided; `<property>` against the POM's coordinates
   (`project.version` and the like) and its own and inherited properties,
-  never a system property. A `<file>` condition never holds.
+  never a system property. A `<file>` condition is not read: a profile with
+  no other condition is not active, and one with other conditions is decided
+  by those alone.
 * **Gradle**: a profile whose `<property>` name starts with `!`, which is
   always active, and, when there is none, those with `<activeByDefault>`
   (one with both counts as active by default only). Gradle ignores the
@@ -349,7 +362,7 @@ com.softwaremill.sttp.client4:core  4.0.15  -> 4.0.27  -> 4.1.6 (needs Scala 3.9
 * **Scala 3**: a library built with a later minor version (3.9.0 for a 3.3.x
   build) is labelled with every build tool: the compiler cannot read its
   TASTy. A later patch version (3.3.8 for 3.3.7) compiles with sbt 1.x and
-  is not labelled, except with sbt 2.1.0 and later, which refuse a
+  is not labelled, except with sbt 2.1.0 (from 2.1.0-M1) and later, which refuse a
   `scala3-library` newer than `scalaVersion` (a later patch of
   `scala-library` 3.x alone is not checked by sbt and not labelled). A
   Scala version without a minor, such as scala-cli's `3` or `3.nightly`, is
@@ -366,8 +379,9 @@ com.softwaremill.sttp.client4:core  4.0.15  -> 4.0.27  -> 4.1.6 (needs Scala 3.9
   version in another column. Older versions in the same column that the
   build's Scala can use are not looked for.
 * In a [cross-built module](#cross-built-scala-modules) each artifact is
-  compared with the Scala version that uses it, so `cats-core` on 2.13.12 and
-  3.3.7 can read `2.13.0 (needs Scala 2.13.18, 3.9.0)`. A `_3` artifact that
+  compared with the Scala version that uses it, so a row on 2.13.12 and 3.3.7
+  can read `2.13.0 (needs Scala 2.13.18, 3.9.0)` when its `_2.13` artifact was
+  built with 2.13.18 and its `_3` artifact with 3.9.0. A `_3` artifact that
   a Scala 2.13 build also uses (`for2_13Use3`) is compared with the Scala 3
   build's version.
 * Only the POM's own `<dependencies>` count, outside test scope; a

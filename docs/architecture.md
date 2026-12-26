@@ -75,6 +75,15 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/extract/mill` | Mill exporter (Mill 1.0 or later; 1.4.1 tested) |
 | `internal/extract/maven` | Maven exporter (effective POM matched to raw POMs) |
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
+| `internal/extract/{bazel,pants,please,buck2}` | static readers of Starlark build files; shared helpers in `internal/extract/buildfiles` |
+| `internal/extract/{amper,bleep}` | static readers of the Kotlin Toolchain's and bleep's YAML files |
+| `internal/extract/{leiningen,clojure}` | static readers of `project.clj` and `deps.edn` |
+| `internal/extract/{jeka,bld,ant,scalacli,scripts}` | static readers of JeKa, bld, Ant with Ivy or Maven Resolver, scala-cli, and JBang, Kotlin and Groovy scripts |
+| `internal/extract/extracttest` | helpers for the exporters' integration tests |
+| `internal/edn`, `internal/starlark`, `internal/yamlite` | parsers for EDN and Clojure source, a Starlark subset and a YAML subset; none evaluates code |
+| `internal/javaprops` | reader of the `java.util.Properties` format of settings and credentials files |
+| `internal/netrc` | `.netrc` reader, the two ways Bazel's Maven rules read one |
+| `internal/testcache` | test support: a coursier cache of the tests' own, no daemons left behind, cleanup at exit |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
 | `internal/version` | Maven `ComparableVersion` ordering, pre-releases, flavours, patch/minor/major classification, dynamic selectors |
 | `internal/check` | model → results; repository routing and content filters, coordinate filters, error grouping, cross-built Scala modules |
@@ -442,14 +451,15 @@ what their build files read by name.
 * Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
   "not in this repository"; other HTTP errors, timeouts and network failures
   are errors that are reported per repository. One exception: for a Bazel
-  build that jvmup reads itself, whose rules_jvm_external is known to be 7.1
+  build whose rules_jvm_external is known to be 7.1
   or later and uses its maven resolver, a 403, a 429, the last 3xx of a
   redirect chain and most other statuses also count as "not in this
   repository", with a warning, as they do for that resolver. A 500, 502,
-  503, 504 or 407 stays an error, and so do most 401s: only one whose
-  challenges are all other than Basic, or that asks for Basic when no
-  credentials were sent and `~/.netrc` has no entry for the host, counts as
-  "not in this repository"
+  503, 504 or 407 stays an error, and so do most 401s, one without a
+  challenge too. Only two count as "not in this repository": one that offers
+  challenges, none of them Basic, and one that asks for Basic when no
+  credentials were sent, `~/.netrc` has no entry for the host and jvmup held
+  none back
   ([retries](repositories-and-credentials.md#retries)). For a build that resolves
   with coursier (sbt, Mill, scala-cli, bleep, Pants, Bazel), an HTTP error
   or a network failure is asked again as the coursier of that tool's

@@ -12,7 +12,7 @@ labels: bug
 
 **Build**
 
-- Build tool and version (sbt / Mill / Maven / Gradle):
+- Build tool and version (sbt, Mill, Maven, Gradle, Bazel, ...; `jvmup --help` lists them):
 - `jvmup version`:
 - OS:
 

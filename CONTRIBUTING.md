@@ -11,7 +11,7 @@ lists the invariants every change must keep.
 |---|---|
 | Go 1.27 (see `go.mod`) | everything |
 | JDK 21 | integration tests, plugins |
-| sbt launcher, Mill 1.4.1, Maven (3.9.15 and 3.10.2 tested), Gradle (8.5 and 9.x tested) | integration tests and plugin builds of that tool |
+| sbt launcher, Mill 1.4.1, Maven and Gradle (the [README](README.md) lists the tested versions) | integration tests and plugin builds of that tool |
 
 ```sh
 git clone https://github.com/frikit/jvm-dependency-updates.git
@@ -33,6 +33,11 @@ internal/metadata/         repository client (metadata, listings, credentials, m
 internal/version/          version ordering and classification
 internal/check/            model -> results
 internal/report/           text, JSON, Markdown output (golden files in testdata/)
+internal/redact/           removes credentials from URLs and text
+internal/edn/, internal/starlark/, internal/yamlite/   parsers for the file-based exporters
+internal/javaprops/, internal/netrc/                   readers of .properties and .netrc files
+internal/testcache/        test support: caches, daemons and cleanup of the integration tests
+scripts/                   helpers for CI, docs and releases
 plugins/<tool>/            build-tool plugins (separate builds) and drop-ins
 testdata/<tool>-<case>/    small real builds used by integration tests
 docs/                      user and design documentation
@@ -182,7 +187,11 @@ mvn -f plugins/maven/pom.xml verify
 (cd plugins/mill && ./test.sh)
 ```
 
-CI runs all of the above on pushes to `main` and on pull requests.
+CI runs all of the above on pushes to `main` and on pull requests. On Linux
+it runs the unit tests through `scripts/coverage.sh`, which fails when a
+package's statement coverage drops below its floor, and for the Mill plugin
+`scripts/build-mill-plugin.sh --check`, which fails when the embedded
+plugin jar does not match its source.
 
 ## Making a change
 
@@ -229,9 +238,10 @@ CI runs all of the above on pushes to `main` and on pull requests.
 ### Adding or changing a plugin
 
 Plugins only run the binary and map its exit code; keep checking logic out
-of them. Each plugin keeps a drop-in variant in `plugins/<tool>/drop-in/`
-and a test that uses a stub binary to cover exit codes 0, 1, 2 and 3, the
-arguments and the working directory.
+of them. The sbt, Gradle and Mill plugins keep a drop-in variant in
+`plugins/<tool>/drop-in/`; Maven has an exec-maven-plugin recipe in its
+README instead. Each plugin has a test that uses a stub binary to cover
+exit codes 0, 1, 2 and 3, the arguments and the working directory.
 
 ## Style
 
@@ -261,8 +271,9 @@ arguments and the working directory.
 3. Tag and push: `git tag -a vX.Y.Z -m vX.Y.Z && git push origin vX.Y.Z`.
 4. The [release workflow](.github/workflows/release.yml) then runs six
    jobs:
-   * **build**: takes the release notes from the CHANGELOG section (it fails
-     if there is none), runs the tests, builds binaries for macOS,
+   * **build**: takes the release notes from the CHANGELOG section with
+     `scripts/changelog-section.sh` (it fails if there is none), runs the
+     tests, builds binaries for macOS,
      Linux and Windows (amd64, arm64) with the version from the tag, checks
      one of them, and publishes the GitHub release with the archives and
      `checksums.txt`;
