@@ -19,6 +19,9 @@ type kotlinLogin struct {
 	// why says why the options give no login that can be sent, never with a
 	// value.
 	why string
+	// noServer is set for a repository without a login whose settings.xml
+	// server Kotlin does not find. The script runs, so only a 401 says so.
+	noServer bool
 }
 
 // noKotlinLogin comes before a kotlinLogin's why.
@@ -50,7 +53,10 @@ func (k *kotlinLogins) give(r *model.Repository, login kotlinLogin) {
 	if u, err := url.Parse(r.URL); err == nil {
 		c.Host = strings.ToLower(u.Host)
 	}
-	if login.why != "" {
+	switch {
+	case login.noServer:
+		c.Unsent, c.Source = true, "no credentials sent: Kotlin finds no settings.xml server for a URL with a blank before or after it"
+	case login.why != "":
 		c.Unsent, c.Source = true, noKotlinLogin+login.why
 	}
 	if !slices.ContainsFunc(k.credentials, c.Equal) {
@@ -58,9 +64,23 @@ func (k *kotlinLogins) give(r *model.Repository, login kotlinLogin) {
 	}
 }
 
-// envName is a variable name that cannot be mistaken for a password
-// written with a leading $.
+// envName is a variable name that cannot be mistaken for a word written with a
+// leading $.
 var envName = regexp.MustCompile(`^[A-Z_][A-Z0-9_]*$`)
+
+// kotlinRepositoryID is the maven_repository_id in the options of
+// @file:Repository, "" without one: the ID that Kotlin looks up in
+// settings.xml, as written, also when it starts with $ (observed with 2.5.0)
+// (#245). A line break or tab in it becomes a blank, as jvmup prints the ID.
+func kotlinRepositoryID(a annotation) string {
+	raw, _ := a.raw("options")
+	list, ok := kotlinStrings(raw)
+	if !ok {
+		return ""
+	}
+	options, _ := kotlinOptions(list)
+	return strings.NewReplacer("\n", " ", "\t", " ").Replace(options["maven_repository_id"])
+}
 
 // kotlinLoginOf reads the login in the options of @file:Repository as
 // MavenDependenciesResolver does (observed with Kotlin 2.5.0): a value that
@@ -87,7 +107,8 @@ func kotlinLoginOf(a annotation) kotlinLogin {
 		}
 		value := os.Getenv(variable)
 		if value == "" {
-			if !envName.MatchString(variable) {
+			// Kotlin refuses it; the text may be the password itself (#245).
+			if name == "password" || name == "key_passphrase" || !envName.MatchString(variable) {
 				return kotlinLogin{why: "the environment variable for the " + name + " is not set"}
 			}
 			return kotlinLogin{why: "environment variable " + variable + " for the " + name + " is not set"}

@@ -46,10 +46,13 @@ func TestKotlinOptions(t *testing.T) {
 		{`["username=own", """password=${'$'}OWNPASS"""]`, "own", "ownpass", ""},
 		{`["username=own", $$"password=$OWNPASS"]`, "own", "ownpass", ""},
 		{`["username=own", $$"""password=$OWNPASS"""]`, "own", "ownpass", ""},
-		{`["username=own", "password=\$NOTSET"]`, "", "", "environment variable NOTSET for the password is not set"},
+		{`["username=own", "password=\$NOTSET"]`, "", "", "the environment variable for the password is not set"},
 		{`["username=\$EMPTY", "password=ownpass"]`, "", "", "environment variable EMPTY for the username is not set"},
 		{`["username=own", "password=ownpass", "key_file=\$NOTSET"]`, "", "", "environment variable NOTSET for the key_file is not set"},
-		// It may be a password with a dollar sign.
+		{`["username=\$notAvariable", "password=ownpass"]`, "", "", "the environment variable for the username is not set"},
+		{`["username=own", "password=ownpass", "key_file=/x", "key_passphrase=\$SECRETNAME9"]`, "", "", "the environment variable for the key_passphrase is not set"},
+		// It may be a password with a dollar sign (#245).
+		{`["username=own", "password=\$SECRETNAME9"]`, "", "", "the environment variable for the password is not set"},
 		{`["username=own", "password=\$notAvariable"]`, "", "", "the environment variable for the password is not set"},
 		// Kotlin fails, or sends nothing.
 		{`["password=ownpass"]`, "", "", "no username"},
@@ -84,7 +87,7 @@ func TestKotlinOptions(t *testing.T) {
 			if got.user != tc.user || got.pass != tc.pass || (got.why == "") != (tc.why == "") || !strings.Contains(got.why, tc.why) {
 				t.Errorf("%+v", got)
 			}
-			if strings.Contains(got.why, "ownpass") || strings.Contains(got.why, "notAvariable") {
+			if strings.Contains(got.why, "ownpass") || strings.Contains(got.why, "notAvariable") || strings.Contains(got.why, "SECRETNAME9") {
 				t.Errorf("a value in %q", got.why)
 			}
 		})
@@ -106,6 +109,108 @@ func TestKotlinOptionsAfterComment(t *testing.T) {
 		}
 		if rs := module(t, p, "a.main.kts").Repositories; len(rs) != 1 || rs[0].URL != "https://repo.example/m2/" {
 			t.Errorf("%s: %+v", args, rs)
+		}
+	}
+}
+
+// Kotlin's comments nest (observed with 2.5.0); Java's and Groovy's do not
+// (#245).
+func TestKotlinNestedComments(t *testing.T) {
+	const at, own, dep = "@file:Repository(\"https://repo.example/m2/\"", `options = ["username=own", "password=ownpass"])`, "\n@file:DependsOn(\"com.example:lib:1\")\n"
+	for _, src := range []string{
+		at + ",\n  /* old /* reader */ options = [\"username=old\", \"password=x\"], */\n  " + own,
+		at + ", options = [/* a /* b */ \"username=old\", */ \"username=own\", \"password=ownpass\"])",
+		"/* off /* x */ " + at + ", options = [\"username=old\", \"password=x\"]) */\n" + at + ", " + own,
+		"/* a // /* b */ */\n/**/ /***/ /*/ */ /*/* */*/ /* \"/*\" */ */\n" + at + ", " + own,
+	} {
+		p := extractDir(t, map[string]string{"a.main.kts": src + dep})
+		if p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Username != "own" || p.Build.Credentials[0].Password != "ownpass" || len(p.Warnings) != 0 {
+			t.Errorf("%s: %+v, warnings %q", src, p.Build, p.Warnings)
+		}
+		if m := module(t, p, "a.main.kts"); len(m.Repositories) != 1 || len(m.Dependencies) != 1 {
+			t.Errorf("%s: %+v", src, m)
+		}
+	}
+	p := extractDir(t, map[string]string{"a.groovy": "/* a /* b */\n@Grab('com.example:lib:1')\nimport x\n"})
+	if m := module(t, p, "a.groovy"); len(m.Dependencies) != 1 {
+		t.Errorf("Groovy: %+v", m)
+	}
+}
+
+// maven_repository_id is the repository's ID, as written, also for jvmup export;
+// one URL with two IDs is two lookups (#245).
+func TestKotlinRepositoryID(t *testing.T) {
+	const url, dep = "https://repo.example/m2/", "\n@file:DependsOn(\"com.example:lib:1\")\n"
+	repo := func(options string) string { return "@file:Repository(\"" + url + "\", options = [" + options + "])\n" }
+	files, want := map[string]string{}, map[string][]string{}
+	for i, tc := range []struct {
+		src string
+		ids []string
+	}{
+		{repo(`"maven_repository_id=corp"`), []string{"corp"}},
+		{repo(`"foo=bar maven_repository_id=a/b:c"`), []string{"a/b:c"}},
+		{repo(`"maven_repository_id=\$NAME"`), []string{"$NAME"}},
+		{repo(`"maven_repository_id=a\\nError:\\ b\\tc"`), []string{"a Error: b c"}},
+		{repo(`"maven_repository_id=corp"`) + repo(`"maven_repository_id=other"`) + repo(`"foo=bar"`) + repo(`"maven_repository_id=corp"`), []string{"corp", "other", "repo.example"}},
+		{repo(`"maven_repository_id=corp", "maven_repository_id=other"`), []string{"repo.example"}}, // Kotlin fails
+		{strings.Replace(repo(`"maven_repository_id=corp"`), url, "https://repo.maven.apache.org/maven2/", 1), []string{"corp"}},
+	} {
+		name := string(rune('a'+i)) + ".main.kts"
+		files[name], want[name] = tc.src+dep, tc.ids
+	}
+	dir := t.TempDir()
+	write(t, dir, files)
+	for _, export := range []bool{false, true} {
+		p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{SkipBuildConfig: export})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for name, ids := range want {
+			var got []string
+			for _, r := range module(t, p, name).Repositories {
+				got = append(got, r.ID)
+			}
+			equal(t, name, got, ids)
+		}
+	}
+	// With a login, which goes to the repository of that ID.
+	p := extractDir(t, map[string]string{"a.main.kts": repo(`"maven_repository_id=corp", "username=own", "password=ownpass"`) + dep})
+	if c := p.Build.Credentials; len(c) != 1 || c[0].RepositoryID != "corp" || c[0].Username != "own" {
+		t.Errorf("%+v", c)
+	}
+}
+
+// java.net.URL leaves out blanks and control characters around a URL, no other
+// white space, and Kotlin then finds no settings.xml server for it (observed
+// with 2.5.0) (#245).
+func TestKotlinURLBlanks(t *testing.T) {
+	const own, dep = `, options = ["username=own", "password=ownpass"]`, "\n@file:DependsOn(\"com.example:lib:1\")\n"
+	for _, tc := range []struct{ url, options, id, why, warning string }{
+		{`" https://repo.example/m2/"`, own, "repo.example", "", ""},
+		{`"\thttps://repo.example/m2/\n"`, own, "repo.example", "", ""},
+		{`"\u0001https://repo.example/m2/"`, own, "repo.example", "", ""},
+		{"\"\"\"\n  https://repo.example/m2/\n\"\"\"", own, "repo.example", "", ""},
+		{`" https://repo.example/m2/"`, "", "repo.example", "Kotlin finds no settings.xml server", ""},
+		{`"https://repo.example/m2/ "`, "", "repo.example", "Kotlin finds no settings.xml server", ""},
+		{`" https://repo.example/m2/"`, `, options = ["maven_repository_id=corp"]`, "corp", "none", ""},
+		{`" https://repo.maven.apache.org/maven2/"`, "", "central", "none", ""},
+		{`"\u00a0https://reader:s3cret@repo.example/m2/"`, "", "central", "none", "jvmup cannot read the URL"},
+		{`" libs"`, "", "central", "none", ""},
+	} {
+		p := extractDir(t, map[string]string{"a.main.kts": "@file:Repository(" + tc.url + tc.options + ")" + dep})
+		if rs := module(t, p, "a.main.kts").Repositories; len(rs) != 1 || rs[0].ID != tc.id || strings.TrimSpace(rs[0].URL) != rs[0].URL {
+			t.Errorf("%s: %+v", tc.url, rs)
+		}
+		switch {
+		case tc.why == "none":
+			if p.Build != nil && len(p.Build.Credentials) != 0 {
+				t.Errorf("%s: %+v", tc.url, p.Build.Credentials)
+			}
+		case p.Build == nil || len(p.Build.Credentials) != 1 || p.Build.Credentials[0].Unsent != (tc.why != "") || tc.why != "" && !strings.Contains(p.Build.Credentials[0].Source, tc.why):
+			t.Errorf("%s: %+v", tc.url, p.Build)
+		}
+		if w := strings.Join(p.Warnings, " "); (w == "") != (tc.warning == "") || !strings.Contains(w, tc.warning) || strings.Contains(w, "s3cret") {
+			t.Errorf("%s: warnings %q", tc.url, p.Warnings)
 		}
 	}
 }
