@@ -78,7 +78,7 @@ dependencies. The Go core fetches `maven-metadata.xml` concurrently from the
 declared repositories and applies the version rules. See
 [architecture](docs/architecture.md).
 
-Prefer a task inside your build tool? Plugins and drop-in files for
+Prefer a task inside your build tool? Plugins, and drop-in files for all but Maven, for
 `sbt jvmupUpdates`, `gradle jvmupUpdates`, Maven and Mill are in
 [`plugins/`](plugins/) — see [build-tool plugins](docs/integration/build-tool-plugins.md).
 

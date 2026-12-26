@@ -249,13 +249,13 @@ hold.
   decided, and neither is a `version` with Maven 4 or one that starts with
   `regex:`; an `<os>` with no `name`, `family`, `arch` or `version`
   never holds, so neither does its profile); `<property>` against the system properties above,
-  also when a `-D` option of `.mvn/maven.config` or `MAVEN_ARGS` sets them; a `-D` option of
-  another name, whose value `jvmup` does not take, and another name the JVM or Maven may set
-  on its own (`java.*`, `os.*`, `user.*`, `maven.*` and the like) are not decided (with Maven 3.9
+  also when a `-D` option of `.mvn/maven.config` or `MAVEN_ARGS` sets them (with Maven 3.9
   and 4, `packaging` is the packaging of the requested POM, also in its
   parents' profiles, `jar` when it declares none, whatever `-Dpackaging`
   says; Maven 3.10 sets no `packaging`), and with Maven 4 also against the POM's own and inherited
-  properties. `env.NAME` is the environment variable `NAME`, whose value
+  properties. A `-D` option of another name, whose value `jvmup` does not take, and another
+  name the JVM or Maven may set on its own (`java.*`, `os.*`, `user.*`, `maven.*` and the
+  like) are not decided. `env.NAME` is the environment variable `NAME`, whose value
   `jvmup` never takes: a condition on it is decided only when the variable
   is not set or is exported empty (one exported empty is set, so
   `<value>!</value>` does not hold for it); one that has a value, one an rc

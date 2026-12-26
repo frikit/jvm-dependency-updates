@@ -451,7 +451,8 @@ what their build files read by name.
 * Fetches `<repo>/<group path>/<artifact>/maven-metadata.xml`. A 404 means
   "not in this repository"; other HTTP errors, timeouts and network failures
   are errors that are reported per repository. One exception: for a Bazel
-  build whose rules_jvm_external is known to be 7.1
+  build that jvmup reads from its files (not a model given with `--model`),
+  whose rules_jvm_external is known to be 7.1
   or later and uses its maven resolver, a 403, a 429, the last 3xx of a
   redirect chain and most other statuses also count as "not in this
   repository", with a warning, as they do for that resolver. A 500, 502,

@@ -24,7 +24,7 @@ func OldJavaWarning(tool, version string) []string {
 	if n := JavaFeature(version); n == 0 || n >= oldestJava {
 		return nil
 	}
-	return []string{fmt.Sprintf("%s runs on Java %s; jvmup supports Java %d and later, and looks versions up as if %s ran on Java %d", tool, version, oldestJava, tool, oldestJava)}
+	return []string{fmt.Sprintf("%s runs on Java %s; jvmup supports Java %d and later, and looks versions up with the rules of Java %d", tool, version, oldestJava, oldestJava)}
 }
 
 // JavaFeature is the feature release of a java.version: 21 of 21.0.13, 25

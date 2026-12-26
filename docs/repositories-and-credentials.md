@@ -1900,7 +1900,7 @@ own, and jvmup sends it the same way: see
   makes one, since Ant fails when the loader does not exist yet; with the
   property `ant.reuse.loader` set, to any value, in the build, with `-D`
   in `ANT_ARGS` or in the JVM's options (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS`; Ant makes system properties properties of the
+  `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`; Ant makes system properties properties of the
   build, and `-D` in `ANT_ARGS` wins over every other) a `classpathref` shares the loader
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
@@ -2734,14 +2734,15 @@ of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
 one, else the one whose `<id>` is the repository's ID in jvmup (the URL's
-host, as in `JVMUP_REPO_<ID>_USERNAME`), and sends no headers
+host, with a port that is not the scheme's default, as in
+`JVMUP_REPO_<ID>_USERNAME`), and sends no headers
 (observed with Kotlin 2.5.0 through a logging server).
 
 With `options = ["maven_repository_id=corp"]` the ID is `corp`, with a line
 break or a tab in it as a blank. It is the ID of the server, of a mirror's
 `<mirrorOf>` and of the repository in jvmup (`JVMUP_REPO_CORP_USERNAME`), and
 no other server is looked up. One exception: jvmup treats an ID that is the
-URL's host or `central` as if the script gave none, and looks up the server
+URL's host (and port) or `central` as if the script gave none, and looks up the server
 named after the URL.
 
 Kotlin asks the URL without the blanks and line breaks around it, but looks

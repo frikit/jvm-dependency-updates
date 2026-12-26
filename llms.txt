@@ -29,7 +29,7 @@ Key facts:
 
 ## Integration
 
-- [Build-tool plugins](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/build-tool-plugins.md): sbt, Gradle, Maven and Mill plugins and drop-ins
+- [Build-tool plugins](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/build-tool-plugins.md): sbt, Gradle, Maven and Mill plugins, and drop-in files for all but Maven
 - [CI](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/ci.md): GitHub Actions and GitLab CI recipes
 - [The dependency model](https://github.com/frikit/jvm-dependency-updates/blob/main/docs/integration/model.md): JSON contract for adapters (`jvmup check --model`)
 

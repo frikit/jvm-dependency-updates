@@ -355,7 +355,7 @@ paths with spaces. jvmup runs the project's `gradlew.bat`, `mvnw.cmd` or
   Move the project, or set `TEMP` and `TMP` to a directory without them.
 * **sbt**: `sbt.bat` hands `-D` arguments to sbt as commands, so jvmup
   passes its JVM properties in `JAVA_TOOL_OPTIONS`; every JVM then prints
-  "Picked up JAVA_TOOL_OPTIONS" in the `-v` log.
+  "Picked up JAVA_TOOL_OPTIONS" in the `-v` output.
 * **sbt 2, project on another drive than `%TEMP%`**: sbt 2 cannot store
   build output across drives ("'other' has different root"), so jvmup
   compiles its plugin in `project\target\jvmup-meta-*` instead of the temp
