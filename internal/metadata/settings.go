@@ -1246,9 +1246,12 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// sbt's Ivy, and its coursier before 2.1.27, never match an entry for
 	// host:port, from a credentials file too (sbtHostMatches) (#80).
 	portAware := s.tool != "sbt" || !s.sbtHostOnly() && !repo.ReadByIvy()
-	if hc, ok := s.hostFile(u.Host); ok && portAware && !ivyOnly && !scalafmt {
+	// Not when the tool's coursier has an entry of its own for u, which
+	// coursierHops sends once u asks: of the two, only sbt reads ~/.sbt.
+	sbtFiles := !ivyOnly && !scalafmt && !s.coursierHasEntry(sc, u, writtenScheme(repo.URL, u))
+	if hc, ok := s.hostFile(u.Host); ok && portAware && sbtFiles {
 		c = hc
-	} else if hc, ok := s.hostFile(u.Hostname()); ok && !ivyOnly && !scalafmt {
+	} else if hc, ok := s.hostFile(u.Hostname()); ok && sbtFiles {
 		c = hc
 	}
 	// sbt hands them to its coursier, which before 2.1.27 sends none to a
@@ -1764,6 +1767,16 @@ func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 		entries = append(slices.Clip(entries), s.netrcCoursier...)
 	}
 	return entries
+}
+
+// coursierHasEntry reports whether the tool resolves with coursier, outside
+// sbt, and coursier's own credentials have an entry for u in scope sc, for
+// any realm: an entry whose realm u does not name is not sent, and nothing
+// goes in its place, as in the build (#249).
+func (s *settings) coursierHasEntry(sc credScope, u *url.URL, scheme string) bool {
+	return s.coursierHeld && !sc.mixed && slices.ContainsFunc(s.coursier, func(cc coursierCredential) bool {
+		return cc.matchesAs(u, scheme)
+	})
 }
 
 // oldHops reports whether the coursier that reads a repository of scope

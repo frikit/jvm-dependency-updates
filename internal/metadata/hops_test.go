@@ -272,6 +272,68 @@ func TestSbtCredentialsOverHomeFile(t *testing.T) {
 	}
 }
 
+// Coursier's own entry for a host wins over an sbt credentials file in
+// ~/.sbt, which scala-cli, Mill, bleep, Pants and Bazel never read: it goes
+// after the 401, as without the file. The file's entry still goes where
+// coursier has none it could send there (#249).
+func TestCoursierEntryOverSbtFile(t *testing.T) {
+	const good, realm, other = "127.0.0.1 cu:cp", "127.0.0.1(Realm) cu:cp", "127.0.0.1(Other) cu:cp"
+	bazel := &model.BuildConfig{RulesJVMExternal: "6.7", BazelResolvers: map[string]string{"corp": "coursier"}, BazelNetrc: map[string]string{"corp": "coursier"}}
+	mixed := &model.BuildConfig{RulesJVMExternal: "7.2", BazelResolvers: map[string]string{"corp": model.BazelMixedResolvers}}
+	pants := t.TempDir()
+	writeFiles(t, pants, map[string]string{"credentials.properties": "r.host=127.0.0.1\nr.username=cu\nr.password=cp\n"})
+	for _, tc := range []struct {
+		name, tool, version, coursier string
+		build                         *model.BuildConfig
+		want                          []string
+	}{
+		{name: "scala-cli 1.20.0", tool: "scala-cli", version: "1.20.0", coursier: "http://{host} cu:cp", want: []string{"", "cu"}},
+		{name: "scala-cli 1.20.0, a realm", tool: "scala-cli", version: "1.20.0", coursier: "http://{host}(Realm) cu:cp", want: []string{"", "cu"}},
+		{name: "scala-cli 1.19.0", tool: "scala-cli", version: "1.19.0", coursier: good, want: []string{"", "cu"}},
+		{name: "scala-cli 1.19.0, a realm", tool: "scala-cli", version: "1.19.0", coursier: realm, want: []string{"", "cu"}},
+		{name: "Mill 1.1.10", tool: "mill", version: "1.1.10", coursier: good, want: []string{"", "cu"}},
+		{name: "bleep", tool: "bleep", version: "0.0.13", coursier: good, want: []string{"", "cu"}},
+		// Pants gives its coursier no environment: the entry is in a file.
+		{name: "Pants", tool: "pants", version: "2.31.0", build: &model.BuildConfig{ProxyProperties: model.JVMProperties{"coursier.config-dir": pants}}, want: []string{"", "cu"}},
+		{name: "Bazel's coursier", tool: "bazel", version: "8.9.0", coursier: good, build: bazel, want: []string{"", "cu"}},
+		// Coursier sends nothing for another realm, and jvmup no other login.
+		{name: "another realm", tool: "scala-cli", version: "1.19.0", coursier: other, want: []string{""}},
+		// Entries coursier would not send there leave the file's.
+		{name: "no entry", tool: "scala-cli", version: "1.20.0", want: []string{"su"}},
+		{name: "another host", tool: "scala-cli", version: "1.20.0", coursier: "repo.example.com cu:cp", want: []string{"su"}},
+		{name: "https only", tool: "scala-cli", version: "1.20.0", coursier: good, want: []string{"su"}},
+		{name: "a port before coursier 2.1.27", tool: "scala-cli", version: "1.19.0", coursier: "http://{host} cu:cp", want: []string{"su"}},
+		{name: "installs of different resolvers", tool: "bazel", version: "8.9.0", coursier: good, build: mixed, want: []string{"su"}},
+		// Tools without coursier keep the order they had.
+		{name: "Gradle", tool: "gradle", version: "9.9.4", coursier: "http://{host} cu:cp", want: []string{"su"}},
+		{name: "a tool jvmup does not know", tool: "mytool", coursier: "http://{host} cu:cp", want: []string{"cu"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearProxyEnv(t)
+			unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+			unsetRepoEnv(t, "corp")
+			fakeRetryClock(t)
+			s, seen := heldServer(t, 401)
+			if tc.coursier != "" {
+				t.Setenv("COURSIER_CREDENTIALS", strings.ReplaceAll(tc.coursier, "{host}", strings.TrimPrefix(s.URL, "http://")))
+			}
+			home := t.TempDir()
+			writeFiles(t, home, map[string]string{".sbt/.credentials": "realm=Realm\nhost=127.0.0.1\nuser=su\npassword=sp\n"})
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1, Build: tc.build})
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			var users []string
+			for _, a := range seen() {
+				data, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "Basic "))
+				user, _, _ := strings.Cut(string(data), ":")
+				users = append(users, user)
+			}
+			if !reflect.DeepEqual(users, tc.want) {
+				t.Errorf("users %q, want %q, error %v", users, tc.want, err)
+			}
+		})
+	}
+}
+
 // chainServer answers a request without the credential user:pass with a
 // 401 carrying challenge (none when ""), and one with it with next (a
 // redirect when next is a URL, the metadata when ""). It records the
