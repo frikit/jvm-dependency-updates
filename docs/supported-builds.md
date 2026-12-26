@@ -658,7 +658,8 @@ files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
 for an environment variable, `buildroot`, `homedir`, `user`,
 `pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
 and of the value's own section. A placeholder in a value that replaces one
-is replaced in turn, also in an environment variable's value; the options
+is replaced in turn; jvmup does so in an environment variable's value too,
+which was not compared with a run of Pants. The options
 that `PANTS_*` variables set are taken literally. A
 placeholder without a value, in any section, also inside nested arrays
 and the tables of an array, stops Pants before it

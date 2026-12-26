@@ -144,10 +144,11 @@ project (sbt build)
 
 When a repository fails, an `Error` line above the summary names it; the
 check still uses the repositories that answered. For example, a build whose
-`company` repository answers HTTP 500 prints:
+`company` repository answers HTTP 500 prints this, with the number of
+attempts its build tool makes:
 
 ```
-Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+Error: company: metadata request returned HTTP 500 (after 5 attempts, as sbt 1.13.2 makes) (14 lookups, e.g. org.scala-lang:scala3-library_3)
 ```
 
 A retired repository is not searched and gets a `Warning` line instead:
