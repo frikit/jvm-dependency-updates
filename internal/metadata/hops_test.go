@@ -280,11 +280,15 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 	const good, realm, other = "127.0.0.1 cu:cp", "127.0.0.1(Realm) cu:cp", "127.0.0.1(Other) cu:cp"
 	bazel := &model.BuildConfig{RulesJVMExternal: "6.7", BazelResolvers: map[string]string{"corp": "coursier"}, BazelNetrc: map[string]string{"corp": "coursier"}}
 	mixed := &model.BuildConfig{RulesJVMExternal: "7.2", BazelResolvers: map[string]string{"corp": model.BazelMixedResolvers}}
+	resolver := func(name string) *model.BuildConfig {
+		return &model.BuildConfig{RulesJVMExternal: "7.2", BazelResolvers: map[string]string{"corp": name}, BazelNetrc: map[string]string{"corp": "resolver"}}
+	}
 	pants := t.TempDir()
 	writeFiles(t, pants, map[string]string{"credentials.properties": "r.host=127.0.0.1\nr.username=cu\nr.password=cp\n"})
 	for _, tc := range []struct {
 		name, tool, version, coursier string
 		build                         *model.BuildConfig
+		netrc                         bool
 		want                          []string
 	}{
 		{name: "scala-cli 1.20.0", tool: "scala-cli", version: "1.20.0", coursier: "http://{host} cu:cp", want: []string{"", "cu"}},
@@ -296,6 +300,10 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 		// Pants gives its coursier no environment: the entry is in a file.
 		{name: "Pants", tool: "pants", version: "2.31.0", build: &model.BuildConfig{ProxyProperties: model.JVMProperties{"coursier.config-dir": pants}}, want: []string{"", "cu"}},
 		{name: "Bazel's coursier", tool: "bazel", version: "8.9.0", coursier: good, build: bazel, want: []string{"", "cu"}},
+		{name: "~/.netrc for Bazel's coursier", tool: "bazel", version: "8.9.0", build: bazel, netrc: true, want: []string{"", "nu"}},
+		{name: "~/.netrc for Bazel's maven resolver", tool: "bazel", version: "8.9.0", build: resolver("maven"), netrc: true, want: []string{"", "nu"}},
+		{name: "~/.netrc for Bazel's gradle resolver", tool: "bazel", version: "8.9.0", build: resolver("gradle"), netrc: true, want: []string{"", "nu"}},
+		{name: "~/.netrc not read by Bazel's coursier", tool: "bazel", version: "8.9.0", netrc: true, want: []string{"su"}},
 		// Coursier sends nothing for another realm, and jvmup no other login.
 		{name: "another realm", tool: "scala-cli", version: "1.19.0", coursier: other, want: []string{""}},
 		// Entries coursier would not send there leave the file's.
@@ -318,8 +326,14 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 				t.Setenv("COURSIER_CREDENTIALS", strings.ReplaceAll(tc.coursier, "{host}", strings.TrimPrefix(s.URL, "http://")))
 			}
 			home := t.TempDir()
-			writeFiles(t, home, map[string]string{".sbt/.credentials": "realm=Realm\nhost=127.0.0.1\nuser=su\npassword=sp\n"})
+			files := map[string]string{".sbt/.credentials": "realm=Realm\nhost=127.0.0.1\nuser=su\npassword=sp\n"}
+			if tc.netrc {
+				files[".netrc"] = "machine 127.0.0.1 login nu password np\n"
+			}
+			writeFiles(t, home, files)
 			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1, Build: tc.build})
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
 			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
 			var users []string
 			for _, a := range seen() {
@@ -329,6 +343,59 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 			}
 			if !reflect.DeepEqual(users, tc.want) {
 				t.Errorf("users %q, want %q, error %v", users, tc.want, err)
+			}
+		})
+	}
+}
+
+// The user and password in a repository's URL win over an sbt credentials
+// file in ~/.sbt for every tool but sbt; a settings.xml server of JBang's
+// and JVMUP_REPO_<ID>_* still win over the URL's (#249).
+func TestURLLoginOverSbtFile(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, version, settings, env, want string
+	}{
+		{name: "JBang", tool: "scripts", want: "uu"},
+		{name: "JBang, a server", tool: "scripts", settings: "corp", want: "mu"},
+		{name: "JBang, a server for another repository", tool: "scripts", settings: "other", want: "uu"},
+		{name: "JBang, variables", tool: "scripts", env: "eu", want: "eu"},
+		{name: "Maven of no known version", tool: "maven", want: "uu"},
+		{name: "Maven 3.8.8", tool: "maven", version: "3.8.8", want: "uu"},
+		{name: "Maven 3.9.16", tool: "maven", version: "3.9.16", want: "uu"},
+		{name: "Maven 3.10.3", tool: "maven", version: "3.10.3", want: "uu"},
+		{name: "Leiningen", tool: "leiningen", want: "uu"},
+		{name: "scala-cli", tool: "scala-cli", version: "1.20.0", want: "uu"},
+		{name: "Gradle", tool: "gradle", version: "9.9.4", want: "uu"},
+		{name: "JeKa", tool: "jeka", want: "uu"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			clearProxyEnv(t)
+			unsetEnv(t, "CI", "COURSIER_CONFIG_DIR", "COURSIER_CREDENTIALS")
+			unsetRepoEnv(t, "corp")
+			fakeRetryClock(t)
+			if tc.env != "" {
+				t.Setenv("JVMUP_REPO_CORP_USERNAME", tc.env)
+				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "ep")
+			}
+			s, seen := heldServer(t, 401)
+			home := t.TempDir()
+			files := map[string]string{".sbt/.credentials": "realm=Realm\nhost=127.0.0.1\nuser=su\npassword=sp\n"}
+			if tc.settings != "" {
+				files[".m2/settings.xml"] = "<settings><servers><server><id>" + tc.settings + "</id><username>mu</username><password>mp</password></server></servers></settings>"
+			}
+			writeFiles(t, home, files)
+			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1})
+			vs, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: strings.Replace(s.URL, "http://", "http://uu:up@", 1)}, "org.example", "lib")
+			users := map[string]bool{}
+			for _, a := range seen() {
+				if a != "" {
+					data, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "Basic "))
+					user, _, _ := strings.Cut(string(data), ":")
+					users[user] = true
+				}
+			}
+			if len(vs) == 0 || !reflect.DeepEqual(users, map[string]bool{tc.want: true}) {
+				t.Errorf("users %v, want %s; versions %v, error %v", users, tc.want, vs, err)
 			}
 		})
 	}

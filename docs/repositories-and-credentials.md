@@ -42,7 +42,8 @@ Run `jvmup export` to see exactly which repositories each module uses.
 ## Credentials
 
 For each repository, credentials are looked up in this order; a later source
-overrides an earlier one:
+overrides an earlier one, but source 2 never replaces a login that the build
+tool reads itself:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
@@ -173,7 +174,7 @@ either; `$NETRC` only decides which file stops Bazel's archive downloads
 `default` entry, which these tools send to any other host, is not used:
 jvmup sends credentials only to a host named for them. With `--model`
 (no build configuration) no repository reads `~/.netrc`. Every other
-source overrides it.
+source but the sbt credentials files overrides it.
 
 ### 2. sbt credentials files
 
@@ -187,12 +188,14 @@ user=reader
 password=secret
 ```
 
-Only sbt reads these files itself; jvmup uses them for other builds too. For
-a build that resolves with coursier, an entry of source 3 that coursier can
-use for the repository's URL goes instead, after the repository asks for a
-login. That holds for an entry with a realm too: when the repository names
-another realm, no login goes, as in the build. Up to jvmup 0.63.0 the entry
-of the sbt file went instead of coursier's.
+Only sbt reads these files itself; jvmup uses them for other builds too, when
+it finds no login of the build's own for the repository. A `~/.netrc` entry
+that Bazel's resolver reads, the user and password in the repository's URL
+and coursier's entry for the URL (source 3, for a build that resolves with
+coursier) all go instead, when the build tool would send them. That holds for
+a coursier entry with a realm too: when the repository names another realm,
+no login goes, as in the build. Up to jvmup 0.63.0 the login of the sbt file
+could go instead of these.
 
 ### 3. Coursier credentials
 
