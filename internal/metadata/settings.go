@@ -818,7 +818,7 @@ func readSettings(opts Options) (s settings, err error) {
 			return s, err
 		}
 		if host != "" {
-			cred.source = "sbt credentials file " + f.Name()
+			cred.source = sbtFileSource + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
 			s.hostsExact[host] = cred
 		}
@@ -1237,7 +1237,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// project's own (model.ClientScalafmtDynamic), none of the others.
 	scalafmt := repo.Client == model.ClientScalafmtDynamic
 	// ~/.netrc (Bazel's maven and gradle resolvers), matched by host name,
-	// comes first: every other source overrides it.
+	// comes first: every other source but the sbt files overrides it.
 	if netrcMode == "resolver" && !ivyOnly && !scalafmt {
 		if e, ok := s.resolverNetrc(u); ok {
 			c = e
@@ -1246,9 +1246,15 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// sbt's Ivy, and its coursier before 2.1.27, never match an entry for
 	// host:port, from a credentials file too (sbtHostMatches) (#80).
 	portAware := s.tool != "sbt" || !s.sbtHostOnly() && !repo.ReadByIvy()
-	if hc, ok := s.hostFile(u.Host); ok && portAware && !ivyOnly && !scalafmt {
+	// Of the tools, only sbt reads ~/.sbt: a login of the tool's own for u,
+	// a ~/.netrc entry above or an entry of its coursier, which coursierHops
+	// sends once u asks (to a repository without a client, coursierLoop), is
+	// not replaced by one from there (#249).
+	sbtFiles := !ivyOnly && !scalafmt && !c.sends() &&
+		(repo.Client != "" || !s.coursierHasEntry(sc, u, writtenScheme(repo.URL, u)))
+	if hc, ok := s.hostFile(u.Host); ok && portAware && sbtFiles {
 		c = hc
-	} else if hc, ok := s.hostFile(u.Hostname()); ok && !ivyOnly && !scalafmt {
+	} else if hc, ok := s.hostFile(u.Hostname()); ok && sbtFiles {
 		c = hc
 	}
 	// sbt hands them to its coursier, which before 2.1.27 sends none to a
@@ -1620,6 +1626,10 @@ func (s *settings) ivyEntries() bool {
 	})
 }
 
+// sbtFileSource starts the source of a login of a file in ~/.sbt; the file's
+// name follows.
+const sbtFileSource = "sbt credentials file "
+
 // hostFile returns the entry of an sbt credentials file in ~/.sbt for
 // host: in the same case for sbt, which compares it so (sbtHostMatches),
 // else in any case.
@@ -1764,6 +1774,16 @@ func (s *settings) autoCredentials(sc credScope) []coursierCredential {
 		entries = append(slices.Clip(entries), s.netrcCoursier...)
 	}
 	return entries
+}
+
+// coursierHasEntry reports whether the tool resolves with coursier, outside
+// sbt, and its coursier has an entry for u in scope sc (autoCredentials), for
+// any realm: an entry whose realm u does not name is not sent, and nothing
+// goes in its place, as in the build (#249).
+func (s *settings) coursierHasEntry(sc credScope, u *url.URL, scheme string) bool {
+	return s.coursierHeld && slices.ContainsFunc(s.autoCredentials(sc), func(cc coursierCredential) bool {
+		return cc.matchesAs(u, scheme)
+	})
 }
 
 // oldHops reports whether the coursier that reads a repository of scope
