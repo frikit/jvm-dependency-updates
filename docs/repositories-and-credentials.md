@@ -642,6 +642,9 @@ jvmup may not read a file as the shell does when:
   `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
 * it defines a function whose name starts with a `{`, as bash reads `{f()`;
 * jvmup does not find where a block or a here-document ends;
+* a function is written `name(){` in a `{ }` group or another block: jvmup may
+  take the function's `}` for the group's. The warning then says that the line
+  is in a condition, loop, subshell or `{ }` group, or after a function;
 * a `$(...)` in a `( )` group goes over several lines or holds a `case`, or a
   `}` follows a `$(...)` at once, as in `{a,$(b)}`: jvmup may take their end
   for that of a block.
@@ -2088,8 +2091,11 @@ own, and jvmup sends it the same way: see
   parse, a string with script code in it (`"password=$x"`) and a `password`
   without a `username` give no login: a warning says why, and nothing is
   sent, neither the options' nor the URL's login nor a `settings.xml`
-  server's. `key_file` and `key_passphrase` add nothing to the login of an
-  HTTP repository.
+  server's. The warning does not name the variable of a `password` or a
+  `key_passphrase`, as the text may be the secret itself. `key_file` and `key_passphrase` add nothing to the login of an
+  HTTP repository. `maven_repository_id` in the `options` is the ID of
+  the repository's server and mirror in `settings.xml`, and the repository's ID
+  in jvmup (see [servers](#kotlin-script-servers)).
 
 Header values are secrets like passwords: they never appear in output, and
 `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` replace an `Authorization` header,
@@ -2702,12 +2708,20 @@ repository with no username from a server or a variable is not sent: the
 server's `Authorization` header goes as without the variable, else the URL's
 user and password.
 
+<a id="kotlin-script-servers"></a>
 A Kotlin script (`@file:Repository`) takes only the username and the password
 of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
 one, else one with the repository's ID in jvmup, and sends no headers
-(observed with Kotlin 2.5.0 through a logging server). A login in the
+(observed with Kotlin 2.5.0 through a logging server). With
+`options = ["maven_repository_id=corp"]` the ID is `corp`, as written, for the
+server, for a mirror's `<mirrorOf>` and in jvmup (`JVMUP_REPO_CORP_USERNAME`),
+and no other server is looked up, unless the ID is the URL's host or
+`central`, which jvmup takes for none. Kotlin and jvmup ignore blanks and line
+breaks before and after the URL; Kotlin then finds no server for it, unless the
+script gives an ID, and jvmup sends none (`check --model` does, as a model does
+not hold the blank). A login in the
 annotation's `options` goes instead of the server's (see
 [credentials in build files](#credentials-in-build-files)).
 

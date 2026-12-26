@@ -71,7 +71,7 @@ func contains(list []string, s string) bool {
 type scanner struct {
 	src         string
 	interpolate bool // "..." strings may contain $templates (Groovy, Kotlin)
-	kotlin      bool // no escapes in """...""", and $$"..." needs $$ for a template
+	kotlin      bool // no escapes in """...""", $$"..." needs $$ for a template, and /* */ nest
 	lines       []int
 }
 
@@ -98,6 +98,21 @@ func (s *scanner) skip(i int) (int, *literal) {
 			return i + j, nil
 		}
 		return len(src), nil
+	case strings.HasPrefix(src[i:], "/*") && s.kotlin:
+		depth, j := 1, i+2
+		for depth > 0 && j < len(src) {
+			switch {
+			case strings.HasPrefix(src[j:], "/*"):
+				depth++
+				j += 2
+			case strings.HasPrefix(src[j:], "*/"):
+				depth--
+				j += 2
+			default:
+				j++
+			}
+		}
+		return j, nil
 	case strings.HasPrefix(src[i:], "/*"):
 		if j := strings.Index(src[i+2:], "*/"); j >= 0 {
 			return i + 2 + j + 2, nil

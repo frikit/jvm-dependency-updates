@@ -488,14 +488,14 @@ func TestKotlinScriptServer(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			srv, seen, _ := configuredAuthRepo(t, tc.user, tc.pass)
-			repo := model.Repository{ID: "corp", URL: srv.URL + "/basic/", Client: model.ClientKotlinScript}
+			repo := model.Repository{ID: strings.TrimPrefix(srv.URL, "http://"), URL: srv.URL + "/basic/", Client: model.ClientKotlinScript}
 			id := strings.NewReplacer(":", "_", "/", "_").Replace(repo.URL)
 			if tc.login {
-				id, repo.URL = "corp", strings.Replace(repo.URL, "://", "://url:urlpass@", 1)
+				id, repo.URL = repo.ID, strings.Replace(repo.URL, "://", "://url:urlpass@", 1)
 			}
 			home := t.TempDir()
 			// The one with Kotlin's ID, not one before it with jvmup's.
-			other := "<server><id>corp</id><username>other</username><password>otherpass</password></server>"
+			other := "<server><id>" + repo.ID + "</id><username>other</username><password>otherpass</password></server>"
 			if tc.login {
 				other = ""
 			}
@@ -509,6 +509,40 @@ func TestKotlinScriptServer(t *testing.T) {
 				t.Errorf("%q, want %q; error %v", got, want, err)
 			}
 		})
+	}
+}
+
+// A maven_repository_id in the options of a Kotlin script's @file:Repository is
+// the ID of its settings.xml server and mirror; the server with the ID made from
+// the URL then gets no request (observed with 2.5.0) (#245).
+func TestKotlinScriptRepositoryID(t *testing.T) {
+	isolateMaven(t)
+	unsetEnv(t, "JVMUP_REPO_CORP_USERNAME", "JVMUP_REPO_CORP_PASSWORD")
+	srv, seen, _ := configuredAuthRepo(t, "own", "ownpass")
+	repo := model.Repository{ID: "corp", URL: srv.URL + "/basic/", Client: model.ClientKotlinScript}
+	made := strings.NewReplacer(":", "_", "/", "_").Replace(repo.URL)
+	server := func(id string) string {
+		return "<server><id>" + id + "</id><username>own</username><password>ownpass</password></server>"
+	}
+	for _, tc := range []struct {
+		name, settings string
+		ok             bool
+	}{
+		{"its server", "<servers>" + server("corp") + "</servers>", true},
+		{"the URL's server", "<servers>" + server(made) + "</servers>", false},
+		{"its mirror", "<servers>" + server("m") + "</servers><mirrors><mirror><id>m</id><mirrorOf>corp</mirrorOf><url>" + repo.URL + "</url></mirror></mirrors>", true},
+	} {
+		before := len(seen())
+		home := t.TempDir()
+		writeFiles(t, home, map[string]string{".m2/settings.xml": "<settings>" + tc.settings + "</settings>"})
+		_, err := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: "scripts"}).Versions(t.Context(), repo, "g", "a")
+		want := []string{"basic  "}
+		if tc.ok {
+			want = append(want, "basic "+wireHex(latin1Bytes, "own", "ownpass")+" ")
+		}
+		if got := seen()[before:]; (err == nil) != tc.ok || !slices.Equal(got, want) {
+			t.Errorf("%s: %q, want %q; error %v", tc.name, got, want, err)
+		}
 	}
 }
 

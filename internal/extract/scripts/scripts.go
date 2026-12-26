@@ -180,9 +180,13 @@ func (s *script) warn(line int, format string, args ...any) {
 
 func (s *script) addRepo(r model.Repository) {
 	for _, have := range s.repos {
-		if strings.TrimSuffix(have.URL, "/") == strings.TrimSuffix(r.URL, "/") && have.Scope == r.Scope {
+		if sameRepository(have, r) {
 			return
 		}
 	}
 	s.repos = append(s.repos, r)
+}
+
+func sameRepository(a, b model.Repository) bool {
+	return strings.TrimSuffix(a.URL, "/") == strings.TrimSuffix(b.URL, "/") && a.Scope == b.Scope
 }

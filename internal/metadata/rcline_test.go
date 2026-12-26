@@ -1164,6 +1164,25 @@ func TestMavenrcFunctionEnds(t *testing.T) {
 			t.Errorf("%q: %q", rc, got)
 		}
 	}
+	// The warning names a function only for a line in one (#247).
+	const inFunction, inBlock, after = "(in a function, which may not run)", "(in a condition, loop, subshell or { } group, which may not run)", "(after a function whose end jvmup may misplace)"
+	for rc, want := range map[string]string{
+		"true && { \\\nlog(){\necho \"$@\"\n}\nMAVEN_OPTS=-Xmx1g\n}\n": "line 5 " + inBlock,
+		"{\nlog(){\necho \"$@\"\n}\nMAVEN_OPTS=-Xmx1g\n}\n":            "line 5 " + inBlock,
+		"{\nlog(){ echo \"$@\"; }\nMAVEN_OPTS=-Xmx1g\n}\n":             "line 3 " + inBlock,
+		"log(){\nMAVEN_OPTS=-Xmx1g\n}\n":                               "line 2 " + inFunction,
+		"g() {\nf(){\n:\n}\nexit 1\n}\n":                               "line 5 " + inFunction,
+		"g()\n{\nf(){\n:\n}\nMAVEN_OPTS=-Xmx1g\n}\n":                   "line 6 " + inFunction,
+		"function g # c\n\n{\nf(){ :; }\nexit 1\n}\n":                  "line 5 " + inFunction,
+		"h() { :; }\n{\nf(){\n:\n}\nexit 1\n}\n":                       "line 6 " + inBlock,
+		"{\nf(){\n:\n}\nk(){\nMAVEN_OPTS=-Xmx1g\n}\n}\n":               "line 6 " + inFunction,
+		"(\na(){ :; }; f(){\n{ \\\n:\n}\n}\n)\nMAVEN_OPTS=-Xmx1g\n":    "line 8 " + after,
+	} {
+		env, _, project := rcEvalEnv(t, "3.9.9", rc, nil)
+		if got := env.unmaskedSecrets(project); len(got) != 1 || !strings.Contains(got[0], want) && !strings.Contains(got[0], strings.Replace(want, " (", " may set MAVEN_OPTS, MAVEN_ARGS or MAVEN_DEBUG_OPTS in a way jvmup does not read (", 1)) {
+			t.Errorf("%q: %q, want %s", rc, got, want)
+		}
+	}
 	// A copy of a variable with many values is masked.
 	var many strings.Builder
 	for i := range 100 {
