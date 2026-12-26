@@ -43,8 +43,10 @@ and repository URLs lose any credentials before they appear in output.
 ## A build tool on an older Java
 
 When sbt, Mill, Maven, Gradle or JeKa runs on a Java before 17, jvmup still
-reads the build, looks its versions up as if the tool ran on Java 17, and
-says so in a project warning. The version is the one `mvn -v` shows; for the
+reads the build, looks its versions up with the rules of Java 17, and says
+so in a project warning. For Maven, the Java version itself stays the real
+one where a POM reads it (`${java.version}`, a `<jdk>` profile condition).
+The version is the one `mvn -v` shows; for the
 other tools, and for a Maven wrapper that names its Maven version, it is
 `JAVA_VERSION` in the `release` file of the JDK the tool runs on. A JDK that
 is not known, or has no such file, gives no warning.
@@ -224,7 +226,8 @@ and 2.1.1):
     an object that extends it.
   * A parent jvmup cannot read (a library's) may bring the name: it hides
     an import and a package member around (with sbt 1 a definition around
-    too), and a wildcard import of such an object counts as a library's.
+    too, with sbt 2 only a top-level one of a `.scala` file), and a
+    wildcard import of such an object counts as a library's.
     sbt's `AutoPlugin` brings only its own members (`projectSettings`,
     `requires`, ...), and an object that extends it through a class or
     trait of the sources is an `AutoPlugin` as well, whose `autoImport`
@@ -300,15 +303,18 @@ it counts for the module's project (as a declaration does, above) and the
 constant is the version of its module:
 
 * `current` for the `play` and `play-*` modules of `org.playframework` and
-  `com.typesafe.play` (not `play-json`, `play-functional`, the standalone
-  WS client, `play-doc`, `play-ebean`, `play-file-watch`, `play-grpc`,
-  `play-mailer`, `play-slick` and others released apart from Play);
+  `com.typesafe.play`, and `filters-helpers` (not `play-json`,
+  `play-functional`, the standalone WS client, `play-doc`, `play-ebean`,
+  `play-file-watch`, `play-grpc`, `play-mailer`, `play-slick` and others
+  released apart from Play);
 * `pekkoVersion` and `akkaVersion` for the modules released with Pekko or
   Akka itself (`pekko-actor`, `pekko-stream`, `pekko-testkit`,
   `pekko-cluster-*`, ...; not Pekko HTTP, Management, Connectors, gRPC,
   Projection or the persistence plugins);
 * `pekkoHttpVersion` and `akkaHttpVersion` for `pekko-http*`/`akka-http*`
-  (`-http2-support` too) and `*-parsing`.
+  (`-http2-support` too) and `*-parsing`;
+* `jettyAlpnAgentVersion` for `jetty-alpn-agent` of
+  `org.mortbay.jetty.alpn`.
 
 A name counts when it stands for Play's constant as above: the
 `PlayVersion` of an object of the sources is not Play's, and a `val` that
@@ -382,9 +388,10 @@ jvmup reads the POM files itself. It never downloads anything for this.
   repository, with its own parents, properties, profiles and nested
   imports, as Maven imports it: a POM's own dependency management wins,
   then the first BOM that manages the dependency. The local repository is
-  `-Dmaven.repo.local` (from `.mvn/maven.config`, `MAVEN_ARGS`,
-  `MAVEN_OPTS` or `MAVEN_DEBUG_OPTS`), else `<localRepository>` in `settings.xml`, else
-  `~/.m2/repository`.
+  `-Dmaven.repo.local` (from `.mvn/maven.config` or `MAVEN_ARGS`, else from
+  the JVM's options: `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` or `_JAVA_OPTIONS`),
+  else `<localRepository>` in `settings.xml`, else `~/.m2/repository`.
 * **Properties.** `${...}` is expanded as Maven expands it, from 0.10.2:
   `project.*` and `basedir`; the user properties, which win over the POM's
   `<properties>`: `-D` from `.mvn/maven.config` and `MAVEN_ARGS` (which wins
@@ -397,8 +404,9 @@ jvmup reads the POM files itself. It never downloads anything for this.
   the project's packaging for `${packaging}`, over a property of that
   name, unless `-D` sets one (Maven 3.8 and 4 take the property; with the
   Maven version not known, a property that differs leaves it
-  unresolved; checked with Maven 3.8.8 to 4.0.0-rc-7). A POM from the local
-  repository, as in Maven, takes only `java.*`, `os.*`, `maven.*`,
+  unresolved; checked with Maven 3.8.8 to 4.0.0-rc-7). An imported BOM from
+  the local repository (and its parents), as in Maven, takes only `java.*`,
+  `os.*`, `maven.*`, `file.separator`, `path.separator`, `line.separator`,
   `revision`, `sha1` and `changelist` from outside its own properties.
   Maven 3.9 and later read `.mvn/maven.config` one option per line; for an
   older Maven (from the wrapper or `mvn -v`) it is split at white space and
@@ -427,8 +435,9 @@ jvmup reads the POM files itself. It never downloads anything for this.
   project's directory). Every condition of a profile must hold. Profiles
   in `settings.xml` (`<activeProfiles>` or their activation) add their
   properties and repositories. A parent's profiles are evaluated with the
-  module's directory. A POM from the local repository ignores `<file>`
-  activation and the properties of `settings.xml` profiles, as Maven does;
+  module's directory. An imported BOM from the local repository (and its
+  parents) ignores `<file>` activation and the properties of `settings.xml`
+  profiles, as Maven does;
   `-D` still activates its profiles, since Maven also makes it a system
   property.
 * **Java and OS.** Activation uses the Java version Maven runs on and the
@@ -546,7 +555,9 @@ as `fileOverride` are skipped.
   which jvmup does not check) adds no Maven Central.
 * **WORKSPACE**: `maven_install`, in `WORKSPACE.bazel`, else `WORKSPACE`;
   with Bzlmod on, `WORKSPACE.bzlmod` replaces both when it exists (a
-  directory of either name counts as missing, as in Bazel). jvmup
+  directory named `WORKSPACE.bzlmod` or `WORKSPACE.bazel` counts as
+  missing, as in Bazel; at a directory named `WORKSPACE` jvmup fails, as
+  Bazel stops). jvmup
   reads them only when the Bazel version reads them: Bazel 7.0 and older
   always, 7.1 to 7.7 unless `--noenable_workspace`, 8 only with
   `--enable_workspace` in the `.bazelrc` files, and 9 and later never (9
@@ -589,8 +600,8 @@ as `fileOverride` are skipped.
 * Coordinates follow rules_jvm_external: `group:artifact:version`, or with
   packaging and classifier. Artifacts without a version under `boms` are
   managed by the BOM.
-* String constants, `+`, `%` and `.format()` are evaluated; other
-  expressions are unchecked, and code inside `def`, `if` and `for` is
+* String constants, `+`, `%`, `.format()` and `.join()` are evaluated;
+  other expressions are unchecked, and code inside `def`, `if` and `for` is
   reported as a warning.
 * `bazel_dep` modules (Bazel Central Registry, not Maven) and
   `maven.from_toml` are not read. The rules_jvm_external version
@@ -602,18 +613,19 @@ as `fileOverride` are skipped.
 
 ## Pants
 
-`jvm_artifact` and `scala_artifact` targets in `BUILD` and `BUILD.pants`
-files. `scala_artifact` gets the Scala suffix from
+`jvm_artifact` and `scala_artifact` targets in `BUILD` and `BUILD.*`
+files (`BUILD.pants`, `BUILD.jvm`). `scala_artifact` gets the Scala suffix from
 `[scala.version_for_resolve]` in `pants.toml`. Repositories come from
 `[coursier] repos`. Artifacts with `jar=` or `url=` are unchecked.
 
 Options are read as Pants 2.34 layers them, a later source editing the
-lists of an earlier one: `pants.toml` (or the files `PANTS_CONFIG_FILES`
-names), then the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
+lists of an earlier one: `pants.toml` and the files `PANTS_CONFIG_FILES`
+adds to it (a list value such as `['ci.toml']` replaces `pants.toml`), then
+the rc files `/etc/pantsrc`, `~/.pants.rc` and `.pants.rc`
 (unless `[GLOBAL] pantsrc = false`, or `PANTS_PANTSRC` or
 `PANTS_GLOBAL_PANTSRC`, which wins; `pantsrc_files`,
 `PANTS_PANTSRC_FILES` and `PANTS_GLOBAL_PANTSRC_FILES` change the list), then `PANTS_COURSIER_REPOS`,
-`PANTS_COURSIER_JVM_OPTIONS`, `PANTS_JVM_DEFAULT_RESOLVE` and
+`PANTS_COURSIER_JVM_OPTIONS`, `PANTS_COURSIER_VERSION`, `PANTS_JVM_DEFAULT_RESOLVE` and
 `PANTS_SCALA_VERSION_FOR_RESOLVE`. A list value such as `['…']`
 replaces the list, and `+['…'],-['…']` edits it (each edit with its `+`
 or `-`); any other text is one item to add, with Python escapes such as
@@ -645,14 +657,16 @@ As in Pants (read in the 2.34 sources), the strings of the config and rc
 files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
 for an environment variable, `buildroot`, `homedir`, `user`,
 `pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
-and of the value's own section. Environment values are taken literally. A
+and of the value's own section. A placeholder in a value that replaces one
+is replaced in turn, also in an environment variable's value; the options
+that `PANTS_*` variables set are taken literally. A
 placeholder without a value, in any section, also inside nested arrays
 and the tables of an array, stops Pants before it
 resolves anything (checked with Pants 2.33.2), and so jvmup (added in
 0.17.0): every
 dependency is unchecked with Pants' reason; so do placeholders that lead
 back to one another, on which Pants recurses without end. jvmup expands
-at most 64 rounds and 1 MiB per value, and writes at most 8 MiB for all
+at most 63 rounds and 1 MiB per value, and writes at most 8 MiB for all
 the values of a file (array items included), and skips a value past that
 with a warning, as Pants would expand it. A value `@path` (relative to the build root; `@?path` when the
 file may be missing, `@@` for a literal `@`) is read from the file: a
@@ -731,8 +745,8 @@ jvmup also reads these as Pants does (checked with Pants 2.33.2 and libyaml
   without a line break no line break is added. A block scalar may start at
   the column of its key or `-` (`url:`, then `|-` on the next line).
 
-YAML that Pants reads and jvmup does not (anchors, aliases, tags) is
-skipped with a warning instead.
+YAML that Pants reads and jvmup does not (anchors, aliases, tags,
+directives) is skipped with a warning instead.
 
 TOML files (`pants.toml`, the rc files, the files
 `PANTS_CONFIG_FILES` adds and `@file`s) are read as TOML 1.0, as Pants
@@ -791,7 +805,9 @@ without its own `resolve` is unchecked: its Scala version is not known.
 
 `remote_file`, `remote_jar` and `http_file` rules whose URL has the form
 `mvn:[server:]group:artifact:type[:classifier]:version`. The server, when
-given, is the repository.
+given, is the repository; without one it is `[http] maven_repo` of
+`.buckconfig` (default Maven Central). `[http] maven_repo_override`, when
+set, replaces both for every rule.
 
 ## Kotlin Toolchain (Amper)
 
@@ -805,7 +821,7 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   references `$libs.*` resolved from `libs.versions.toml`.
 * The toolchain version from the `kotlin` or `amper` wrapper script is
   checked as a build dependency.
-* Unchecked: module references (`//path`), `$kotlin`, `$compose` and other
+* Unchecked: module references (`./path`, `../path`, `//path`), `$kotlin`, `$compose` and other
   toolchain catalogs (their version comes from the toolchain).
 * `project.yaml`, `module.yaml` and templates are read as snakeyaml-engine
   3.2 reads YAML, as `bleep.yaml` is ([Bleep](#bleep)). The toolchain
@@ -833,8 +849,9 @@ snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
 (`-\tx` is a list item), but not before a list item or a key; a line of
 blanks with a tab is skipped, but not after a block scalar; and a tab
 before a line of a plain scalar ends the scalar (`[a`, then a tab and `b]`
-on the next line, is not valid YAML). A list or map that starts on the
-`---` line is not valid YAML either. Nor is, as snakeyaml-engine reads
+on the next line, is not valid YAML). A block list or map that starts on
+the `---` line (`--- - x`, `--- a: b`) is not valid YAML either; a flow one
+(`--- {a: b}`) is read. Nor is, as snakeyaml-engine reads
 YAML, a `...` before the document or with text after it, a line starting
 with `---` inside a plain scalar (`a`, then `---x`), a `-` or `?` before
 `,` or `]` in a flow collection (`[?]`, `[a: -]`), or a block scalar whose
@@ -842,8 +859,8 @@ first lines are blank lines deeper than the next line, unless that line
 is at column 0. A flow node `? key` is an explicit key, a block scalar
 may start at the column of its key or `-`, and a scalar after an explicit
 key that has ended is its value (`? 'a'` then `  b` on the next line,
-`? a # c` then `  b`, `? 'a' b`). Anchors, aliases, tags and keys that
-are not scalars are not read.
+`? a # c` then `  b`, `? 'a' b`). Anchors, aliases, tags, directives, a
+second document and keys that are not scalars are not read.
 
 ## JeKa
 
@@ -861,15 +878,16 @@ not read.
 The build classes under `src/bld/java` are scanned (not compiled) for
 `scope(...).include(dependency(...))`, `module`, `bom` and `local` calls,
 `version(...)` and simple string variables, and the `repositories` list of
-known constants (`MAVEN_CENTRAL`, `RIFE2_RELEASES`, …). `bld.version` and
-`bld.extension*` in `bld-wrapper.properties` are checked as build
-dependencies. Versions computed in other ways are unchecked.
+known constants (`MAVEN_CENTRAL`, `RIFE2_RELEASES`, …). In
+`bld-wrapper.properties`, `bld.version` is checked as a build dependency
+(`com.uwyn.rife2:bld`, on Maven Central) and each `bld.extension*` as a
+plugin. Versions computed in other ways are unchecked.
 
 ## Leiningen
 
 `project.clj` is code; only literal data is read: `:dependencies`,
 `:managed-dependencies`, `:plugins`, `:profiles`, `:repositories`,
-`:plugin-repositories` and `:parent-project`. A version bound with a
+`:plugin-repositories`, `:mirrors` and `:parent-project`. A version bound with a
 top-level `(def name "1.0")` and used as `~name` is resolved. Dependencies
 without a version are managed; versions computed by code are unchecked.
 
@@ -903,7 +921,8 @@ coordinates are checked.
   a property that a target written later but run first sets. The file of
   a `<property file>`, of Ivy's `<settings>` or `<configure>` and of a
   `<dependencies file>` is found against the project's `basedir` (a
-  `-Dbasedir` in `ANT_ARGS` winning over `<project basedir>`), also in a
+  `-Dbasedir` in `ANT_ARGS` or the JVM's options winning over
+  `<project basedir>`), also in a
   file imported from another folder. The Ivy settings file is that of the
   first `<settings>` or `<configure>` that runs, else of the first
   written; when it names a property that is not set or does not exist,
@@ -922,8 +941,9 @@ coordinates are checked.
   not those of a later target or of a target that does not run; what the
   settings set stays Ivy's. Ivy expands such a value again in
   `ivysettings.xml` and `ivy.xml`, and so does jvmup. `-D` options in
-  `ANT_ARGS` and the JVM's (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`) are
-  properties too, the first winning over every other.
+  `ANT_ARGS` and the JVM's (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+  `ANT_OPTS`, `_JAVA_OPTIONS`) are properties too, the first winning over
+  every other.
 
 ## scala-cli
 
@@ -945,7 +965,7 @@ Each script is one module:
 
 * **JBang**: `//DEPS` (several per line, `@pom` for BOMs), `//REPOS` with
   JBang's shorthands, and `@Grab`.
-* **Kotlin scripts** (`*.main.kts`): `@file:DependsOn` and
+* **Kotlin scripts** (`*.kts`, such as `*.main.kts`; not `*.gradle.kts`): `@file:DependsOn` and
   `@file:Repository`, with the login in its `options`
   ([credentials in build files](repositories-and-credentials.md#credentials-in-build-files)).
 * **Groovy Grape**: `@Grab` in all its forms, `@Grapes` and `@GrabResolver`.

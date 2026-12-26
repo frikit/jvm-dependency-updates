@@ -819,8 +819,9 @@ func closeShellBlock(blocks []string, w string) []string {
 	if w == ")" && len(blocks) > 0 && blocks[len(blocks)-1] == "case" {
 		return blocks
 	}
+	openers := shellOpeners[w]
 	for i := len(blocks) - 1; i >= 0; i-- {
-		if slices.Contains(shellOpeners[w], blocks[i]) {
+		if len(openers) == 1 && blocks[i] == openers[0] || len(openers) > 1 && slices.Contains(openers, blocks[i]) {
 			return blocks[:i]
 		}
 	}
@@ -1395,7 +1396,9 @@ func readShellRC(rc *mavenrc, name, text string, lookup func(string) string) {
 		after, startedInBody := false, whole
 	words:
 		for k, w := range words {
-			again = again || inLoop(blocks, bodies)
+			// The blocks below the innermost were looked at before: only a word
+			// before opened one, and again stays set (#250).
+			again = again || inLoop(blocks[max(0, len(blocks)-1):], bodies)
 			anyName = anyName || anyNameWords[w] || indirect.any || indirect.inBody
 			body := inBody()
 			if w == "(" && k+1 < len(words) && words[k+1] == "(" && !body && !stopped {
@@ -3190,8 +3193,10 @@ var shellReaders = map[string]bool{"read": true, "mapfile": true, "readarray": t
 // each is a function's body), hold a loop or a function body, whose lines
 // may run again after those that follow them.
 func inLoop(blocks []string, bodies []bool) bool {
+	// The words of shellOpeners["done"], compared without a lookup in a map
+	// for each of what may be very many blocks (#250).
 	return slices.Contains(bodies, true) || slices.ContainsFunc(blocks, func(b string) bool {
-		return slices.Contains(shellOpeners["done"], b)
+		return b == "for" || b == "while" || b == "until" || b == "select"
 	})
 }
 

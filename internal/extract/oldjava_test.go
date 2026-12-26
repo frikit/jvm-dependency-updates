@@ -7,7 +7,7 @@ import (
 )
 
 func TestOldJavaWarning(t *testing.T) {
-	const want = "sbt runs on Java 11.0.25; jvmup supports Java 17 and later, and looks versions up as if sbt ran on Java 17"
+	const want = "sbt runs on Java 11.0.25; jvmup supports Java 17 and later, and looks versions up with the rules of Java 17"
 	if w := OldJavaWarning("sbt", "11.0.25"); len(w) != 1 || w[0] != want {
 		t.Errorf("got %q, want %q", w, want)
 	}

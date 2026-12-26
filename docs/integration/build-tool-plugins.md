@@ -29,7 +29,8 @@ Each tool has two options:
   install it locally (version `0.1.0-SNAPSHOT`, group
   `io.github.frikit`).
 * **Drop-in**: one file in `plugins/<tool>/drop-in/` that you copy into
-  your build or your user configuration. Nothing to build.
+  your build or your user configuration. Nothing to build. Maven has no
+  drop-in file: use the exec plugin recipe below.
 
 ## sbt (1.x and 2.x)
 

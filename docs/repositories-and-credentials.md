@@ -42,14 +42,15 @@ Run `jvmup export` to see exactly which repositories each module uses.
 ## Credentials
 
 For each repository, credentials are looked up in this order; a later source
-overrides an earlier one:
+overrides an earlier one, but source 2 never replaces a login that the build
+tool reads itself:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
-| 2 | sbt credentials files in `~/.sbt/` | host | every build |
+| 2 | sbt credentials files in `~/.sbt/` | host | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
 | 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | builds that resolve with coursier (Mill, scala-cli, bleep, Pants, Bazel's coursier resolver) and models of other tools jvmup does not know |
-| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build |
+| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
@@ -173,7 +174,7 @@ either; `$NETRC` only decides which file stops Bazel's archive downloads
 `default` entry, which these tools send to any other host, is not used:
 jvmup sends credentials only to a host named for them. With `--model`
 (no build configuration) no repository reads `~/.netrc`. Every other
-source overrides it.
+source but the sbt credentials files overrides it.
 
 ### 2. sbt credentials files
 
@@ -186,6 +187,15 @@ host=repo.example.com
 user=reader
 password=secret
 ```
+
+Only sbt reads these files itself; jvmup uses them for other builds too, when
+it finds no login of the build's own for the repository. A `~/.netrc` entry
+that Bazel's resolver reads, the user and password in the repository's URL
+and coursier's entry for the URL (source 3, for a build that resolves with
+coursier) all go instead, when the build tool would send them. That holds for
+a coursier entry with a realm too: when the repository names another realm,
+no login goes, as in the build. Up to jvmup 0.63.0 the login of the sbt file
+could go instead of these.
 
 ### 3. Coursier credentials
 
@@ -324,8 +334,13 @@ themselves, one per line, `host[(realm)] user:password`:
 
 ```sh
 export COURSIER_CREDENTIALS="repo.example.com reader:secret
-http://nexus.example.com:8081(Sonatype Nexus Repository Manager) reader:secret"
+nexus.example.com(Sonatype Nexus Repository Manager) reader:secret"
 ```
+
+A host with a scheme or a port
+(`http://nexus.example.com:8081(Sonatype Nexus Repository Manager) reader:secret`)
+is read only by coursier 2.1.27 and later (Mill 1.4.0, scala-cli 1.20.0):
+with an older coursier one such line makes the whole value ignored (below).
 
 Inline entries follow the same `https-only` default unless the host starts
 with `http://`; rules_jvm_external's coursier (2.1.24 and older) sends them
@@ -602,11 +617,12 @@ other commands (`[ -n "$CI" ] && . ~/.secrets`), but as one that may not run.
 jvmup reads some files only to mask the passwords in them:
 those a line sources in a condition, a loop, a `{ }` group or a function, or
 before other commands (`. ~/.secrets; true`). What such a file sets is not
-used for the lookups, and the line counts as below; a later line that gives
+used for the lookups, and the line counts as one jvmup cannot tell the effect
+of (next paragraph); a later line that gives
 Maven a variable the file sets (`MAVEN_OPTS=-Drepo.password=$P`) is masked with
 the file's value too, also when a line it reads first copies the variable to
 another (`Q=$P`), but not from `${P:-x}`, `` `echo $P` `` or a here-document,
-which get the warning alone. A line also counts as below when jvmup is not sure
+which get the warning alone. A line also counts so when jvmup is not sure
 which file it reads, or whether it does: the path is made from a variable that
 an earlier line, or the same one, may have changed (`HOME` for `~`; what only a
 function sets that the files never call does not count, unless the function is
@@ -619,7 +635,7 @@ in `PATH`, a relative one, one made from a variable jvmup does not know, a
 file it cannot read, one that is not a regular file (a named pipe passes
 `[ -r ... ]`, and jvmup neither opens nor reads it), and `source`, which
 `dash` does not have (it says `source: not found` and goes on, where
-macOS's `sh` reads the file), count as below (checked with the scripts of
+macOS's `sh` reads the file), count so too (checked with the scripts of
 Maven 3.9.9, 3.10.3, 4.0.0-rc-4, rc-5 and rc-7 under both shells).
 
 When jvmup cannot tell what a file sets (it calls a function it or an
@@ -639,7 +655,7 @@ sets what Maven sees).
 jvmup may not read a file as the shell does when:
 
 * it defines a function or an alias named as a command jvmup reads itself:
-  `command`, `test`, `[`, `export`, `exit`, `return`, `exec`;
+  `command`, `test`, `[`, `[[`, `.`, `export`, `exit`, `return`, `exec`;
 * it defines a function whose name starts with a `{`, as bash reads `{f()`;
 * jvmup does not find where a block or a here-document ends;
 * a function is written `name(){` in a `{ }` group or another block: jvmup may
@@ -1298,7 +1314,7 @@ them. They win over the files jvmup reads itself (sources 1 to 5);
 The credentials go to a file in jvmup's own temporary directory that only
 the user can read, and the directory is removed after the export. They
 never appear in `jvmup export`, the model, reports, warnings or the
-`--verbose` log; `jvmup export` asks for them only to mask them in the
+`-v` output; `jvmup export` asks for them only to mask them in the
 build tool's output, and keeps none. `jvmup check --model FILE` has no build tool run behind it,
 so it reads the credential files above, as before.
 
@@ -1648,7 +1664,7 @@ Your build files are not changed.
   build files (`*.mill`, and `.scala` files under `mill-build/`) that
   define it, even in a comment. A dependency the searched repositories
   lack is unchecked ("missing from declared repositories; jvmup could not
-  read the repositories Mill resolves with"), not missing. List such
+  read the repositories Mill resolves with (repositoriesTask)"), not missing. List such
   repositories in `repositories`, with the credentials in the URL or in
   `JVMUP_REPO_<ID>_*`.
 
@@ -1884,7 +1900,7 @@ own, and jvmup sends it the same way: see
   makes one, since Ant fails when the loader does not exist yet; with the
   property `ant.reuse.loader` set, to any value, in the build, with `-D`
   in `ANT_ARGS` or in the JVM's options (`ANT_OPTS`, `JAVA_TOOL_OPTIONS`,
-  `JDK_JAVA_OPTIONS`; Ant makes system properties properties of the
+  `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`; Ant makes system properties properties of the
   build, and `-D` in `ANT_ARGS` wins over every other) a `classpathref` shares the loader
   `ant.loader.<path id>`, which a `<script>`, `<scriptcondition>`,
   `<scriptselector>`, `<scriptmapper>` or `<scriptfilter>` with a
@@ -2107,7 +2123,10 @@ but not a password without a username, which is not sent.
 the repository ID upper-cased with every character other than `A–Z` and
 `0–9` replaced by `_` (`company-releases` →
 `JVMUP_REPO_COMPANY_RELEASES_USERNAME`, `mySecure` →
-`JVMUP_REPO_MYSECURE_USERNAME`). Each one overrides only its own field.
+`JVMUP_REPO_MYSECURE_USERNAME`, `repo.example.com:8443` →
+`JVMUP_REPO_REPO_EXAMPLE_COM_8443_USERNAME`). Each one overrides only its
+own field. A password is not sent without a username: set both, unless
+another source gives the repository its username.
 
 ### Non-ASCII characters on the wire
 
@@ -2224,12 +2243,13 @@ jvmup does too:
   `credentialEncoding` says, in Maven 3.9, in 3.10 before 3.10.3 and in
   4.0.0-alpha-5 to rc-7 (maven-resolver before 2.0.27), so `é` goes as `?`;
   Maven 3.10.3 keeps `credentialEncoding`, and jvmup takes a Maven 4 after
-  rc-7 to do so too. The proxy's credentials are not affected (observed
-  with 3.9.11, 3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3; the repository's
-  also with every Maven 4 from 4.0.0-alpha-9 to rc-7, from alpha-9 to rc-5 with
-  `maven.resolver.transport=apache`, as their JDK transport ignores the
-  option, and with alpha-5, alpha-7 and alpha-8; that 3.9.0 and alpha-3
-  ignore it was observed too).
+  rc-7 to do so too. The proxy's credentials are not affected.
+
+  Observed for the repository's and the proxy's credentials with 3.9.11,
+  3.9.16, 3.10.0, 3.10.1, 3.10.2 and 3.10.3, and for the repository's with
+  4.0.0-alpha-5, alpha-7, alpha-8 and every Maven 4 from alpha-9 to rc-7. From
+  alpha-9 to rc-5 it was seen with `maven.resolver.transport=apache`: the JDK
+  transport, their default, ignores the option. So do 3.9.0 and alpha-3.
 
 **Maven sometimes sends `?` for `é`.** Maven 3.9.0 to 3.9.12 and
 4.0.0-alpha-3 to rc-5, with the native transport and without
@@ -2247,7 +2267,7 @@ alpha-9 and rc-5; not with 3.9.16, 3.10.3, rc-6 and rc-7). jvmup sends
 versions that such a build fails to download. Maven 3.9.13 or later, or a
 password of ASCII characters only, avoids it.
 
-jvmup reads them from `.mvn/maven.config` and `MAVEN_ARGS`, and, as system
+jvmup reads them from `MAVEN_ARGS` and `.mvn/maven.config`, and, as system
 properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
 `.mvn/jvm.config`,
 `JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
@@ -2255,9 +2275,9 @@ winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
 `.mvn/jvm.config` wins over `MAVEN_OPTS`), and, below all of these, from
 the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
-`-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and those active by
-default that `-P` does not turn off (the settings files, or Maven's
-effective settings). That holds for every resolver option above, for
+`-P` (in `.mvn/maven.config` or `MAVEN_ARGS`) names, and, from Maven 3.10,
+those active by default that `-P` does not turn off (the settings files, or
+Maven's effective settings). That holds for every resolver option above, for
 `maven.repository.credentialScope` and for the `useSystemProperties`
 options of the [proxy section](#proxies) (observed with Maven 3.9.11,
 3.10.3 and 4.0.0-rc-7). jvmup cannot see `-D` options typed on the `mvn`
@@ -2713,15 +2733,24 @@ A Kotlin script (`@file:Repository`) takes only the username and the password
 of a `settings.xml` server, never its `<httpHeaders>`. The server's `<id>` is
 the repository's URL as written, with each of ``/ \ : < > " | ? *`` as `_`:
 `https___repo.example_m2_` for `https://repo.example/m2/`. jvmup reads that
-one, else one with the repository's ID in jvmup, and sends no headers
-(observed with Kotlin 2.5.0 through a logging server). With
-`options = ["maven_repository_id=corp"]` the ID is `corp`, as written, for the
-server, for a mirror's `<mirrorOf>` and in jvmup (`JVMUP_REPO_CORP_USERNAME`),
-and no other server is looked up, unless the ID is the URL's host or
-`central`, which jvmup takes for none. Kotlin and jvmup ignore blanks and line
-breaks before and after the URL; Kotlin then finds no server for it, unless the
-script gives an ID, and jvmup sends none (`check --model` does, as a model does
-not hold the blank). A login in the
+one, else the one whose `<id>` is the repository's ID in jvmup (the URL's
+host, with a port that is not the scheme's default, as in
+`JVMUP_REPO_<ID>_USERNAME`), and sends no headers
+(observed with Kotlin 2.5.0 through a logging server).
+
+With `options = ["maven_repository_id=corp"]` the ID is `corp`, with a line
+break or a tab in it as a blank. It is the ID of the server, of a mirror's
+`<mirrorOf>` and of the repository in jvmup (`JVMUP_REPO_CORP_USERNAME`), and
+no other server is looked up. One exception: jvmup treats an ID that is the
+URL's host (and port) or `central` as if the script gave none, and looks up the server
+named after the URL.
+
+Kotlin asks the URL without the blanks and line breaks around it, but looks
+for a server with them in its ID, so it finds none, unless the script gives a
+`maven_repository_id`. jvmup does the same, but for `check --model`: a model
+holds the URL without the blanks, so jvmup sends the server's login there.
+
+A login in the
 annotation's `options` goes instead of the server's (see
 [credentials in build files](#credentials-in-build-files)).
 
@@ -4454,13 +4483,13 @@ A repository that answers with an error (HTTP 401/402/5xx, timeout, network
 failure) is reported once, grouped:
 
 ```
-Error: sonatype-releases: metadata request returned HTTP 402 (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
+Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
 ```
 
 The dependency is still decided from the repositories that did answer, so
 a newer version held only by the failed repository can be missed. Those
 results keep their status (`outdated`, `current`) and counts, but name the
-failed repository: the text report adds `(sonatype-releases failed)` to the
+failed repository: the text report adds `(company failed)` to the
 row, markdown adds it to the status, and JSON lists it in
 `failedRepositories` (named as in the error line). The error line counts them as "results may be
 stale"; it has no such note when no other repository answered (those
@@ -4855,9 +4884,10 @@ in 3.9, `aether.transport.apache.` in 3.10 and 4) other than `standard` or
 repository; jvmup reports the repository as not sent, naming the option
 but not its value (observed with 3.9.9, 3.9.16, 3.10.3 and 4.0.0-rc-7). jvmup reads them
 where Maven's session does: the properties of the active settings
-profiles, then `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`
-and `MAVEN_OPTS`, then the `-D` options of `.mvn/maven.config` and
-`MAVEN_ARGS` (Maven 3.9 and later), a later one winning.
+profiles, then the JVM's options (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
+`.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` and `_JAVA_OPTIONS`),
+then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (Maven 3.9
+and later), a later one winning.
 
 Wagon reads the system properties `maven.wagon.http.retryHandler.count`
 (3, read as `Integer.getInteger` does: `0x1` and `010` are numbers too) and
@@ -5054,7 +5084,8 @@ decision:
   `useSystemProperties`).
 
 jvmup reads these options from the active settings profiles, `JAVA_TOOL_OPTIONS`,
-`JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `.mvn/maven.config`
+`JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`,
+`_JAVA_OPTIONS`, `.mvn/maven.config`
 and `MAVEN_ARGS`, a later one winning, as Maven's session does. The
 settings profiles are those `<activeProfiles>` or `-P` name and, from
 Maven 3.10, those active by default; a profile that a property
