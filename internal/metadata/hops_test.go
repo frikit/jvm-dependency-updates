@@ -286,10 +286,10 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 	pants := t.TempDir()
 	writeFiles(t, pants, map[string]string{"credentials.properties": "r.host=127.0.0.1\nr.username=cu\nr.password=cp\n"})
 	for _, tc := range []struct {
-		name, tool, version, coursier string
-		build                         *model.BuildConfig
-		netrc                         bool
-		want                          []string
+		name, tool, version, client, coursier string
+		build                                 *model.BuildConfig
+		netrc                                 bool
+		want                                  []string
 	}{
 		{name: "scala-cli 1.20.0", tool: "scala-cli", version: "1.20.0", coursier: "http://{host} cu:cp", want: []string{"", "cu"}},
 		{name: "scala-cli 1.20.0, a realm", tool: "scala-cli", version: "1.20.0", coursier: "http://{host}(Realm) cu:cp", want: []string{"", "cu"}},
@@ -312,6 +312,8 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 		{name: "https only", tool: "scala-cli", version: "1.20.0", coursier: good, want: []string{"su"}},
 		{name: "a port before coursier 2.1.27", tool: "scala-cli", version: "1.19.0", coursier: "http://{host} cu:cp", want: []string{"su"}},
 		{name: "installs of different resolvers", tool: "bazel", version: "8.9.0", coursier: good, build: mixed, want: []string{"su"}},
+		// Coursier does not read a repository of another client.
+		{name: "a client of its own", tool: "scala-cli", version: "1.20.0", client: model.ClientIvy, coursier: "http://{host} cu:cp", want: []string{"su"}},
 		// Tools without coursier keep the order they had.
 		{name: "Gradle", tool: "gradle", version: "9.9.4", coursier: "http://{host} cu:cp", want: []string{"su"}},
 		{name: "a tool jvmup does not know", tool: "mytool", coursier: "http://{host} cu:cp", want: []string{"cu"}},
@@ -334,7 +336,7 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 			c := NewClient(Options{HomeDir: home, ProjectDir: t.TempDir(), Tool: tc.tool, ToolVersion: tc.version, Concurrency: 1, Build: tc.build})
 			t.Setenv("HOME", home)
 			t.Setenv("USERPROFILE", home)
-			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL}, "org.example", "lib")
+			_, err := c.Versions(t.Context(), model.Repository{ID: "corp", URL: s.URL, Client: tc.client}, "org.example", "lib")
 			var users []string
 			for _, a := range seen() {
 				data, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "Basic "))

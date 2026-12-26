@@ -1248,8 +1248,10 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	portAware := s.tool != "sbt" || !s.sbtHostOnly() && !repo.ReadByIvy()
 	// Of the tools, only sbt reads ~/.sbt: a login of the tool's own for u,
 	// a ~/.netrc entry above or an entry of its coursier, which coursierHops
-	// sends once u asks, is not replaced by one from there (#249).
-	sbtFiles := !ivyOnly && !scalafmt && !c.sends() && !s.coursierHasEntry(sc, u, writtenScheme(repo.URL, u))
+	// sends once u asks (to a repository without a client, coursierLoop), is
+	// not replaced by one from there (#249).
+	sbtFiles := !ivyOnly && !scalafmt && !c.sends() &&
+		(repo.Client != "" || !s.coursierHasEntry(sc, u, writtenScheme(repo.URL, u)))
 	if hc, ok := s.hostFile(u.Host); ok && portAware && sbtFiles {
 		c = hc
 	} else if hc, ok := s.hostFile(u.Hostname()); ok && sbtFiles {
