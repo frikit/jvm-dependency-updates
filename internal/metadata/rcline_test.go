@@ -1195,3 +1195,13 @@ func TestMavenrcFunctionEnds(t *testing.T) {
 		t.Errorf("copy: %q", got)
 	}
 }
+
+// inLoop names the words that open a loop itself: they are those that done
+// ends (#250).
+func TestInLoopWords(t *testing.T) {
+	for w := range shellBlockWords {
+		if got, want := inLoop([]string{"{", w, "("}, nil), slices.Contains(shellOpeners["done"], w); got != want {
+			t.Errorf("%s: in a loop %v, want %v", w, got, want)
+		}
+	}
+}
