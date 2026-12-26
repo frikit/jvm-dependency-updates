@@ -234,7 +234,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.63.1
+VERSION=0.63.2
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -292,7 +292,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.63.2-0.20261226120000-abcdef123456`.
+`0.63.3-0.20261226120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -358,10 +358,11 @@ project (sbt build)
 
 When a repository fails, an `Error` line above the summary names it; the
 check still uses the repositories that answered. For example, a build whose
-`company` repository answers HTTP 500 prints:
+`company` repository answers HTTP 500 prints this (the number of
+attempts is given when jvmup retried as the build tool does):
 
 ```
-Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3)
+Error: company: metadata request returned HTTP 500 (after 5 attempts, as sbt 1.13.2 makes) (14 lookups, e.g. org.scala-lang:scala3-library_3)
 ```
 
 A retired repository is not searched and gets a `Warning` line instead:
@@ -1332,7 +1333,8 @@ files have their `%(name)s` placeholders replaced, recursively: `env.NAME`
 for an environment variable, `buildroot`, `homedir`, `user`,
 `pants_workdir` and `pants_distdir`, and the string values of `[DEFAULT]`
 and of the value's own section. A placeholder in a value that replaces one
-is replaced in turn, also in an environment variable's value; the options
+is replaced in turn; jvmup does so in an environment variable's value too,
+which was not compared with a run of Pants. The options
 that `PANTS_*` variables set are taken literally. A
 placeholder without a value, in any section, also inside nested arrays
 and the tables of an array, stops Pants before it
@@ -1342,7 +1344,9 @@ dependency is unchecked with Pants' reason; so do placeholders that lead
 back to one another, on which Pants recurses without end. jvmup expands
 at most 63 rounds and 1 MiB per value, and writes at most 8 MiB for all
 the values of a file (array items included), and skips a value past that
-with a warning, as Pants would expand it. A value `@path` (relative to the build root; `@?path` when the
+with a warning, although Pants would expand it. These limits are jvmup's
+own and were not compared with a run of Pants. A value `@path` (relative to
+the build root; `@?path` when the
 file may be missing, `@@` for a literal `@`) is read from the file: a
 JSON or YAML list of strings replaces a list option, a dict a dict
 option, and the text of another file is parsed as the value would be;
@@ -6654,7 +6658,7 @@ A repository that answers with an error (HTTP 401/402/5xx, timeout, network
 failure) is reported once, grouped:
 
 ```
-Error: company: metadata request returned HTTP 500 (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
+Error: company: metadata request returned HTTP 500 (after 5 attempts, as sbt 1.13.2 makes) (14 lookups, e.g. org.scala-lang:scala3-library_3; 3 results may be stale)
 ```
 
 The dependency is still decided from the repositories that did answer, so
@@ -7951,7 +7955,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.63.1
+          VERSION: 0.63.2
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -8016,8 +8020,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.1/jvmup_0.63.1_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.63.1_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.63.1_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.2/jvmup_0.63.2_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.63.2_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.63.2_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -10208,6 +10212,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.2 — 2026-12-26
+
+### Fixed
+
+- With only one of `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` set, and a login in
+  the repository's URL, jvmup no longer joins that variable with the other half of a
+  login in an sbt credentials file, when the tool is not sbt (#253).
+- Docs: the example of a failing repository names the number of attempts, as jvmup
+  prints it, and the page on Pants says what was not compared with Pants (#254).
+
 ## 0.63.1 — 2026-12-26
 
 ### Fixed
@@ -10222,8 +10236,9 @@ change behaviour.
   - a `~/.netrc` entry that Bazel's resolvers read.
 - Maven's rc files: a line with very many open blocks is read faster, in 1 s
   instead of 10 for 50,000 of them (#250).
-- Every page was checked against the code, and what was out of date, incomplete
-  or contradictory is corrected: the platforms, what jvmup runs and reads
+- The docs were compared with the code, and what was found out of date, incomplete
+  or contradictory is corrected (what a build tool itself does was not checked
+  again): the platforms, what jvmup runs and reads
   (`SECURITY.md`), Gradle credentials set in the build script, an example for
   `COURSIER_CREDENTIALS` that older coursier versions ignored, and Buck2's
   `maven_repo`, among about 60 passages (#251).

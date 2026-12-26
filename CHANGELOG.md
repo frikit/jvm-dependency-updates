@@ -6,6 +6,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.2 — 2026-12-26
+
+### Fixed
+
+- With only one of `JVMUP_REPO_<ID>_USERNAME` and `_PASSWORD` set, and a login in
+  the repository's URL, jvmup no longer joins that variable with the other half of a
+  login in an sbt credentials file, when the tool is not sbt (#253).
+- Docs: the example of a failing repository names the number of attempts, as jvmup
+  prints it, and the page on Pants says what was not compared with Pants (#254).
+
 ## 0.63.1 — 2026-12-26
 
 ### Fixed
