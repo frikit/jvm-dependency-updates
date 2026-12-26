@@ -1172,6 +1172,9 @@ func TestMavenrcFunctionEnds(t *testing.T) {
 		"{\nlog(){ echo \"$@\"; }\nMAVEN_OPTS=-Xmx1g\n}\n":             "line 3 " + inBlock,
 		"log(){\nMAVEN_OPTS=-Xmx1g\n}\n":                               "line 2 " + inFunction,
 		"g() {\nf(){\n:\n}\nexit 1\n}\n":                               "line 5 " + inFunction,
+		"g()\n{\nf(){\n:\n}\nMAVEN_OPTS=-Xmx1g\n}\n":                   "line 6 " + inFunction,
+		"function g # c\n\n{\nf(){ :; }\nexit 1\n}\n":                  "line 5 " + inFunction,
+		"h() { :; }\n{\nf(){\n:\n}\nexit 1\n}\n":                       "line 6 " + inBlock,
 		"{\nf(){\n:\n}\nk(){\nMAVEN_OPTS=-Xmx1g\n}\n}\n":               "line 6 " + inFunction,
 		"(\na(){ :; }; f(){\n{ \\\n:\n}\n}\n)\nMAVEN_OPTS=-Xmx1g\n":    "line 8 " + after,
 	} {

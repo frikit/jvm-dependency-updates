@@ -837,8 +837,8 @@ var shellPrefixWords = map[string]bool{"then": true, "else": true, "elif": true,
 func shellJoinedWhy(lines []string) string {
 	var blocks []string
 	var bodies []bool
+	function := false // also with its { on the next line
 	for _, line := range lines {
-		function := false
 		for _, w := range shellCommandWords(strings.ReplaceAll(line, "(){", "() {")) {
 			switch d := shellBlockWords[w]; {
 			case w == "()":
@@ -849,6 +849,9 @@ func shellJoinedWhy(lines []string) string {
 			case d < 0:
 				blocks = closeShellBlock(blocks, w)
 				bodies = bodies[:len(blocks)]
+				function = false
+			default:
+				function = false
 			}
 		}
 	}
