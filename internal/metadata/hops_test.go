@@ -356,7 +356,15 @@ func TestCoursierEntryOverSbtFile(t *testing.T) {
 func TestURLLoginOverSbtFile(t *testing.T) {
 	for _, tc := range []struct {
 		name, tool, version, settings, env, want string
+		alone                                    string // the only variable set, JVMUP_REPO_CORP_<alone>
 	}{
+		// A password alone is not sent; a user alone goes, with no password,
+		// as without the sbt file (#253).
+		{name: "JBang, a password alone", tool: "scripts", alone: "PASSWORD", want: "uu"},
+		{name: "Maven 3.10.3, a password alone", tool: "maven", version: "3.10.3", alone: "PASSWORD", want: "uu"},
+		{name: "Gradle, a password alone", tool: "gradle", version: "9.9.4", alone: "PASSWORD", want: "uu"},
+		{name: "scala-cli, a password alone", tool: "scala-cli", version: "1.20.0", alone: "PASSWORD", want: "uu"},
+		{name: "JBang, a user alone", tool: "scripts", alone: "USERNAME", want: "x:"},
 		{name: "JBang", tool: "scripts", want: "uu"},
 		{name: "JBang, a server", tool: "scripts", settings: "corp", want: "mu"},
 		{name: "JBang, a server for another repository", tool: "scripts", settings: "other", want: "uu"},
@@ -379,6 +387,9 @@ func TestURLLoginOverSbtFile(t *testing.T) {
 				t.Setenv("JVMUP_REPO_CORP_USERNAME", tc.env)
 				t.Setenv("JVMUP_REPO_CORP_PASSWORD", "ep")
 			}
+			if tc.alone != "" {
+				t.Setenv("JVMUP_REPO_CORP_"+tc.alone, "x")
+			}
 			s, seen := heldServer(t, 401)
 			home := t.TempDir()
 			files := map[string]string{".sbt/.credentials": "realm=Realm\nhost=127.0.0.1\nuser=su\npassword=sp\n"}
@@ -392,7 +403,10 @@ func TestURLLoginOverSbtFile(t *testing.T) {
 			for _, a := range seen() {
 				if a != "" {
 					data, _ := base64.StdEncoding.DecodeString(strings.TrimPrefix(a, "Basic "))
-					user, _, _ := strings.Cut(string(data), ":")
+					user, pass, _ := strings.Cut(string(data), ":")
+					if pass == "" {
+						user += ":"
+					}
 					users[user] = true
 				}
 			}
