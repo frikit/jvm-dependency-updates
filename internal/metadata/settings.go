@@ -818,7 +818,7 @@ func readSettings(opts Options) (s settings, err error) {
 			return s, err
 		}
 		if host != "" {
-			cred.source = sbtFileSource + f.Name()
+			cred.source = "sbt credentials file " + f.Name()
 			s.hosts[strings.ToLower(host)] = cred
 			s.hostsExact[host] = cred
 		}
@@ -1215,6 +1215,9 @@ type credScope struct {
 	// scalafmt: a repository of sbt-scalafmt's scalafmt-dynamic, whose
 	// coursier picks coursier's own credentials (scalafmtAuto).
 	scalafmt bool
+	// urlLogin: the tool sends the user and password in the repository's
+	// URL, if no other login goes (Client.getOnce sets it) (#253).
+	urlLogin bool
 }
 
 func (s *settings) scope(id string) credScope {
@@ -1247,10 +1250,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 	// host:port, from a credentials file too (sbtHostMatches) (#80).
 	portAware := s.tool != "sbt" || !s.sbtHostOnly() && !repo.ReadByIvy()
 	// Of the tools, only sbt reads ~/.sbt: a login of the tool's own for u,
-	// a ~/.netrc entry above or an entry of its coursier, which coursierHops
+	// the URL's, a ~/.netrc entry above or an entry of its coursier, which coursierHops
 	// sends once u asks (to a repository without a client, coursierLoop), is
-	// not replaced by one from there (#249).
-	sbtFiles := !ivyOnly && !scalafmt && !c.sends() &&
+	// not replaced by one from there (#249), nor by half of one, with a
+	// JVMUP_REPO_<ID>_* variable for the other half (#253).
+	sbtFiles := !ivyOnly && !scalafmt && !c.sends() && (s.tool == "sbt" || !sc.urlLogin) &&
 		(repo.Client != "" || !s.coursierHasEntry(sc, u, writtenScheme(repo.URL, u)))
 	if hc, ok := s.hostFile(u.Host); ok && portAware && sbtFiles {
 		c = hc
@@ -1625,10 +1629,6 @@ func (s *settings) ivyEntries() bool {
 		return (s.tool == "sbt" && sbtHostCredential(bc) || s.tool != "sbt" && bc.Ivy) && !bc.Empty()
 	})
 }
-
-// sbtFileSource starts the source of a login of a file in ~/.sbt; the file's
-// name follows.
-const sbtFileSource = "sbt credentials file "
 
 // hostFile returns the entry of an sbt credentials file in ~/.sbt for
 // host: in the same case for sbt, which compares it so (sbtHostMatches),
