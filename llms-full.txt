@@ -5306,8 +5306,10 @@ its own when that is 6 characters or more.
 
 The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
-the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
-`sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
+the global settings and plugins (`sbt.global.base`, or `~/.sbt/1.0` for
+sbt 1 and, for sbt 2, the folder `2` in `SBT_CONFIG_HOME`, in `sbt` of
+`XDG_CONFIG_HOME` (`LOCALAPPDATA` on Windows) or in `~/.config/sbt`, the
+first that is set); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
 the builds that its settings scripts include by a literal path
 (`includeBuild("build-logic")`, also nested ones), with all the `.kt`,
 `.groovy` and `.java` sources of an included build such as its convention

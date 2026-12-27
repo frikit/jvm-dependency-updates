@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -37,8 +38,7 @@ var quoted = regexp.MustCompile(`"([^"\n]*)"`)
 
 // readBuild reads the definition of the sbt build in dir: the .sbt files
 // of its projects (subprojects), project/ (the meta-build, its own project/ included) and the global
-// settings and plugins (sbt.global.base, by default ~/.sbt/1.0 for sbt 1
-// and ~/.sbt/2 for sbt 2).
+// settings and plugins (globalBases).
 func readBuild(dir string) buildReads {
 	r := buildReads{sysProps: sbtSystemProperties(dir)}
 	read := func(path string) {
@@ -78,17 +78,44 @@ func readBuild(dir string) buildReads {
 	}
 	subprojects(dir, read)
 	sources(filepath.Join(dir, "project"), true)
-	var globals []string
-	if base := r.sysProps["sbt.global.base"]; base != "" {
-		globals = append(globals, base)
-	} else if home, err := os.UserHomeDir(); err == nil {
-		globals = append(globals, filepath.Join(home, ".sbt", "1.0"), filepath.Join(home, ".sbt", "2"))
-	}
-	for _, g := range globals {
+	home, _ := os.UserHomeDir()
+	for _, g := range globalBases(r.sysProps["sbt.global.base"], home, runtime.GOOS, os.Getenv) {
+		if !filepath.IsAbs(g) {
+			g = filepath.Join(dir, g)
+		}
 		sources(g, false)
 		sources(filepath.Join(g, "plugins"), true)
 	}
 	return r
+}
+
+// globalBases returns the folders sbt may read its global settings from,
+// and its global plugins in their plugins folder: base (sbt.global.base) if
+// set, else ~/.sbt/1.0 for sbt 1 and for sbt 2 the folder 2 of
+// SBT_CONFIG_HOME, of sbt in XDG_CONFIG_HOME (in LOCALAPPDATA on Windows)
+// or of ~/.config/sbt, the first that is set
+// (sbt.internal.SysProp.defaultGlobalBaseDirectory; seen with 2.0.0 and
+// 2.1.4). The first release candidates of sbt 2 (RC9, say) read ~/.sbt/2.
+func globalBases(base, home, goos string, getenv func(string) string) []string {
+	if base = strings.TrimSpace(base); base != "" {
+		return []string{base}
+	}
+	var out []string
+	if home != "" {
+		out = append(out, filepath.Join(home, ".sbt", "1.0"), filepath.Join(home, ".sbt", "2"))
+	}
+	config := "XDG_CONFIG_HOME"
+	if goos == "windows" {
+		config = "LOCALAPPDATA"
+	}
+	if d := strings.TrimSpace(getenv("SBT_CONFIG_HOME")); d != "" {
+		out = append(out, filepath.Join(d, "2"))
+	} else if d := strings.TrimSpace(getenv(config)); d != "" {
+		out = append(out, filepath.Join(d, "sbt", "2"))
+	} else if home != "" {
+		out = append(out, filepath.Join(home, ".config", "sbt", "2"))
+	}
+	return out
 }
 
 // subprojects calls read with each .sbt file of the build in dir: those of

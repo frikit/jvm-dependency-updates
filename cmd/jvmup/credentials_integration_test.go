@@ -349,7 +349,7 @@ func exportIsolated(t *testing.T, tool, dir string) string {
 // -Duser.home there too: Maven, Gradle and Mill in JAVA_TOOL_OPTIONS, which
 // they all read, and in MAVEN_OPTS or GRADLE_OPTS, which come after it on
 // the command line; sbt in SBT_OPTS, with its global base (~/.sbt/1.0,
-// ~/.sbt/2), boot directory, Ivy home (~/.ivy2, which holds
+// ~/.config/sbt/2), boot directory, Ivy home (~/.ivy2, which holds
 // .sbt.ivy.lock), coursier cache and Maven local repository. The
 // developer's JVM option variables (_JAVA_OPTIONS and the like), which
 // would override them, lose those properties. Maven's local repository
