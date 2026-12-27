@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // repoCredential is one entry of the credentials files the init script
@@ -159,7 +159,7 @@ func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 	files, err := matchingFiles(dir, pattern)
 	ok = err == nil
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			ok = false
 			continue
@@ -449,7 +449,7 @@ func problemWarnings(dir, gradleVersion string) []string {
 		warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")
 	}
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		var list []credentialProblem
 		if err != nil || json.Unmarshal(data, &list) != nil {
 			warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")

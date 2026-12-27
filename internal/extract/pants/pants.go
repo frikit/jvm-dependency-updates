@@ -6,6 +6,7 @@ package pants
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -59,7 +60,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		CoursierVersion: coursierVersion(cfg.coursier, cfg.version)}
 	index := map[string]int{}
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return nil, err
 		}
@@ -209,7 +210,7 @@ func pantsVersion(file string) string {
 		}
 		file = f
 	}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return ""
 	}

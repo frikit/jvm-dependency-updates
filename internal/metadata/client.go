@@ -28,6 +28,7 @@ import (
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -2908,7 +2909,7 @@ func decode(body io.Reader) ([]string, error) {
 
 func localVersions(dir string) ([]string, error) {
 	for _, name := range []string{"maven-metadata-local.xml", "maven-metadata.xml"} {
-		f, err := os.Open(filepath.Join(dir, name))
+		f, err := readfile.Open(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

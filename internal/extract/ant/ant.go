@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"maps"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func (Extractor) Detect(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, "ivy.xml")); err == nil {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "build.xml"))
+	data, err := readfile.Read(filepath.Join(dir, "build.xml"))
 	return err == nil && declaresDependencies.Match(data)
 }
 
@@ -435,10 +436,14 @@ type build struct {
 	// properties set when Ant runs the task that holds them (viewAt)
 	// (#132, #144).
 	collectors []func() error
+	// ranBefore keeps, while the collectors run, the targets that ran
+	// before each (viewAt).
+	ranBefore map[*target][]*node
 }
 
 // collect runs the collectors.
 func (b *build) collect() error {
+	b.ranBefore = map[*target][]*node{}
 	for _, f := range b.collectors {
 		if err := f(); err != nil {
 			return err
@@ -459,6 +464,9 @@ func (b *build) viewAt(n *node) *props {
 	if t == nil {
 		return b.props.before(b.seq[runsAs(n)])
 	}
+	if ran, ok := b.ranBefore[t]; ok {
+		return b.props.ran(ran, t.n, n.offset)
+	}
 	runs := func(order []*target) ([]*node, bool) {
 		var ran []*node
 		for _, o := range order {
@@ -474,6 +482,9 @@ func (b *build) viewAt(n *node) *props {
 	ran, ok := runs(b.runOrder(b.targets[b.defaultTarget]))
 	if !ok {
 		ran, _ = runs(b.runOrder(t))
+	}
+	if b.ranBefore != nil {
+		b.ranBefore[t] = ran
 	}
 	return b.props.ran(ran, t.n, n.offset)
 }
@@ -822,7 +833,7 @@ func (b *build) manage() {
 // textFile reads <dependencies file="...">: one coords string per line,
 // everything after # is a comment; p expands them.
 func (b *build) textFile(file string, p *props) error {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		b.warnings = append(b.warnings, "dependencies file not found: "+file)
 		return nil

@@ -20,6 +20,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -65,6 +66,10 @@ func (Extractor) Detect(dir string) bool {
 func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
+		return nil, err
+	}
+	// Maven would wait for a pipe without end.
+	if err := readfile.CheckIn(root, "pom.xml", filepath.Join(".mvn", "maven.config"), filepath.Join(".mvn", "jvm.config")); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp("", "jvmup-maven-*")

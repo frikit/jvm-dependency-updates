@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
 
@@ -329,7 +330,7 @@ func (r *fromfileRequest) read(root string) (string, bool, error) {
 	if !filepath.IsAbs(path) {
 		path = filepath.Join(root, path)
 	}
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if err != nil {
 		if r.optional && errors.Is(err, fs.ErrNotExist) {
 			return "", false, nil

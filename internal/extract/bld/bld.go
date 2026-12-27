@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -72,7 +73,7 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, lookup
 	b := &builder{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root},
 		lookupEnv: lookupEnv, readCreds: !opts.SkipBuildConfig}
 	b.wrapperFile = filepath.Join(root, wrapperPath)
-	if b.wrapper, err = os.ReadFile(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if b.wrapper, err = readfile.Read(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if b.wrapper != nil {
@@ -123,7 +124,7 @@ type builder struct {
 // system properties, which come first, are read by readSystemProperties.
 func (b *builder) readProperties(home string) {
 	read := func(file string) bool {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				b.warn(fmt.Sprintf("%s cannot be read; its properties are not used", file))
@@ -257,7 +258,7 @@ func (b *builder) sources(dir string) error {
 			continue
 		}
 		b.seen[f] = true
-		data, err := os.ReadFile(f)
+		data, err := readfile.Read(f)
 		if err != nil {
 			return err
 		}

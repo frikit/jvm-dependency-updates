@@ -25,6 +25,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	jvmversion "github.com/frikit/jvm-dependency-updates/internal/version"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
@@ -98,6 +99,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			buildFile = filepath.Join(dir, f)
 			break
 		}
+	}
+	// Mill would wait for a pipe without end.
+	if err := readfile.Check(buildFile); err != nil {
+		return nil, err
 	}
 	bin := millCommand(dir, opts.Command, runtime.GOOS)
 	if err := extract.OnPath(ctx, dir, bin); err != nil {
@@ -766,7 +771,7 @@ func launcherOptions(dir, name string) []string {
 func readLauncherOptions(dir, name string) (opts, unread []string) {
 	read := func(f string) ([]byte, bool) {
 		path := filepath.Join(dir, filepath.FromSlash(f))
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		// Only a file that is there counts, as Mill's launcher asks
 		// Files.exists first: a .config that is a file (ENOTDIR), or a
 		// folder that cannot be searched (EACCES), hides it from Mill too
@@ -1290,7 +1295,7 @@ func repositoriesTaskOverrides(dir string) []string {
 		if !strings.HasSuffix(name, ".mill") && !(strings.HasPrefix(rel, "mill-build/") && strings.HasSuffix(name, ".scala")) {
 			return nil
 		}
-		if b, err := os.ReadFile(path); err == nil && overridesRepositoriesTask.Match(b) {
+		if b, err := readfile.Read(path); err == nil && overridesRepositoriesTask.Match(b) {
 			files = append(files, rel)
 		}
 		return nil
@@ -1560,7 +1565,7 @@ func probeMillVersion(ctx context.Context, bin, dir string) string {
 func readMillVersion(dir string) (version, file string) {
 	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
 		path := filepath.Join(dir, f)
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := readfile.Read(path); err == nil {
 			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
 			if v := strings.TrimSpace(first); v != "" {
 				return v, path
@@ -1569,7 +1574,7 @@ func readMillVersion(dir string) (version, file string) {
 		}
 	}
 	if path := filepath.Join(dir, "build.mill.yaml"); exists(path) {
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := readfile.Read(path); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
 				if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "mill-version" {
 					if v = headerValue(v); v != "" {
@@ -1582,12 +1587,11 @@ func readMillVersion(dir string) (version, file string) {
 	}
 	for _, f := range buildFiles {
 		path := filepath.Join(dir, f)
-		fh, err := os.Open(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			continue
 		}
-		defer fh.Close()
-		sc := bufio.NewScanner(fh)
+		sc := bufio.NewScanner(bytes.NewReader(data))
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if !strings.HasPrefix(line, "//|") {
@@ -1621,7 +1625,7 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
 		return nil, false
 	}
-	data, err := os.ReadFile(buildFile)
+	data, err := readfile.Read(buildFile)
 	if err != nil {
 		return nil, false
 	}

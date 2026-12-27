@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
@@ -47,7 +48,7 @@ func (e Extractor) extract(dir string, opts extract.Options, goos, home string, 
 		return nil, err
 	}
 	file := filepath.Join(root, buildFile)
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +693,7 @@ func (b *build) addCredentials(dir string) {
 		return
 	}
 	file := filepath.Join(dir, "config.yaml")
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return
 	}

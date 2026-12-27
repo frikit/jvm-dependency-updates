@@ -2,12 +2,12 @@ package gradle
 
 import (
 	"io/fs"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // exportExtras holds what the init script writes next to the model for jvmup
@@ -131,7 +131,7 @@ func readBuildWords(dirs []buildDir) (buildWords, error) {
 			if info, err := d.Info(); err != nil || info.Size() > maxBuildFile {
 				return nil
 			}
-			data, err := os.ReadFile(path)
+			data, err := readfile.Read(path)
 			if err != nil {
 				return nil
 			}

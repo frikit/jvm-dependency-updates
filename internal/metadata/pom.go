@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -124,7 +125,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		if err != nil {
 			return nil, err
 		}
-		f, err := os.Open(filepath.Join(root, filepath.Join(parts...)))
+		f, err := readfile.Open(filepath.Join(root, filepath.Join(parts...)))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}

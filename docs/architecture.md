@@ -82,6 +82,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/extract/extracttest` | helpers for the exporters' integration tests |
 | `internal/edn`, `internal/starlark`, `internal/yamlite` | parsers for EDN and Clojure source, a Starlark subset and a YAML subset; none evaluates code |
 | `internal/javaprops` | reader of the `java.util.Properties` format of settings and credentials files |
+| `internal/readfile` | reads a build's files: refuses pipes, devices and very large files |
 | `internal/netrc` | `.netrc` reader, the two ways Bazel's Maven rules read one |
 | `internal/testcache` | test support: a coursier cache of the tests' own, no daemons left behind, cleanup at exit |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |

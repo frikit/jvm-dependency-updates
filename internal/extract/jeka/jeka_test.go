@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -386,5 +387,23 @@ func TestChildBasesThroughLinks(t *testing.T) {
 	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
 	if err != nil || len(p.Modules) != 2 {
 		t.Fatalf("got %+v, %v", p, err)
+	}
+}
+
+// Properties that name each other several times stop growing (#284).
+func TestPropertyGrowth(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("p0=xxxxxxxxxx\nv=1.0\n")
+	for i := 1; i <= 10; i++ {
+		fmt.Fprintf(&b, "p%d=%s\n", i, strings.Repeat(fmt.Sprintf("${p%d}", i-1), 40))
+	}
+	b.WriteString("jeka.classpath=a:big:${p10} a:b:${v}\n")
+	start := time.Now()
+	_, got := extractFiles(t, map[string]string{"jeka.properties": b.String()})
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
+	}
+	if text := fmt.Sprint(got); len(text) > 1<<20 {
+		t.Errorf("%d bytes", len(text))
 	}
 }

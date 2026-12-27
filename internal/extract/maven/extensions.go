@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -41,7 +42,7 @@ func coreExtensions(root, base, mavenVersion string) (deps []model.Dependency, w
 		dir = base
 	}
 	file := filepath.Join(dir, ".mvn", "extensions.xml")
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", nil
 	}

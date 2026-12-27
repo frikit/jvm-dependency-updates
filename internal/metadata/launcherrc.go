@@ -1,7 +1,7 @@
 package metadata
 
 import (
-	"os"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -43,7 +43,7 @@ func readLauncherRC(tool string, getenv func(string) string, goos string) mavenr
 		return getenv(n)
 	}
 	read := func(file, shown string, batch bool) {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return
 		}

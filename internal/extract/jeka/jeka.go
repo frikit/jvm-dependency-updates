@@ -18,6 +18,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -188,6 +189,7 @@ type props struct {
 	sysprops map[string]string
 	env      map[string]string
 	global   []byte
+	budget   int // what interpolate may still add
 }
 
 // withEnvironment returns p with the sources JeKa reads around the
@@ -204,7 +206,7 @@ func (x *extractor) withEnvironment(p *props) *props {
 // readLatin1 reads a .properties file as JeKa does, from an InputStream:
 // ISO-8859-1, returned as UTF-8.
 func readLatin1(file string) ([]byte, error) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, err
 	}
@@ -307,17 +309,28 @@ func (p *props) keys(prefix string) []string {
 
 var placeholder = regexp.MustCompile(`\$\{([^}]+)\}`)
 
+// maxValue is the text the placeholders of one value may add: values that
+// name each other several times would grow without end (#284).
+const maxValue = 64 << 10
+
 // interpolate replaces ${key} with property values, leaving unknown ones.
 func (p *props) interpolate(s string, depth int) string {
 	if depth > 10 {
 		return s
 	}
+	if depth == 0 {
+		p.budget = maxValue
+	}
 	return placeholder.ReplaceAllStringFunc(s, func(m string) string {
 		key := m[2 : len(m)-1]
-		if v, ok := p.getDepth(key, depth+1); ok {
-			return v
+		if p.budget < 0 {
+			return m
 		}
-		return m
+		v, ok := p.getDepth(key, depth+1)
+		if p.budget -= 1 + len(v); !ok || p.budget < 0 {
+			return m
+		}
+		return v
 	})
 }
 
@@ -705,7 +718,7 @@ type depLine struct {
 }
 
 func readDeps(file string, p *props) ([]depLine, error) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

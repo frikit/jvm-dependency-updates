@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -45,7 +46,7 @@ const maxBuildFile = 1 << 20
 func maskBuildReads(dir, millVersion string) (unread []string) {
 	var env, props []string
 	readFile := func(path string) bool {
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			return false
 		}

@@ -85,6 +85,8 @@ func TestEntityErrors(t *testing.T) {
 		{"itself", `<!ENTITY e "&e;">`, "&e;", "build.xml: its entities are nested too deeply"},
 		{"itself in an attribute", `<!ENTITY e "&e;">`, `<property name="&e;"/>`, "build.xml: its entities are nested too deeply"},
 		{"many", bomb, "&a1x;", "build.xml: its entities "},
+		{"many in an attribute", bomb, `<property name="p" value="&a1x;"/>`, "build.xml: its entities "},
+		{"a folder", `<!ENTITY e SYSTEM ".">`, "&e;", "build.xml: the entity &e;: "},
 		{"not declared", `<!ENTITY e "x">`, "\n&other;", "build.xml:2: invalid character entity &other;"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

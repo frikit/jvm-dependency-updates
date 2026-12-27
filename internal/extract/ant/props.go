@@ -2,13 +2,13 @@ package ant
 
 import (
 	"errors"
-	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -137,7 +137,7 @@ func (p *props) readFile(path string) []byte {
 		return data
 	}
 	var out []byte
-	if data, err := os.ReadFile(path); err == nil {
+	if data, err := readfile.Read(path); err == nil {
 		out = append([]byte{}, javaprops.Latin1(data)...)
 	}
 	if p.read == nil {
@@ -147,13 +147,15 @@ func (p *props) readFile(path string) []byte {
 	return out
 }
 
+// maxValue is the size a property's value may grow to.
+const maxValue = 64 << 10
+
 // freeze sets the values of the file s holds as Ant sets them after the
 // properties of q: a reference to a property of q takes its value, one to
 // another of the file that one's value, each worked out once (a cycle
 // stays as written), and a value stops growing at 64 KiB, so that a file
 // whose values name each other many times over stays cheap (#115).
 func freeze(q *props, s *propSource) {
-	const maxValue = 64 << 10
 	own := javaprops.Map(string(s.file))
 	frozen := map[string]string{}
 	active := map[string]bool{}
@@ -378,16 +380,21 @@ func (p *props) lookupExact(name string) (string, bool, bool) {
 // expand replaces ${name} references. It returns the first reference it
 // could not resolve, or "".
 func (p *props) expand(s string) (string, string) {
-	return p.expandDepth(s, 0, false)
+	budget := maxValue
+	return p.expandDepth(s, 0, false, &budget)
 }
 
 // expandExact is expand with file values exactly as Ant reads them, for
 // credentials.
 func (p *props) expandExact(s string) (string, string) {
-	return p.expandDepth(s, 0, true)
+	budget := maxValue
+	return p.expandDepth(s, 0, true, &budget)
 }
 
-func (p *props) expandDepth(s string, depth int, exact bool) (string, string) {
+// expandDepth replaces references until budget, the text they may still
+// add, is used up, and leaves the others as written: values that name each
+// other twice over would grow without end (#284).
+func (p *props) expandDepth(s string, depth int, exact bool, budget *int) (string, string) {
 	if !strings.Contains(s, "$") {
 		return s, ""
 	}
@@ -411,6 +418,9 @@ func (p *props) expandDepth(s string, depth int, exact bool) (string, string) {
 		ref := s[i : i+end+1]
 		name := ref[2 : len(ref)-1]
 		v, ok, final := p.lookupFinal(name, exact)
+		if *budget -= 1 + len(v); *budget < 0 {
+			ok = false
+		}
 		if ok && final && !p.ivy {
 			// Kept as Ant set it; a reference left in it names what was
 			// not set then.
@@ -421,7 +431,7 @@ func (p *props) expandDepth(s string, depth int, exact bool) (string, string) {
 			}
 		} else if ok && depth < 10 {
 			var inner string
-			v, inner = p.expandDepth(v, depth+1, exact)
+			v, inner = p.expandDepth(v, depth+1, exact, budget)
 			if inner != "" && unresolved == "" {
 				unresolved = inner
 			}

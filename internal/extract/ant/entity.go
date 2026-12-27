@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"regexp"
 	"slices"
@@ -278,7 +279,7 @@ func (x *expander) external(name, system string) ([]byte, error) {
 		x.warnings = append(x.warnings, fmt.Sprintf("%s: the entity &%s; names a URL and was not read", x.file, name))
 		return nil, nil
 	}
-	data, err := os.ReadFile(resolvePath(x.file, path))
+	data, err := readfile.Read(resolvePath(x.file, path))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("%s: the file of the entity &%s; does not exist", x.file, name)
 	}

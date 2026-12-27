@@ -11,6 +11,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -46,7 +47,7 @@ func readBuild(dir string) buildReads {
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
 			return
 		}
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			return
 		}
@@ -200,7 +201,7 @@ func registerCredentialsFiles(dir string, files []string) {
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
 			continue
 		}
-		data, err := os.ReadFile(f)
+		data, err := readfile.Read(f)
 		if err != nil {
 			continue
 		}

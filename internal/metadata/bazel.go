@@ -22,6 +22,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -183,7 +184,7 @@ func (b *bazelSetup) archiveNetrcStop() string {
 			file = filepath.Join(b.outputBase, rel)
 		}
 		var data []byte
-		data, err = os.ReadFile(file)
+		data, err = readfile.Read(file)
 		text = string(data)
 	} else {
 		home := "HOME"
@@ -526,7 +527,7 @@ func bazelVersionSelector(projectDir, home string, lookupEnv func(string) (strin
 // one bufio.Scanner line, without its "\n" or a "\r" before it and not
 // trimmed otherwise, an error past the scanner's 64 KiB.
 func firstLine(file string) (string, error) {
-	f, err := os.Open(file)
+	f, err := readfile.Open(file)
 	if err != nil {
 		return "", fmt.Errorf("could not read %s: %v", file, err)
 	}
@@ -578,7 +579,7 @@ func bazeliskConfig(projectDir, home string, lookupEnv func(string) (string, boo
 // = are skipped. A missing file has no values.
 func readBazeliskrc(file string) (map[string]string, error) {
 	values := map[string]string{}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return values, nil
 	}
@@ -894,7 +895,7 @@ func bazelHasConditionalImport(version string) bool {
 
 // readFileLimit reads file, or fails with errTooLarge past limit bytes.
 func readFileLimit(file string, limit int) ([]byte, error) {
-	f, err := os.Open(file)
+	f, err := readfile.Open(file)
 	if err != nil {
 		return nil, err
 	}

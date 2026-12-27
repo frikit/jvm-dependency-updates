@@ -414,3 +414,23 @@ func TestJBangUserinfoOnCentralURL(t *testing.T) {
 		t.Errorf("credential for %s %s", c.RepositoryID, c.FromURL)
 	}
 }
+
+// A generated source of more than 4 MiB is no error: its start is read
+// (#284).
+func TestLargeSource(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"Main.java":    "//DEPS org.ex:a:1.0\n",
+		"gen/Big.java": "//DEPS org.ex:b:1.0\n" + strings.Repeat("// generated\n", 5<<20/13),
+	})
+	n := 0
+	for _, m := range p.Modules {
+		for _, d := range m.Dependencies {
+			if d.Group == "org.ex" {
+				n++
+			}
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d dependencies, want 2", n)
+	}
+}

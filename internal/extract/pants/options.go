@@ -3,6 +3,7 @@ package pants
 import (
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"maps"
 	"os"
 	"path/filepath"
@@ -77,7 +78,7 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 		return f
 	}
 	read := func(path, name string) (optionSource, error) {
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			return optionSource{}, err
 		}

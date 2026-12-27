@@ -154,3 +154,23 @@ func TestDirectivesBeforeCode(t *testing.T) {
 		}
 	}
 }
+
+// A generated source of more than 4 MiB is no error: its start is read
+// (#284).
+func TestLargeSource(t *testing.T) {
+	p := extractDir(t, map[string]string{
+		"project.scala": "//> using dep org.ex:a:1.0\n",
+		"gen/Big.scala": "//> using dep org.ex:b:1.0\n" + strings.Repeat("// generated\n", 5<<20/13),
+	})
+	n := 0
+	for _, m := range p.Modules {
+		for _, d := range m.Dependencies {
+			if d.Group == "org.ex" {
+				n++
+			}
+		}
+	}
+	if n != 2 {
+		t.Errorf("%d dependencies, want 2", n)
+	}
+}

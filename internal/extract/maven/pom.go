@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 type coordinate struct {
@@ -157,7 +158,7 @@ func readProject(root, base, known string, r io.Reader) (*model.Project, error) 
 	var visit func(path string, top bool) error
 	visit = func(path string, top bool) error {
 		m, err := func() (modulePOM, error) {
-			data, err := os.ReadFile(path)
+			data, err := readfile.Read(path)
 			if err != nil {
 				return modulePOM{}, err
 			}
