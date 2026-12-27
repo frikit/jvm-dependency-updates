@@ -215,7 +215,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, fmt.Errorf("sbt export failed: %w", err)
 	}
 	// Server autostart is off so we never collide with an IDE's sbt.
-	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false"}
+	// forcestart lets the export load a build that another sbt has open,
+	// such as the one that runs jvmup's plugin: without it sbt ends on
+	// Windows, where the second one gets no boot socket.
+	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.server.forcestart=true", "-Dsbt.supershell=false", "-Dsbt.color=false"}
 	commands := []string{
 		"--addPluginSbtFile=" + pluginFileArg(injectFile),
 		// jvmupExport takes the rest of the command as the path, spaces included.
