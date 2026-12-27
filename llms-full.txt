@@ -2244,7 +2244,9 @@ version rules (`includeVersion`, `excludeVersionByRegex`, ...) for the modules
 they name, and `onlyForConfigurations`, `notForConfigurations` or
 `onlyForAttribute` for every module the repository admits. A regular
 expression that Go's `regexp` cannot read the way Java does (lookaround,
-class intersection) does the same. A dependency no repository admits is
+class intersection, a class in a class such as `[a-c[x-z]]` or
+`[[:alpha:]]`, octal escapes, back references) does the same. A dependency
+no repository admits is
 unchecked ("excluded from every declared repository by content filters").
 
 A coordinate is never sent to a repository the build does not use. If no
