@@ -11,7 +11,8 @@ sbt-style Ivy repositories). Tools that fit can be checked today by writing
 the [JSON model](integration/model.md) and running
 `jvmup check --model FILE`; a built-in exporter is the next step.
 
-How the facts were gathered, on 2026-12-06:
+How the facts were gathered, on 2026-12-06 (the versions of Maven, Gradle,
+sbt and Mill were updated later):
 
 * Versions and dates come from GitHub releases or tags (`gh api`), from
   `maven-metadata.xml` and directory listings on Maven Central and Clojars,

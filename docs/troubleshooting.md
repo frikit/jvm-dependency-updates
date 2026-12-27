@@ -56,12 +56,12 @@ was found, the report warns and names that Gradle and its version.
 Run `jvmup -v` to see the tool's own error; the build must load with the
 same JDK and environment you use for it normally.
 
-An older Gradle or sbt cannot run on a newer JDK: Gradle 7.2 on Java 21
-fails with "Unsupported class file major version 65", often naming jvmup's
+An older Gradle or sbt cannot run on a newer JDK: Gradle 8.5 on Java 25
+fails with "Unsupported class file major version 69", often naming jvmup's
 init script because that is the first file it compiles, and an older sbt
 launcher (such as sbt 1.4.9) fails with "The Security Manager is
 deprecated" on Java 18 and later. jvmup adds a hint to these errors. Set `JAVA_HOME` to a JDK that
-version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 17)
+version supports (for example `JAVA_HOME=$(/usr/libexec/java_home -v 21)
 jvmup .` on macOS), or update the tool. jvmup supports build tools that run
 on Java 17, 21 and 25: a tool version that needs an older JDK has to be
 updated.
@@ -270,9 +270,11 @@ The reason column says why:
 | dynamic version | a range, `+` selector or `latest.*`; nothing to compare against |
 | no version declared | versionless and no known owner |
 | no repositories declared | the module has no repositories |
+| every declared repository is retired | all the module's repositories are addresses that no longer serve artifacts; the `Warning` line names them |
 | repository lookup failed | every repository that could have it failed |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
+| Buildscript repository rules cannot be represented by the plugin repository list | Gradle: `buildscript.repositories` are not the plugin repositories, so its `classpath` dependencies are not looked up |
 | No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
 | excluded from every declared repository by content filters | no Gradle repository's content filter admits the module |
 | content filter of repository *id*: … | a content filter regular expression jvmup cannot evaluate |

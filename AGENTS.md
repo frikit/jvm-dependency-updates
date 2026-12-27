@@ -20,8 +20,8 @@ Architecture: [docs/architecture.md](docs/architecture.md).
 go build -o jvmup ./cmd/jvmup
 gofmt -l .                     # must print nothing
 go vet ./...
-go test ./...                  # fast, offline
-JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
+go test -count=1 ./...         # fast, offline
+JVMUP_INTEGRATION=1 go test -count=1 ./internal/extract/... ./internal/metadata/... ./cmd/jvmup/...   # needs sbt, mill, mvn, gradle, JDK 21; slow
 ./jvmup testdata/<fixture>     # manual check; jvmup export shows the model
 ```
 
@@ -29,7 +29,7 @@ Plugin builds (only when touching `plugins/<tool>/`):
 `(cd plugins/sbt && sbt +scripted)`, `gradle --no-daemon -p plugins/gradle build`,
 `mvn -f plugins/maven/pom.xml verify`, `(cd plugins/mill && ./test.sh)`.
 
-Run the narrowest test first, then `go test ./...` before finishing.
+Run the narrowest test first, then `go test -count=1 ./...` before finishing.
 
 ## Invariants (do not break)
 

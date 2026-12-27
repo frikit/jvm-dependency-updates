@@ -112,13 +112,13 @@ core
   org.scala-lang:scala-library [compile] (Scala 2.13.12)  2.13.12     -> 2.13.18     -              -
   org.typelevel:cats-core [compile]                       2.9.0       -              -> 2.13.0      -
   com.google.guava:guava [compile]                        32.0.0-jre  -> 32.0.1-jre  -> 32.1.3-jre  -> 33.8.0-jre
-  org.scalameta:munit [test]                              0.7.29      -              -              -> 1.3.6
+  org.scalameta:munit [test]                              0.7.29      -              -              -> 1.3.7
   org.scala-lang:scala3-library [compile] (Scala 3.3.1)   3.3.1       -> 3.3.9       -> 3.10.1      -
 
 project (sbt build)
   Plugins
   Dependency                            Current  Patch     Minor      Major
-  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.2
+  org.scala-sbt:sbt                     1.9.9    -         -> 1.13.2  -> 2.1.4
   org.scalameta:sbt-scalafmt [compile]  2.5.0    -> 2.5.6  -> 2.6.2   -
 
 10 outdated (8 distinct), 0 current, 0 unchecked, 0 missing

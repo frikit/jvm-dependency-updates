@@ -842,7 +842,8 @@ Every project in `bleep.yaml`, with `extends` templates and `cross`
 variants merged (one module per `project@cross`). `org::name:v`,
 `org:::name:v` and map dependencies (`for3Use213`, `for213Use3`) get the
 Scala and platform suffixes bleep would use. `$version` is checked as
-`build.bleep:bleep-core_3`. Repositories come from `resolvers`;
+`build.bleep:bleep-core_3`, and a project's `scala.version` as the Scala
+library. Repositories come from `resolvers`;
 `github://`, `artifactregistry://` and `gitlab://` resolvers are searched
 at the HTTPS address bleep uses for them. `bleep.yaml` is read as
 snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
@@ -952,7 +953,8 @@ coordinates are checked.
 
 `//> using dep` (also `deps`, `dependency`, `test.dep`, `compileOnly.dep`)
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
-`//> using platform` and `//> using repository`. `toolkit` is expanded.
+`//> using platform` and `//> using repository`. `toolkit` is expanded, and
+the Scala version is checked as the Scala library.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
 turned into the artifact scala-cli resolves. The version of the
 `scala-cli` that resolves (`--command`, else the one on `PATH`), which

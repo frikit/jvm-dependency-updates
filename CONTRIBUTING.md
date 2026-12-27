@@ -11,7 +11,7 @@ lists the invariants every change must keep.
 |---|---|
 | Go 1.27 (see `go.mod`) | everything |
 | JDK 21 | integration tests, plugins |
-| sbt launcher, Mill 1.4.2, Maven and Gradle (the [README](README.md) lists the tested versions) | integration tests and plugin builds of that tool |
+| sbt launcher, Mill 1.4.2, Maven and Gradle (the [README](README.md) lists the versions CI tests) | integration tests and plugin builds of that tool |
 
 ```sh
 git clone https://github.com/frikit/jvm-dependency-updates.git
@@ -50,7 +50,7 @@ docs/                      user and design documentation
 gofmt -l .                     # must print nothing
 go vet ./...
 go test -count=1 ./...         # unit tests: no network, no build tools
-JVMUP_INTEGRATION=1 go test -count=1 ./internal/extract/... ./cmd/jvmup/...   # starts real sbt, Mill, Maven and Gradle on testdata/
+JVMUP_INTEGRATION=1 go test -count=1 ./internal/extract/... ./internal/metadata/... ./cmd/jvmup/...   # starts real sbt, Mill, Maven and Gradle on testdata/
 ```
 
 * Unit tests use local `httptest` servers for repositories; never call the

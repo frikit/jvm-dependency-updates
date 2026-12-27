@@ -19,6 +19,10 @@ from the build root, streams the report, and maps the exit code:
 | `3` (incomplete check, with `--strict`) | failure: `jvmup: check incomplete (exit 3)` |
 | `2` or other | failure: `jvmup failed (exit N)` |
 
+The drop-in files differ: they run `jvmup <your arguments> <build root>`, and
+Mill's does not map the exit code: Mill succeeds whatever `jvmup` returns, so
+it cannot be used as a gate.
+
 The binary is found in this order: the plugin's own setting, the
 `JVMUP_BIN` environment variable, `jvmup` on `PATH`.
 
@@ -132,18 +136,25 @@ cd plugins/mill && mill publishLocal
 ```
 
 ```sh
-mill io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
+mill --no-build-lock io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
 ```
 
-For a shorter `mill jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
+`--no-build-lock` is needed, see [nested builds](#nested-builds). For a shorter
+`mill --no-build-lock jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
 into the root module. Override the binary with `mill -Djvmup.binary=/path/to/jvmup ...`.
 
 Drop-in: paste `plugins/mill/drop-in/jvmup.mill` into `build.mill`, then
-`./mill jvmupUpdates`.
+`./mill --no-build-lock jvmupUpdates`.
 
 ## Nested builds
 
 `jvmup` starts the build tool again on the same build while the plugin's
-task is running. All four plugins are tested for this; the Mill commands are
-`exclusive` so the nested Mill run does not wait for the `out/` lock. If you see
-a lock or server error, run `jvmup` directly instead.
+task is running. This was checked with the sbt and Gradle drop-ins and the
+Maven recipe above (sbt 1.13.2, Gradle 9.9.4, Maven 3.10.3). The plugins' own
+tests run a stand-in for `jvmup` and do not cover it.
+
+With Mill, the nested run waits for the lock on `out/` that the outer run
+holds, and never ends. Start the outer run with `--no-build-lock` (checked with
+Mill 1.4.2, with and without its daemon), and run no other Mill command in the
+build meanwhile. If you see a lock or server error, run `jvmup` directly
+instead.

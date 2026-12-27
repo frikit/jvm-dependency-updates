@@ -6,7 +6,8 @@ How `jvmup` decides what counts as an update. The code lives in
 
 ## Ordering
 
-Versions are ordered like Maven's `ComparableVersion`: `1.0-RC1 < 1.0`,
+Versions are ordered like the `ComparableVersion` of Maven 3 (Maven 4 orders
+a few mixed forms differently, such as `1.0.0-rc.1` against `1.0-rc1`): `1.0-RC1 < 1.0`,
 `1 == 1.0 == 1.0.0`, `1.0-alpha < 1.0-beta < 1.0-milestone < 1.0-rc <
 1.0-SNAPSHOT < 1.0 < 1.0-sp`. Only versions of the same physical artifact are
 compared (`cats-core_2.13` and `cats-core_3` are different artifacts).

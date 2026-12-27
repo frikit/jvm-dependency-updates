@@ -17,7 +17,7 @@ Two kinds of evidence are kept apart:
 | Tool | Build tools | What it is | Latest release |
 |---|---|---|---|
 | [sbt-updates](https://github.com/rtimush/sbt-updates) | sbt 1.x, 2.x | sbt plugin, `dependencyUpdates` task | 0.7.1, 2026-10 |
-| [Mill `showUpdates`](https://mill-build.org/) | Mill | built into Mill, ported from sbt-updates | Mill 1.4.1, 2026-12 |
+| [Mill `showUpdates`](https://mill-build.org/) | Mill | built into Mill, ported from sbt-updates | Mill 1.4.2, 2026-12 |
 | [Scala Steward](https://github.com/scala-steward-org/scala-steward) | sbt, Mill, Maven, scala-cli, Gradle version catalogs | bot that opens pull requests | 0.40.0, 2026-11 |
 | [scala-cli `dependency-update`](https://scala-cli.virtuslab.org/) | `//> using dep` directives | built into scala-cli | 1.19.0, 2026-11 |
 | [gradle-versions-plugin](https://github.com/ben-manes/gradle-versions-plugin) (ben-manes) | Gradle | Gradle plugin, `dependencyUpdates` task | 0.67.0, 2026-10 |
