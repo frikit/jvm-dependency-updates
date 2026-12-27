@@ -81,7 +81,10 @@ jobs:
         with:
           gradle-version: ${{ env.GRADLE_VERSION }}
       # Maven is preinstalled on the GitHub-hosted runners.
+      # Only for the parts that run Mill: Maven Central answers 429 when too
+      # many jobs download it at once.
       - name: Install Mill
+        if: matrix.part == 'Mill' || matrix.part == 'command line'
         run: |
           bin="$HOME/.local/bin"
           mkdir -p "$bin"
@@ -99,17 +102,22 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Tool versions
+        env:
+          PART: ${{ matrix.part }}
         run: |
           java -version
           mvn -v | head -1
-          gradle -v | grep '^Gradle'
+          # Fails when another Gradle than the one set up is first on PATH.
+          gradle -v | tr -d '\r' | grep -x "Gradle $GRADLE_VERSION"
           if [ "$RUNNER_OS" = Windows ]; then
-            mill.bat --version | head -1
-            where sbt mvn gradle mill
+            where sbt mvn gradle
           else
-            mill --version | head -1
             command -v sbt
           fi
+          case "$PART-$RUNNER_OS" in
+            Mill-Windows|"command line-Windows") mill.bat --version | head -1 ;;
+            Mill-*|"command line-"*) mill --version | head -1 ;;
+          esac
           go version
       - name: Integration tests
         env:
