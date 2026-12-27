@@ -301,9 +301,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer errOut.Close()
 	stderr = errOut
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
 	var p *model.Project
 	var err error
 	tool := c.tool
@@ -312,7 +309,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: secretsBuild(p.Tool, c.command)})
 		}
 	} else {
-		p, tool, err = exportCancelable(ctx, dir, &c, stderr)
+		p, tool, err = exportBuild(dir, &c, stderr)
 	}
 	// The build tool failed, but the exporter read part of the build another
 	// way: that part is exported or checked, and the model keeps the error,
@@ -387,6 +384,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// credentials for it (JVMUP_REPO_<ID>_* and the like).
 	extract.QueryReasons(p, client.SendsCredentials)
 	exported := len(p.Warnings)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -394,6 +393,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Exclude:         c.exclude,
 		MetadataClient:  client,
 	})
+	stopped := ctx.Err()
+	stop()
+	if stopped != nil {
+		// Every lookup that had not ended failed: that is no report.
+		err := errors.New("the check was stopped before every lookup had ended; nothing is reported")
+		fmt.Fprintln(stderr, "jvmup:", err)
+		if c.format == "json" {
+			writeFailure(stdout, p.Tool, dir, c.modelFile, err)
+		}
+		return 2
+	}
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
 	if c.format == "json" {
 		for _, w := range p.Warnings[exported:] {
@@ -474,25 +484,33 @@ func writeReport(stdout io.Writer, r *check.Report, format string, opts report.O
 	return err
 }
 
-// exportBuild exports the build in dir and returns it with the name of the
-// build tool, which is known even when the export fails.
-// exportCancelable is exportBuild, which SIGTERM and a hangup cancel as
-// Ctrl-C does, so that the build tool is stopped: sbt, Mill, Maven and
-// Gradle run in a session of their own, which the signals a terminal sends
-// to jvmup's group do not reach (#83, #286). Elsewhere they end jvmup at once, as before (a model
-// read from stdin would not see a cancel). A hangup that is ignored (nohup)
-// stays ignored: Notify would turn it on again.
-func exportCancelable(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
-	stops := []os.Signal{syscall.SIGTERM}
+// runsTool are the exporters that run the build tool; the others read files.
+var runsTool = []string{"sbt", "mill", "gradle", "maven"}
+
+// stopGrace is how long a cancelled export may take to stop its build tool
+// and to remove its temporary files before a further signal ends jvmup.
+const stopGrace = 5 * time.Second
+
+// cancelable returns a context that Ctrl-C, SIGTERM and a hangup cancel, so
+// that the build tool is stopped: sbt, Mill, Maven and Gradle run in a session
+// of their own, which the signals a terminal sends to jvmup's group do not
+// reach (#83, #286).
+// Where no build tool runs, the signals end jvmup at once, as nothing that
+// reads a file or stdin would see a cancel (#272). A hangup that is ignored
+// (nohup) stays ignored: Notify would turn it on again.
+func cancelable() (context.Context, context.CancelFunc) {
+	stops := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
 		stops = append(stops, syscall.SIGHUP)
 	}
-	ctx, stop := signal.NotifyContext(ctx, stops...)
-	defer stop()
-	return exportBuild(ctx, dir, c, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), stops...)
+	context.AfterFunc(ctx, func() { time.AfterFunc(stopGrace, stop) })
+	return ctx, stop
 }
 
-func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
+// exportBuild exports the build in dir and returns it with the name of the
+// build tool, which is known even when the export fails.
+func exportBuild(dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
 	if err := checkDir(dir); err != nil {
 		return nil, c.tool, err
 	}
@@ -535,17 +553,31 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 	if c.progress {
 		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
 	}
+	ctx := context.Background()
+	// Leiningen's reader may run gpg, which has to end with jvmup.
+	if slices.Contains(runsTool, chosen.Name()) || chosen.Name() == "leiningen" {
+		var stop context.CancelFunc
+		ctx, stop = cancelable()
+		defer stop()
+	}
 	p, err := chosen.Extract(ctx, dir, opts)
 	if log != nil {
 		// A build that failed or was stopped may have been cut short.
 		log.Close(err != nil || ctx.Err() != nil)
 	}
 	// The tool is not installed: that alone is said, but for a build whose
-	// files were read instead (PartialError).
+	// files were read instead (PartialError). Windows gives the same error
+	// for a path, which is not looked up on PATH.
 	var partial *extract.PartialError
+	errors.As(err, &partial)
 	var missing *exec.Error
-	if errors.Is(err, exec.ErrNotFound) && errors.As(err, &missing) && !errors.As(err, &partial) {
+	if partial == nil && errors.Is(err, exec.ErrNotFound) && errors.As(err, &missing) && filepath.Base(missing.Name) == missing.Name {
 		err = fmt.Errorf("%s was not found on PATH; install it, or name the executable with --command", missing.Name)
+	}
+	// A signal that came too late to stop the build tool, or that a build
+	// read from its files instead would hide, still stops jvmup.
+	if ctx.Err() != nil && (err == nil || partial != nil) {
+		err = fmt.Errorf("the export was stopped: %w", ctx.Err())
 	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)

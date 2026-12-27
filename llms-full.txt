@@ -627,8 +627,13 @@ on that model reports it and exits `2` too.
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 While jvmup exports the build, Ctrl-C, SIGTERM and a hangup (SIGHUP; not
-under `nohup`) cancel the export, and jvmup exits `2`; at other times
-SIGTERM and a hangup end jvmup at once. A cancel stops every process that
+under `nohup`) cancel the export, and jvmup exits `2`. Ctrl-C during the
+lookups stops the check: jvmup says so on stderr, prints no report (with
+`--format json` one that holds only the error) and exits `2`, whatever the
+other flags. At other times, for example while a model is read from stdin,
+the signals end jvmup at once.
+
+A cancelled export stops every process that
 the sbt, Mill, Maven or Gradle command started, such as the JVM that a
 wrapper script starts. On Linux and macOS a Gradle daemon is not stopped,
 also when the command itself started it, nor is what the build started in
