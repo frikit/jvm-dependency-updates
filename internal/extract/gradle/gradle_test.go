@@ -1011,6 +1011,87 @@ func TestBuildscriptPluginRepositories(t *testing.T) {
 	}
 }
 
+// A repository jvmup does not search (Ivy) is named, so that a dependency
+// the others do not have is not called missing; not one whose content filter
+// admits none of the project's dependencies, nor a local one (#277).
+func TestUnsearchedRepositories(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	dir := t.TempDir()
+	const deps = `
+        apply plugin: 'java'
+        dependencies { implementation 'com.example.nowhere:lib:1.0' }`
+	for file, content := range map[string]string{
+		"settings.gradle": `pluginManagement { repositories {
+            gradlePluginPortal()
+            ivy { name = 'corpPlugins'; url = uri('https://repo.example/plugins'); content { excludeGroupByRegex 'com[.]github[.].*' } }
+        } }
+        rootProject.name='unsearched'
+        include 'node', 'local', 'only', 'exclusive'`,
+		"build.gradle": `buildscript {
+            repositories {
+                ivy { name = 'corpBuild'; url = uri('https://repo.example/build'); content { includeVersion 'commons-io', 'commons-io', '1' } }
+                mavenCentral()
+            }
+            dependencies { classpath 'commons-io:commons-io:2.15.0' }
+        }
+        plugins { id 'com.github.ben-manes.versions' version '0.52.0' }
+        repositories {
+            ivy { name = 'corpIvy'; url = uri('https://repo.example/ivy') }
+            ivy { name = 'patterns'; artifactPattern 'https://repo.example/[module]-[revision].[ext]' }
+            mavenCentral()
+        }` + deps,
+		"node/build.gradle": `repositories {
+            ivy { name = 'node'; url = uri('https://nodejs.org/dist'); content { includeModule 'org.nodejs', 'node' } }
+            mavenCentral()
+        }` + deps,
+		"local/build.gradle": `repositories {
+            flatDir { dirs 'libs' }
+            ivy { url = uri('repo') }
+            mavenCentral()
+        }` + deps,
+		// Gradle never asks corpPlugins for the group that is exclusive here.
+		"exclusive/build.gradle": `buildscript {
+            repositories { exclusiveContent {
+                forRepository { mavenCentral() }
+                filter { includeGroup 'commons-io' }
+            } }
+            dependencies { classpath 'commons-io:commons-io:2.15.0' }
+        }
+        plugins { id 'java' }`,
+		"only/build.gradle": `repositories { ivy { name = 'corpIvy'; url = uri('https://repo.example/ivy') } }` + deps,
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][2]string{}
+	for _, m := range p.Modules {
+		got[m.Name] = [2]string{m.RepositoriesIncomplete, m.PluginRepositoriesIncomplete}
+		if m.RepositoriesIncompleteLibrariesOnly != (m.RepositoriesIncomplete != "") {
+			t.Errorf("%s: repositoriesIncompleteLibrariesOnly %v", m.Name, m.RepositoriesIncompleteLibrariesOnly)
+		}
+	}
+	want := map[string][2]string{
+		":":               {"Gradle also resolves from Ivy repositories corpIvy, patterns, which jvmup does not search", ""},
+		": (buildscript)": {"", "Gradle also resolves from Ivy repositories corpBuild, corpPlugins, which jvmup does not search"},
+		":node":           {}, ":local": {},
+		":only": {"Gradle also resolves from Ivy repository corpIvy, which jvmup does not search", ""}, ":exclusive": {}, ":exclusive (buildscript)": {},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %v\nwant %v", got, want)
+	}
+}
+
 func mustJSON(t *testing.T, v any) string {
 	t.Helper()
 	data, err := json.Marshal(v)

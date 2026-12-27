@@ -63,13 +63,22 @@ type rawRepo struct {
 	Layout string `json:"layout"`
 }
 
+// rawUnsearched is a resolver jvmup does not search. Ivy marks one that
+// only Ivy asks: sbt's coursier ignores it.
+type rawUnsearched struct {
+	Name string `json:"name"`
+	Ivy  bool   `json:"ivy"`
+}
+
 type rawModule struct {
-	Name               string     `json:"name"`
-	ScalaVersion       string     `json:"scalaVersion"`
-	ScalaBinaryVersion string     `json:"scalaBinaryVersion"`
-	Dependencies       []rawDep   `json:"dependencies"`
-	Repositories       []rawRepo  `json:"repositories"`
-	CrossBuilds        []rawCross `json:"crossBuilds"`
+	Name               string    `json:"name"`
+	ScalaVersion       string    `json:"scalaVersion"`
+	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep  `json:"dependencies"`
+	Repositories       []rawRepo `json:"repositories"`
+	// Unsearched are the resolvers Repositories leaves out.
+	Unsearched  []rawUnsearched `json:"unsearched"`
+	CrossBuilds []rawCross      `json:"crossBuilds"`
 	// UseCoursier is the project's useCoursier; nil where sbt has none
 	// (sbt 2).
 	UseCoursier *bool `json:"useCoursier"`
@@ -103,6 +112,8 @@ type rawMeta struct {
 	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
 	Dependencies       []rawDep  `json:"dependencies"`
 	Repositories       []rawRepo `json:"repositories"`
+	// Unsearched are the resolvers Repositories leaves out.
+	Unsearched []rawUnsearched `json:"unsearched"`
 	// PlayVersion holds the constants of play.core.PlayVersion on the
 	// meta-build's classpath, by name; none without Play.
 	PlayVersion map[string]string `json:"playVersion"`
@@ -332,10 +343,17 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		project string
 		repos   []model.Repository
 		creds   []*sbtCredential
+		// incomplete names the resolvers coursier also asks that repos
+		// leaves out.
+		incomplete string
 	}
 	var sets []set
-	add := func(project string, rs []rawRepo, cs []sbtCredential) {
+	add := func(project string, rs []rawRepo, left []rawUnsearched, cs []sbtCredential) {
 		r := repos(rs, false)
+		why := incomplete
+		if !dynamic {
+			why = incompleteReason(left, false)
+		}
 		defaults := 0
 		if dynamic {
 			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
@@ -362,27 +380,27 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 			}
 		}
 		for _, s := range sets {
-			if slices.Equal(s.repos, r) && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
+			if slices.Equal(s.repos, r) && s.incomplete == why && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
 				return
 			}
 		}
-		sets = append(sets, set{project, r, creds})
+		sets = append(sets, set{project, r, creds, why})
 	}
 	// Only the projects of the root build: another build's (a ProjectRef)
 	// are formatted with that build's plugins and .scalafmt.conf.
 	root := rootBuild(dir, raw)
 	for _, m := range raw.Modules {
 		if m.Root {
-			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
+			add(m.Name, m.Repositories, m.Unsearched, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	for _, m := range raw.Modules {
 		if m.Build == "" || m.Build == root {
-			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
+			add(m.Name, m.Repositories, m.Unsearched, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	if len(sets) == 0 {
-		add("", raw.Meta.Repositories, nil)
+		add("", raw.Meta.Repositories, raw.Meta.Unsearched, nil)
 	}
 	withCreds := slices.ContainsFunc(sets, func(s set) bool { return slices.ContainsFunc(s.creds, func(c *sbtCredential) bool { return c != nil }) })
 	for i, s := range sets {
@@ -414,7 +432,7 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
 			}
 		}
-		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: incomplete})
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: s.incomplete})
 	}
 }
 
@@ -647,6 +665,8 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			ScalaVersion:       m.ScalaVersion,
 			ScalaBinaryVersion: m.ScalaBinaryVersion,
 			Repositories:       repos(m.Repositories, ivy(m.UseCoursier)),
+
+			RepositoriesIncomplete: incompleteReason(m.Unsearched, ivy(m.UseCoursier)),
 		}
 		for _, d := range m.Dependencies {
 			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
@@ -670,6 +690,8 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		ScalaVersion:       raw.Meta.ScalaVersion,
 		ScalaBinaryVersion: raw.Meta.ScalaBinaryVersion,
 		Repositories:       repos(raw.Meta.Repositories, ivy(raw.Meta.UseCoursier)),
+
+		RepositoriesIncomplete: incompleteReason(raw.Meta.Unsearched, ivy(raw.Meta.UseCoursier)),
 	}
 	if raw.SbtVersion != "" {
 		meta.Dependencies = append(meta.Dependencies, model.Dependency{
@@ -797,6 +819,26 @@ func repos(rs []rawRepo, ivy bool) []model.Repository {
 		out = append(out, model.Repository{ID: r.ID, URL: u, Layout: r.Layout, Client: client})
 	}
 	return out
+}
+
+// incompleteReason says why the repositories of a project may lack one it
+// resolves from (model.Module's RepositoriesIncomplete): it names the
+// resolvers of unsearched that sbt asks, with Ivy or with coursier; "" for
+// none.
+func incompleteReason(unsearched []rawUnsearched, ivy bool) string {
+	var names []string
+	for _, r := range unsearched {
+		if (ivy || !r.Ivy) && !slices.Contains(names, r.Name) {
+			names = append(names, r.Name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "sbt also resolves from resolver " + names[0] + ", which jvmup does not search"
+	}
+	return "sbt also resolves from resolvers " + strings.Join(names, ", ") + ", which jvmup does not search"
 }
 
 // readSbtVersion returns sbt.version from project/build.properties, read as

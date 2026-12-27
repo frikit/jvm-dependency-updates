@@ -272,6 +272,7 @@ The reason column says why:
 | no repositories declared | the module has no repositories |
 | every declared repository is retired | all the module's repositories are addresses that no longer serve artifacts; the `Warning` line names them |
 | repository lookup failed | every repository that could have it failed |
+| missing from declared repositories; Gradle (or sbt) also resolves from … | none of the searched repositories has it, and the build has one that jvmup does not search (a Gradle `ivy { }`, an sbt resolver with patterns of its own), which may |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
 | No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |

@@ -215,6 +215,31 @@ def applyFilterLimits(deps, filters) {
     }
 }
 
+// The repositories of repos that jvmup does not search, as
+// [name:, content:]: those that are not Maven repositories (Ivy), but for
+// local ones (flatDir, a file: URL).
+def unsearchedRepositories(repos, wrappers = [:]) {
+    repos.findAll { it instanceof IvyArtifactRepository && it.url?.scheme?.toLowerCase() != 'file' }
+        .collect { [name: it.name, content: repositoryContent(it, wrappers[it] ?: it).content] }
+}
+
+// Why the lists of the model may lack a repository that one of deps
+// resolves from, or null: Gradle asks unsearched repositories whose content
+// filter admits it. One that serves none of them (the distributions of
+// Node.js, say) says nothing about a dependency that is missing.
+def incompleteReason(unsearched, deps) {
+    def names = unsearched.findAll { repo ->
+        deps.any { dep ->
+            try {
+                dep.group && admitsModule(repo.content, dep.group, dep.artifact)
+            } catch (Throwable ignored) {
+                true
+            }
+        }
+    }*.name.unique()
+    names ? "Gradle also resolves from Ivy ${names.size() == 1 ? 'repository' : 'repositories'} ${names.join(', ')}, which jvmup does not search".toString() : null
+}
+
 def repositoryKeys(repos) {
     repos.collect { it.url.replaceFirst('/+$', '') + ' ' + JsonOutput.toJson(it.content) }.toSet()
 }
@@ -964,6 +989,7 @@ gradle.settingsEvaluated { settings ->
         def pluginFilters = pluginRepos.empty ?
             [[repo: [id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/'], limits: [], versioned: []]] : repositoryFilters(pluginRepos)
         def pluginRepositories = pluginFilters*.repo
+        def unsearchedPlugins = unsearchedRepositories(pluginRepos)
         def modules = gradle.rootProject.allprojects.collectMany { project ->
             def requests = pluginRequests[project.path].unique()
             def plugins = requests.findAll { !it.gradleOwned }
@@ -978,6 +1004,7 @@ gradle.settingsEvaluated { settings ->
             def filters = repositoryFilters(repos)
             def deps = libraryDependencies(project)
             applyFilterLimits(deps, filters)
+            def incomplete = incompleteReason(unsearchedRepositories(repos), deps)
             deps.addAll(0, plugins)
             // Gradle resolves the buildscript classpath through the project's
             // buildscript.repositories, which hold the plugin repositories too
@@ -990,8 +1017,9 @@ gradle.settingsEvaluated { settings ->
             def buildFilters = repositoryFilters(buildRepos, wrappers)
             // Leaves the dependencies unchecked (filterLimit).
             if (buildRepos.any { it == null }) buildFilters << [failed: true]
+            def unsearchedBuild = unsearchedRepositories(buildRepos, wrappers)
             def sameRepositories = !pluginRepositories.empty && !(buildFilters + pluginFilters).any { it.failed } &&
-                repositoryKeys(buildFilters*.repo) == repositoryKeys(pluginRepositories)
+                unsearchedBuild == unsearchedPlugins && repositoryKeys(buildFilters*.repo) == repositoryKeys(pluginRepositories)
             def buildDeps = []
             classpath.dependencies.withType(ExternalModuleDependency).each {
                 def buildDep = declaration(it, 'classpath', 'build')
@@ -1015,9 +1043,18 @@ gradle.settingsEvaluated { settings ->
             // the model.
             def failing = failingRepositories(repos, settings.providers)
             if (failing) module.failingRepositories = failing
+            if (incomplete) {
+                module.repositoriesIncomplete = incomplete
+                module.repositoriesIncompleteLibrariesOnly = true
+            }
+            def pluginsIncomplete = incompleteReason(unsearchedPlugins, plugins + (sameRepositories ? buildDeps : []))
+            if (pluginsIncomplete) module.pluginRepositoriesIncomplete = pluginsIncomplete
             if (sameRepositories || !buildDeps) return [module]
-            [module, [name: project.path + ' (buildscript)', dependencies: distinctDeclarations(buildDeps),
-                      pluginRepositories: buildFilters*.repo.findAll().unique()]]
+            def buildscript = [name: project.path + ' (buildscript)', dependencies: distinctDeclarations(buildDeps),
+                               pluginRepositories: buildFilters*.repo.findAll().unique()]
+            def buildIncomplete = incompleteReason(unsearchedBuild, buildDeps)
+            if (buildIncomplete) buildscript.pluginRepositoriesIncomplete = buildIncomplete
+            [module, buildscript]
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,
