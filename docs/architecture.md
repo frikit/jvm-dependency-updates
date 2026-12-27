@@ -72,7 +72,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/model` | the JSON contract (`schemaVersion` 1), shared by exporters, core and third-party adapters |
 | `internal/extract` | the `Extractor` interface: `Name()`, `Detect(dir)`, `Extract(ctx, dir, opts)` |
 | `internal/extract/sbt` | sbt 1.x and 2.x exporter; assets embedded with `go:embed` |
-| `internal/extract/mill` | Mill exporter (Mill 1.0 or later; 1.4.1 tested) |
+| `internal/extract/mill` | Mill exporter (Mill 1.0 or later; tested with 1.0.6 and 1.4.2) |
 | `internal/extract/maven` | Maven exporter (effective POM matched to raw POMs) |
 | `internal/extract/gradle` | Gradle exporter (init script, version catalogs) |
 | `internal/extract/{bazel,pants,please,buck2}` | static readers of Starlark build files; shared helpers in `internal/extract/buildfiles` |
