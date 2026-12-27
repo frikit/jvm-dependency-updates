@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -144,6 +145,37 @@ func TestVersionlessAndClassifierDependencies(t *testing.T) {
 			if d.UncheckedReason != "" || d.Source == nil {
 				t.Errorf("%s: %+v", module, d)
 			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// Compiler plugins, annotation and symbol processors and depManagement have
+// rows of their own, which a test module does not repeat, and depManagement
+// sets the missing version of the same dependency, type and classifier
+// before a BOM does; a module without these tasks is read as before (#266).
+func TestPluginProcessorAndManagementTasks(t *testing.T) {
+	mods := modulesFrom(t, `{
+		"core.scalaVersion":"2.13.12","core.mvnDeps":["o:managed:","o:managed:;classifier=x","o:other:"],"core.bomMvnDeps":["b:bom:2"],
+		"core.depManagement":["o:managed:1","o:unused:;exclude=a:b"],
+		"core.scalacPluginMvnDeps":["o:::kp:3","o:nov:"],"core.scalaDocPluginMvnDeps":["o:::kp:3","o:nov:","o:doc:4"],
+		"core.test.scalaVersion":"2.13.12","core.test.mvnDeps":["o:managed:"],"core.test.depManagement":["o:managed:1"],
+		"core.test.scalacPluginMvnDeps":["o:::kp:3","o:nov:","o:own:5"],"core.test.scalaDocPluginMvnDeps":["o:::kp:3","o:nov:","o:own:5"],
+		"kt.kotlincPluginMvnDeps":["o:ser:6"],"kt.kotlinSymbolProcessors":["o:ksp:7"],"kt.annotationProcessorsMvnDeps":["o:ap:8","o:apb:"],"kt.bomMvnDeps":["b:bom:2"],
+		"kt.depManagement":["o:apb:9"],
+		"java.mvnDeps":["o:plain:1"]}`)
+	for module, want := range map[string][]string{
+		"core": {"scala-library:2.13.12 compile ", "managed:1 compile dependencyManagement", "managed: compile bom b:bom", "other: compile bom b:bom",
+			"bom:2 import ", "managed:1 dependencyManagement ", "kp_2.13.12:3 compiler-plugin ", "nov: compiler-plugin ", "doc:4 compiler-plugin "},
+		"core.test": {"managed:1 test dependencyManagement", "own:5 compiler-plugin "},
+		"kt":        {"bom:2 import ", "apb:9 dependencyManagement ", "ser:6 compiler-plugin ", "ap:8 annotationProcessor ", "apb: annotationProcessor bom b:bom", "ksp:7 ksp "},
+		"java":      {"plain:1 compile "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.ManagedBy)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %q, want %q", module, got, want)
@@ -560,6 +592,13 @@ func TestTaskArgs(t *testing.T) {
 // each task name is shown with __.<name>, or with its only path when that
 // holds none of the characters cmd.exe changes (#112).
 func TestShowSelectors(t *testing.T) {
+	// Too many paths for a command line: each task name once.
+	var many, manyOfOne []string
+	for i := range 300 {
+		module := "services.module" + strconv.Itoa(i)
+		many = append(many, module+".mvnDeps", module+".scalaVersion")
+		manyOfOne = append(manyOfOne, module+".mvnDeps")
+	}
 	for _, tc := range []struct {
 		paths      []string
 		commasLost bool
@@ -581,6 +620,8 @@ func TestShowSelectors(t *testing.T) {
 		// One path left: Mill does not read a brace of one.
 		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, false, []string{"cr[__].mvnDeps"}},
 		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, true, []string{"__.mvnDeps"}},
+		{many, false, []string{"{__.mvnDeps,__.scalaVersion}"}},
+		{manyOfOne, false, []string{"__.mvnDeps"}},
 	} {
 		if got := showSelectors(tc.paths, tc.commasLost); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q (commas lost %v): %q, want %q", tc.paths, tc.commasLost, got, tc.want)

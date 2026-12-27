@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -214,6 +215,74 @@ object app extends JavaModule {
 				if tc.fail != "jvmup failed (exit 2)" && !strings.Contains(string(out), "org.slf4j:slf4j-api") {
 					t.Errorf("mill %q shows no report:\n%s", tc.args, out)
 				}
+			}
+		})
+	}
+}
+
+// What Mill prints for the forms of a dependency and for the tasks that not
+// every module or Mill version has: objects (#264), a missing version
+// (#265), compiler plugins, processors and depManagement (#266).
+func TestIntegrationDependencyForms(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			bin := versionedMill(t, version)
+			dir := t.TempDir()
+			extracttest.RealMill(t, dir, bin)
+			build := `//| mill-version: ` + version + `
+package build
+import mill.*, scalalib.*, kotlinlib.*
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:2.0.9", mvn"commons-io:commons-io:2.15.0".optional(),
+    mvn"org.a:conf:1".withConfiguration("runtime"), mvn"org.a:cls:1", mvn"org.a:cls:1;classifier=tests",
+    mvn"org.a:managed", mvn"org.a:bom-managed")
+  def bomMvnDeps = Seq(mvn"org.a:bom:1")
+  def depManagement = Seq(mvn"org.a:managed:2", mvn"org.a:none;exclude=x:y")
+  PROCESSORS
+  object test extends JavaTests with TestModule.Junit4
+}
+object sc extends ScalaModule {
+  def scalaVersion = "3.3.3"
+  def mvnDeps = Seq(mvn"org.a::compat:1".withDottyCompat(scalaVersion()), mvn"org.a::opt:1".optional())
+  def scalacPluginMvnDeps = Seq(mvn"org.a:::plugin:1")
+  object test extends ScalaTests with TestModule.Munit { def munitVersion = "1.0.0" }
+}
+object ks extends KotlinModule with kotlinlib.ksp.KspModule {
+  def kotlinVersion = "2.0.0"; def kspVersion = "2.0.0-1.0.21"; def kspJvmTarget = "17"
+  def kotlincPluginMvnDeps = Seq(mvn"org.a:kotlinc:1")
+  def kotlinSymbolProcessors = Seq(mvn"org.a:ksp:1")
+}
+`
+			want := map[string][]string{
+				"app": {"slf4j-api:2.0.9 compile ", "commons-io:2.15.0 compile ", "conf:1 compile ", "cls:1 compile ", "managed:2 compile dependencyManagement",
+					"bom-managed: compile bom org.a:bom", "bom:1 import ", "managed:2 dependencyManagement "},
+				"app.test": {"bom:1 import "},
+				"sc":       {"scala3-library_3:3.3.3 compile ", "compat_2.13:1 compile ", "opt_3:1 compile ", "plugin_3.3.3:1 compiler-plugin "},
+				"ks":       {"kotlinc:1 compiler-plugin ", "ksp:1 ksp "},
+			}
+			processors := "" // no such task in Mill 1.0.6
+			if version != "1.0.6" {
+				processors = `def annotationProcessorsMvnDeps = Seq(mvn"org.a:ap:1")`
+				want["app"] = append(want["app"], "ap:1 annotationProcessor ")
+			}
+			writeFiles(t, dir, map[string]string{"build.mill": strings.Replace(build, "PROCESSORS", processors, 1)})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if m.Name != "mill" {
+						got[m.Name] = append(got[m.Name], d.Artifact+":"+d.Version+" "+d.Scope+" "+d.ManagedBy)
+					}
+				}
+			}
+			if !reflect.DeepEqual(got, want) || len(p.Warnings) != 0 {
+				t.Errorf("got  %q\nwant %q\nwarnings %q", got, want, p.Warnings)
 			}
 		})
 	}

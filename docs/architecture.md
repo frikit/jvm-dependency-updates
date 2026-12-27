@@ -170,12 +170,16 @@ managed by it ([Play](supported-builds.md#versions-from-plays-sbt-plugin)).
 
 `mill resolve __` lists existing tasks, then `mill showNamed <exact task
 paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`,
-`scalaVersion`, `repositories` and `platformSuffix` as JSON (in one `{a,b}`
-selector, where a cross segment that holds a comma, as Mill 1.0.x names a
-cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every value
-of that cross module, since Mill splits the path at that comma; on Windows,
-for a Mill whose version is not known, in one run per task name, see
-below). Mill prints a dependency as a string (`org::name:1.0`), or as an
+`mandatoryBomMvnDeps`, `depManagement`, `scalacPluginMvnDeps`,
+`scalaDocPluginMvnDeps`, `kotlincPluginMvnDeps`,
+`annotationProcessorsMvnDeps`, `kotlinSymbolProcessors`, `scalaVersion`,
+`repositories` and `platformSuffix`, those each module has, as JSON, in one
+`{a,b}` selector. There a cross segment that holds a comma, as Mill 1.0.x
+names a cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every
+value of that cross module, since Mill splits the path at that comma, and
+paths too long for a command line become `{__.mvnDeps,__.scalaVersion}` and
+so on. On Windows, for a Mill whose version is not known, each task name
+gets its own run, see below. Mill prints a dependency as a string (`org::name:1.0`), or as an
 object when it has no string form, for example with `.optional()`,
 `.withConfiguration(...)` or `.withDottyCompat(...)`; jvmup reads both, and
 warns of an entry in any other form.

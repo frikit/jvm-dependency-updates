@@ -430,7 +430,8 @@ up; update the owner instead. Exporters set `managedBy` to:
 
 * `parent <group:artifact>` (Maven parent POM),
 * `dependencyManagement` (Maven `<dependencyManagement>`, Gradle
-  versionless declarations under a dependency-management plugin),
+  versionless declarations under a dependency-management plugin, Mill
+  dependencies whose version the module's `depManagement` sets),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms; a Mill
   dependency without a version, `mvn"org:name"`, in a module with BOMs),

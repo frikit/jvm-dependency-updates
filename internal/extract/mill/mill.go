@@ -49,20 +49,37 @@ func (Extractor) Detect(dir string) bool {
 	return false
 }
 
-// Dependency tasks (Mill 1.x names) and the scope each one gives.
+// Dependency tasks (Mill 1.x names). Not every module has each, nor does
+// every Mill 1.x: annotationProcessorsMvnDeps and mandatoryBomMvnDeps are
+// not in 1.0.6.
 const (
 	depsTask    = "mvnDeps"
 	compileTask = "compileMvnDeps"
 	runTask     = "runMvnDeps"
 	bomTask     = "bomMvnDeps"
-	// The BOMs a framework module adds, such as Spring Boot's; not in Mill
-	// 1.0.6. They have no rows, but set versions (bomOwner).
+	// The BOMs a framework module adds, such as Spring Boot's. They have no
+	// rows, but set versions (bomOwner).
 	frameworkBOMTask = "mandatoryBomMvnDeps"
+	managementTask   = "depManagement"
+	scalacTask       = "scalacPluginMvnDeps"
+	scaladocTask     = "scalaDocPluginMvnDeps" // by default those of scalacTask
+	kotlincTask      = "kotlincPluginMvnDeps"
+	processorsTask   = "annotationProcessorsMvnDeps"
+	kspTask          = "kotlinSymbolProcessors"
 )
 
-var depTasks = []string{depsTask, compileTask, runTask, bomTask}
+// depTasks is the order of their rows.
+var depTasks = []string{depsTask, compileTask, runTask, bomTask, managementTask,
+	scalacTask, scaladocTask, kotlincTask, processorsTask, kspTask}
 
-var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom"}
+// scopeOf is the scope each one gives.
+var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom",
+	managementTask: "dependencyManagement", scalacTask: "compiler-plugin", scaladocTask: "compiler-plugin", kotlincTask: "compiler-plugin",
+	processorsTask: "annotationProcessor", kspTask: "ksp"}
+
+// inheritedTasks are those whose list a test module takes over from the
+// module it belongs to (JavaTests, ScalaTests, KotlinTests).
+var inheritedTasks = []string{managementTask, scalacTask, scaladocTask, kotlincTask}
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (_ *model.Project, err error) {
 	dir, err = filepath.Abs(dir)
@@ -616,6 +633,11 @@ func commasLost(version string) bool {
 	return hostOS == "windows" && version == ""
 }
 
+// maxSelector is the longest selector of exact paths. cmd.exe, which runs
+// mill.bat, takes a command line of 8191 characters, Linux an argument of
+// 128 KiB, and a large build has thousands of paths.
+const maxSelector = 6000
+
 // showSelectors are the selectors of the showNamed runs that show the task
 // paths: one, {a,b} for more than one path, or, when the commas would be
 // lost (commasLost), one for each task name, __.<name>, which selects every
@@ -625,7 +647,8 @@ func commasLost(version string) bool {
 // module of two axes with a comma ("core[2.13,jvm].mvnDeps"), which splits
 // the path in two inside {a,b} ("Parsing exception Position 1:3", Mill
 // 1.0.0 and 1.0.6): there such a cross segment becomes [__], every value
-// of the cross module, which selects the same tasks of each.
+// of the cross module, which selects the same tasks of each. A list longer
+// than maxSelector becomes {__.<name>,__.<name>}.
 // Space-separated selectors do not do: Mill 1.4.1 takes the second for an
 // argument of the first and Mill 1.0 shows only the first, and of
 // "showNamed a + showNamed b" Mill prints only the first's output.
@@ -646,7 +669,20 @@ func showSelectors(paths []string, commasLost bool) []string {
 			// Mill does not read a brace of one path.
 			return selected
 		}
-		return []string{"{" + strings.Join(selected, ",") + "}"}
+		selector := "{" + strings.Join(selected, ",") + "}"
+		if len(selector) > maxSelector {
+			var names []string
+			for _, path := range paths {
+				if name := "__." + taskName(path); !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+			if len(names) == 1 {
+				return names
+			}
+			selector = "{" + strings.Join(names, ",") + "}"
+		}
+		return []string{selector}
 	}
 	byName := map[string][]string{}
 	var names []string
@@ -894,11 +930,26 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			}
 		}
 		boms := bomOwner(a.deps, a.scalaVersion, a.platform)
+		// The versions of depManagement, which Mill takes before a BOM's.
+		managed := map[managedKey]string{}
+		for _, d := range a.deps[managementTask] {
+			if md := d.physical(a.scalaVersion, scalaBin, a.platform); d.version != "" {
+				managed[d.managedKey(md)] = d.version
+			}
+		}
+		parent := mods[parentModule(n)]
 		for _, task := range depTasks {
 			for _, d := range a.deps[task] {
+				if testModule && parent != nil && slices.Contains(inheritedTasks, task) && slices.Contains(parent.deps[task], d) &&
+					(d.cross == "none" || a.scalaVersion == parent.scalaVersion) {
+					continue
+				}
 				if d.unparsed != "" {
 					add(model.Dependency{Artifact: d.unparsed, UncheckedReason: "unparsed dependency " + d.unparsed})
 					continue
+				}
+				if task == managementTask && d.version == "" {
+					continue // it only sets exclusions
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
 				md.Scope = scopeOf[task]
@@ -909,10 +960,22 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
-				// Mill takes a missing version from a BOM of the module; without
-				// one it cannot resolve it (checked with 1.0.6 and 1.4.2).
-				if md.Version == "" && md.Kind != model.KindBOM {
-					md.ManagedBy = boms
+				// Mill takes a missing version from the module's depManagement,
+				// then from its BOMs, and without them cannot resolve it
+				// (checked with 1.0.6 and 1.4.2). Annotation processors get the
+				// BOMs only, compiler plugins neither (JavaModule, ScalaModule
+				// and KotlinModule of both).
+				if md.Version == "" {
+					switch task {
+					case depsTask, compileTask, runTask:
+						if v := managed[d.managedKey(md)]; v != "" {
+							md.Version, md.ManagedBy = v, "dependencyManagement"
+						} else {
+							md.ManagedBy = boms
+						}
+					case processorsTask, kspTask:
+						md.ManagedBy = boms
+					}
 				}
 				if (d.cross == "binary" || d.cross == "full") && a.scalaVersion == "" {
 					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
@@ -922,10 +985,7 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		}
 		// A test module inherits its parent's Scala library; report it only
 		// when the test module's scalaVersion differs.
-		inherited := false
-		if parent := mods[parentModule(n)]; testModule && parent != nil {
-			inherited = parent.scalaVersion == a.scalaVersion
-		}
+		inherited := testModule && parent != nil && parent.scalaVersion == a.scalaVersion
 		if lib, ok := scalaLibrary(a.scalaVersion, m.Dependencies); ok && !inherited {
 			lib.Scope = "compile"
 			if testModule {
@@ -1179,7 +1239,11 @@ func readDeps(raw json.RawMessage) (deps []millDep, unread int) {
 					Organization value `json:"organization"`
 					Name         value `json:"name"`
 				} `json:"module"`
-				Version *string `json:"versionConstraint"`
+				Version     *string `json:"versionConstraint"`
+				Publication struct {
+					Type       value `json:"type"`
+					Classifier value `json:"classifier"`
+				} `json:"publication"`
 			} `json:"dep"`
 			Cross struct {
 				Type       string `json:"$type"`
@@ -1189,7 +1253,8 @@ func readDeps(raw json.RawMessage) (deps []millDep, unread int) {
 		}
 		d := millDep{}
 		if json.Unmarshal(e, &o) == nil && o.Dep.Version != nil {
-			d = millDep{group: o.Dep.Module.Organization.Value, name: o.Dep.Module.Name.Value, version: *o.Dep.Version, platform: o.Cross.Platformed}
+			d = millDep{group: o.Dep.Module.Organization.Value, name: o.Dep.Module.Name.Value, version: *o.Dep.Version, platform: o.Cross.Platformed,
+				classifier: o.Dep.Publication.Classifier.Value, typ: o.Dep.Publication.Type.Value}
 			switch o.Cross.Type {
 			case "Binary":
 				d.cross = "binary"
@@ -1225,14 +1290,19 @@ type millDep struct {
 	cross                string // none | binary | full | constant
 	suffix               string // of cross constant: "_2.13"
 	platform             bool   // "::" before the version
+	classifier, typ      string
 	unparsed             string // the string parseDep could not read
 }
 
+// managedKey is what depManagement manages a version by.
+type managedKey struct{ group, artifact, typ, classifier string }
+
+func (d millDep) managedKey(md model.Dependency) managedKey {
+	return managedKey{md.Group, md.Artifact, cmp.Or(d.typ, "jar"), d.classifier}
+}
+
 func parseDep(s string) (millDep, bool) {
-	s = strings.TrimSpace(s)
-	if i := strings.Index(s, ";"); i >= 0 {
-		s = s[:i]
-	}
+	s, attributes, _ := strings.Cut(strings.TrimSpace(s), ";")
 	parts := strings.Split(s, ":")
 	if len(parts) < 2 || parts[0] == "" {
 		return millDep{}, false
@@ -1265,6 +1335,14 @@ func parseDep(s string) (millDep, bool) {
 	}
 	if i < len(parts) {
 		d.version = parts[i]
+	}
+	for _, a := range strings.Split(attributes, ";") {
+		switch k, v, _ := strings.Cut(a, "="); k {
+		case "classifier":
+			d.classifier = v
+		case "type":
+			d.typ = v
+		}
 	}
 	return d, true
 }
