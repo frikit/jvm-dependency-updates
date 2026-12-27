@@ -25,9 +25,9 @@ project (sbt build)
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
   (Groovy and Kotlin DSL, version catalogs) are exported by running the tool.
-  CI tests sbt 1.9.9, 1.13.2 and 2.1.4, Mill 1.4.2, Gradle 8.5 and 9.9.4, and
-  the Maven of GitHub's runners. Versions tested before: sbt 1.11.7, 1.13.0
-  and 2.1.1, Mill 1.0.6 and 1.4.1, Maven 3.2.5 (the oldest Maven jvmup runs),
+  CI tests sbt 1.9.9, 1.13.2 and 2.1.4, Mill 1.0.6 and 1.4.2, Gradle 8.5 and
+  9.9.4, and the Maven of GitHub's runners. Versions tested before: sbt 1.11.7,
+  1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.2.5 (the oldest Maven jvmup runs),
   3.5.4, 3.6.0, 3.6.2, 3.6.3, 3.8.8, 3.9.15, 3.10.2 and 3.10.3, and Gradle
   8.10.1, 8.14.4, 9.0.0 and 9.9.3.
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,

@@ -14,7 +14,7 @@ to reproduce and the version (`jvmup version`).
   code. The other builds are read from their files without running the
   tool. A Leiningen build may run `gpg`, to decrypt `credentials.clj.gpg`.
 * It asks for version lists (`maven-metadata.xml` or a directory listing) and
-  for the POMs of the versions it offers, only from the repositories your
+  for the POMs of the versions it offers and their parents, only from the repositories your
   build declares, the build tool's default repositories, and the mirrors
   and proxies the build tool would use. The Gradle wrapper's version is
   looked up on `repo.gradle.org`.

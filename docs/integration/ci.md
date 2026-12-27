@@ -131,8 +131,8 @@ For sbt, Mill, Maven and Gradle, `jvmup` runs the build of the pull request
 (see [SECURITY.md](../../SECURITY.md)), so the step that runs it gets no token,
 and the checkout leaves none on disk. A pull request from a fork gets a
 read-only token, and the comment fails. Do not use `pull_request_target`
-instead: the fork's build would then run with a token that can write and with
-the repository's secrets.
+instead: with the pull request's code checked out, the fork's build would run
+with a token that can write and with the repository's secrets.
 
 ## GitLab CI
 

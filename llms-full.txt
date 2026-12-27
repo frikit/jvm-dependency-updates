@@ -34,9 +34,9 @@ project (sbt build)
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
   (Groovy and Kotlin DSL, version catalogs) are exported by running the tool.
-  CI tests sbt 1.9.9, 1.13.2 and 2.1.4, Mill 1.4.2, Gradle 8.5 and 9.9.4, and
-  the Maven of GitHub's runners. Versions tested before: sbt 1.11.7, 1.13.0
-  and 2.1.1, Mill 1.0.6 and 1.4.1, Maven 3.2.5 (the oldest Maven jvmup runs),
+  CI tests sbt 1.9.9, 1.13.2 and 2.1.4, Mill 1.0.6 and 1.4.2, Gradle 8.5 and
+  9.9.4, and the Maven of GitHub's runners. Versions tested before: sbt 1.11.7,
+  1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.2.5 (the oldest Maven jvmup runs),
   3.5.4, 3.6.0, 3.6.2, 3.6.3, 3.8.8, 3.9.15, 3.10.2 and 3.10.3, and Gradle
   8.10.1, 8.14.4, 9.0.0 and 9.9.3.
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
@@ -4888,7 +4888,7 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
-| bleep, Pants, Amper, bld, Please, Buck2 | not sent: jvmup drops it when it reads the build's files (what these tools do with it was not checked). Give the login as `JVMUP_REPO_<ID>_*` or in the tool's own credential source |
+| bleep, Pants, Amper, bld, Please, Buck2 | not sent: jvmup drops it when it reads the build's files (what these tools do with it was not checked; a model that still has it sends it). Give the login as `JVMUP_REPO_<ID>_*` or in the tool's own credential source |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI
@@ -5462,7 +5462,7 @@ with that option.
 
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
 jvmup uses it, with `NO_PROXY`, for every lookup but those to `localhost` and
-loopback addresses, which go direct, as before, except for
+loopback addresses, which go direct; as before, except for
 Bazel and Leiningen builds: rules_jvm_external and Leiningen read these
 variables their own way, or not at all, and jvmup does the same (see
 [Bazel](#bazel) and Leiningen below). A proxy whose host is not a host
@@ -8051,8 +8051,8 @@ For sbt, Mill, Maven and Gradle, `jvmup` runs the build of the pull request
 (see [SECURITY.md](../../SECURITY.md)), so the step that runs it gets no token,
 and the checkout leaves none on disk. A pull request from a fork gets a
 read-only token, and the comment fails. Do not use `pull_request_target`
-instead: the fork's build would then run with a token that can write and with
-the repository's secrets.
+instead: with the pull request's code checked out, the fork's build would run
+with a token that can write and with the repository's secrets.
 
 ## GitLab CI
 
