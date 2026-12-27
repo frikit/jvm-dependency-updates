@@ -243,6 +243,9 @@ func (r *reader) readFile(file string) error {
 		section, _, _ := strings.Cut(e.Key, "@")
 		if section == "settings" || section == "test-settings" {
 			r.settingsBOMs(file, e.Key, e.Value)
+			if err := r.processors(file, e.Key, e.Value); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
 			continue
 		}
 		if section != "dependencies" && section != "test-dependencies" {
@@ -293,6 +296,29 @@ func (r *reader) settingsBOMs(file, key string, settings *yamlite.Node) {
 				Scope: key + "." + s.setting, Source: &model.Source{File: file, Line: v.Line}})
 		}
 	}
+}
+
+// processors reads the KSP and Java annotation processors of a settings
+// section: coordinates, catalog references or paths of modules
+// (docs/src/reference/module.md of Amper 0.10.0) (#287).
+func (r *reader) processors(file, key string, settings *yamlite.Node) error {
+	for _, path := range [][]string{{"kotlin", "ksp"}, {"java", "annotationProcessing"}} {
+		n := settings.Get(path[0]).Get(path[1]).Get("processors")
+		if n.Null() {
+			continue
+		}
+		if n.Kind != yamlite.List {
+			return lineErr(n, "%s must be a list", strings.Join(path, ".")+".processors")
+		}
+		for _, item := range n.Items {
+			d, err := r.dependency(file, key+"."+strings.Join(path, "."), item)
+			if err != nil {
+				return err
+			}
+			r.deps = append(r.deps, d)
+		}
+	}
+	return nil
 }
 
 // resolve turns a //root-relative, absolute or file-relative path into a

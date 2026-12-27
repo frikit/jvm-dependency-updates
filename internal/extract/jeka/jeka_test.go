@@ -373,3 +373,18 @@ func TestJekaEngine(t *testing.T) {
 		})
 	}
 }
+
+// A link that leads back to a folder already read adds nothing (#287).
+func TestChildBasesThroughLinks(t *testing.T) {
+	dir := write(t, map[string]string{
+		"jeka.properties":     "jeka.child-bases=sub, loop/*\n",
+		"sub/jeka.properties": "jeka.classpath=a:b:1\n",
+	})
+	if err := os.Symlink(dir, filepath.Join(dir, "loop")); err != nil {
+		t.Skip(err)
+	}
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+	if err != nil || len(p.Modules) != 2 {
+		t.Fatalf("got %+v, %v", p, err)
+	}
+}

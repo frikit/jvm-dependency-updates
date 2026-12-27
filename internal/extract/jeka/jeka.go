@@ -331,10 +331,15 @@ func (p *props) getDepth(key string, depth int) (string, bool) {
 
 // base reads one JeKa base directory and then its child bases.
 func (x *extractor) base(dir string) error {
-	if x.seen[dir] {
+	// By its real path: a link may lead back to a base already read.
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		real = dir
+	}
+	if x.seen[real] {
 		return nil
 	}
-	x.seen[dir] = true
+	x.seen[real] = true
 	p, err := loadProps(dir)
 	if err != nil {
 		return err

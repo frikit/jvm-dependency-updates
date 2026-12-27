@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -63,11 +64,14 @@ type directive struct {
 	test   bool // declared in a test source
 }
 
+// directives reads the directives of a source file: lines of their own
+// before the first code. scala-cli ignores one after code, with a warning,
+// and one in a block comment or a string, or behind a comment on its line
+// (observed with 1.20.0) (#287).
 func directives(data []byte) []directive {
 	var out []directive
-	for i, raw := range bytes.Split(data, []byte("\n")) {
-		line := strings.TrimSpace(strings.TrimSuffix(string(raw), "\r"))
-		rest, ok := strings.CutPrefix(line, "//>")
+	for i, line := range headLines(string(data)) {
+		rest, ok := strings.CutPrefix(strings.TrimSpace(line), "//>")
 		if !ok {
 			continue
 		}
@@ -80,6 +84,48 @@ func directives(data []byte) []directive {
 			continue
 		}
 		out = append(out, directive{line: i + 1, key: words[0], values: words[1:]})
+	}
+	return out
+}
+
+// headLines are the lines of a source file up to its first code, without
+// what a block comment takes of them, by index; a line a block comment ends
+// in, or that a script's #! header holds, is empty.
+func headLines(text string) []string {
+	var out []string
+	lines := strings.Split(strings.TrimPrefix(text, "\ufeff"), "\n")
+	if strings.HasPrefix(lines[0], "#!") {
+		end := slices.IndexFunc(lines, func(l string) bool { return strings.HasPrefix(l, "!#") })
+		for range max(end, 0) + 1 {
+			out = append(out, "")
+		}
+	}
+	depth := 0 // of block comments, which nest
+	for _, line := range lines[len(out):] {
+		rest := strings.TrimSpace(line)
+		if depth == 0 && strings.HasPrefix(rest, "//") {
+			out = append(out, line)
+			continue
+		}
+		for rest != "" {
+			if depth == 0 {
+				if rest = strings.TrimSpace(rest); rest == "" || strings.HasPrefix(rest, "//") {
+					break
+				}
+				if !strings.HasPrefix(rest, "/*") {
+					return out
+				}
+			}
+			switch {
+			case strings.HasPrefix(rest, "/*"):
+				depth, rest = depth+1, rest[2:]
+			case strings.HasPrefix(rest, "*/"):
+				depth, rest = depth-1, rest[2:]
+			default:
+				rest = rest[1:]
+			}
+		}
+		out = append(out, "")
 	}
 	return out
 }

@@ -74,7 +74,7 @@ projects:
 `)
 	want := map[string][]string{
 		"js":     {"org.scala-lang:scala3-library_3:3.3.4 language @10", "org:a:1 @12 unchecked(Scala.js project without platform.jsVersion)"},
-		"native": {"org.scala-lang:scala-library:2.13.16 language @14", "org:b_native0.5_2.13:1 @17", "org:c_2.13:1 @18", "org:d_native0.5_3:1 @19"},
+		"native": {"org.scala-lang:scala-library:2.13.16 language @14", "org:b_native0.5_2.13:1 @17", "org:c_2.13:1 @18", "org:d_native0.5_3:1 @19", "org.scala-native:nativelib_native0.5_2.13:0.5.6 platform.nativeVersion @15"},
 		"wasm":   {"org.scala-lang:scala3-library_3:3.3.4 language @21", "org:e:1 @23 unchecked(unknown platform wasm)"},
 		"java": {
 			"org:f:1 test @27 unchecked(Scala dependency in a project without a Scala version)",
