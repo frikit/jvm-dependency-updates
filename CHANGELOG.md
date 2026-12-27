@@ -6,6 +6,16 @@ change behaviour.
 
 ## Unreleased
 
+## 0.63.3 — 2026-12-27
+
+### Changed
+
+- jvmup is built with Go 1.27.5, a security release (#256).
+- The plugins in `plugins/` build with the latest tools: sbt 2.1.4, Mill 1.4.2,
+  Gradle 9.9.4 and JUnit 6.1.3, and newer Maven plugins. The Maven plugin still
+  runs on Maven 3.9.16 and the sbt plugin on sbt 1.9.9; the tests also cover
+  Mill 1.4.2 (#256).
+
 ## 0.63.2 — 2026-12-26
 
 ### Fixed
