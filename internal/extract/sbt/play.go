@@ -1094,7 +1094,9 @@ func sbtStatements(s string, scala3 bool) [][2]int {
 	// body is set once a line of the statement ends in a definition's '='
 	// or a template's ':'.
 	body := false
-	for i := 0; i < len(s); i++ {
+	// The line breaks before the first statement, comments that are blanked
+	// too, end none.
+	for i := start; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '(', '[', '{':
 			depth++
