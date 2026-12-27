@@ -3,7 +3,6 @@ package mill
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -30,9 +29,10 @@ func TestPluginJarMatchesSource(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sum := sha256.Sum256(src)
-	if got := hex.EncodeToString(sum[:]); got != strings.TrimSpace(string(recorded)) {
-		t.Errorf("assets/MillRepositories.scala changed since the jar was built; run scripts/build-mill-plugin.sh")
+	for name, data := range map[string][]byte{"MillRepositories.scala": src, "jvmup-mill.jar": pluginJar} {
+		if want := fmt.Sprintf("%x  %s", sha256.Sum256(data), name); !slices.Contains(strings.Split(strings.ReplaceAll(string(recorded), "\r\n", "\n"), "\n"), want) {
+			t.Errorf("assets/%s is not the one recorded when the jar was built; run scripts/build-mill-plugin.sh", name)
+		}
 	}
 	if len(pluginJar) < 4 || string(pluginJar[:2]) != "PK" {
 		t.Errorf("the plugin jar is not a jar")
