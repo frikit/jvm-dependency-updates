@@ -48,9 +48,9 @@ local-path dependencies must be reported as unchecked (`uncheckedReason`).
 |---|---|---|---|---|
 | [Maven](#maven) | Java, Kotlin, Scala | active; 3.10.2, 2026-11-22; 4.0.0-rc-7, 2026-09-21 | `pom.xml` | **Supported** |
 | [Maven Daemon (mvnd)](#maven-daemon-mvnd) | as Maven | active; 1.0.6, 2026-05-30 | `pom.xml` | **Supported** through `pom.xml`; mvnd as the runner not tested |
-| [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.3, 2026-11-27 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
-| [sbt](#sbt) | Scala, Java | active; 2.1.2, 2026-11-30; 1.13.1, 2026-10-28 | `build.sbt`, `project/*.sbt` | **Supported** |
-| [Mill](#mill) | Scala, Java, Kotlin | active; 1.4.1, 2026-12-02 | `build.mill` | **Supported** |
+| [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.4, 2026-12-10 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
+| [sbt](#sbt) | Scala, Java | active; 2.1.4, 2026-12-21; 1.13.2, 2026-12-07 | `build.sbt`, `project/*.sbt` | **Supported** |
+| [Mill](#mill) | Scala, Java, Kotlin | active; 1.4.2, 2026-12-23 | `build.mill` | **Supported** |
 | [scala-cli](#scala-cli) | Scala, Java | active; 1.19.0, 2026-11-11 | `//> using dep` in sources, `project.scala` | **Supported** since 0.3.0 ([details](supported-builds.md#scala-cli)) |
 | [Bleep](#bleep) | Scala | active, milestones; 1.0.0-M16, 2026-11-16 | `bleep.yaml` | **Supported** since 0.3.0 ([details](supported-builds.md#bleep)) |
 | [Fury](#fury) | Scala | rewrite, cannot build yet; 0.11.0, 2026-11-23 | `build.tel` (per README) | **No** |
@@ -126,7 +126,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Ecosystem:** Java, Kotlin, Groovy, Scala; Android through the Android
   Gradle Plugin (AGP), which is a Gradle plugin, so Android builds are
   Gradle builds.
-* **Status:** active; 9.9.3 (2026-11-27).
+* **Status:** active; 9.9.4 (2026-12-10).
 * **Declared in:** `build.gradle` (Groovy) or `build.gradle.kts` (Kotlin),
   `settings.gradle(.kts)`, and version catalogs
   `gradle/libs.versions.toml` (TOML).
@@ -145,7 +145,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 ### sbt
 
 * **Ecosystem:** Scala, Java.
-* **Status:** active; 2.1.2 (2026-11-30) and 1.13.1 (2026-10-28).
+* **Status:** active; 2.1.4 (2026-12-21) and 1.13.2 (2026-12-07).
 * **Declared in:** `build.sbt`, `project/*.sbt`, `project/*.scala`.
   `libraryDependencies += "org.typelevel" %% "cats-core" % "2.13.0"`
 * **Repositories:** Maven layout, plus Ivy patterns for sbt 1 plugins.
@@ -158,7 +158,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 ### Mill
 
 * **Ecosystem:** Scala, Java, Kotlin.
-* **Status:** active; 1.4.1 (2026-12-02). 2.0.0-M2 is a milestone
+* **Status:** active; 1.4.2 (2026-12-23). 2.0.0-M2 is a milestone
   (Central directory dated 2026-09-23).
 * **Declared in:** `build.mill` (Scala), or YAML headers.
   `def mvnDeps = Seq(mvn"com.lihaoyi::os-lib:0.11.4")`

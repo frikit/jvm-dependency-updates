@@ -1,6 +1,6 @@
 # mill-jvmup
 
-From this directory, run `mill publishLocal` with Mill 1.4.1. This installs
+From this directory, run `mill publishLocal` with Mill 1.4.2. This installs
 `io.github.frikit:mill-jvmup_mill1_3:0.1.0-SNAPSHOT` in local Ivy.
 Run `./test.sh` to test a consumer against that installation.
 
