@@ -1910,14 +1910,7 @@ func (s *settings) coursierFor(u *url.URL, realm string) (server, bool) {
 }
 
 // envPrefix is JVMUP_REPO_<ID>_ for repository id.
-func envPrefix(id string) string {
-	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '_'
-	}, strings.ToUpper(id)) + "_"
-}
+func envPrefix(id string) string { return extract.EnvPrefix(id) }
 
 // authHintFor is authHint for repository repo: a repository of
 // sbt-scalafmt's scalafmt-dynamic reads coursier's own credentials, as

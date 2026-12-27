@@ -45,6 +45,47 @@ func TestCredentialsBasicCharsets(t *testing.T) {
 	}
 }
 
+// The Basic authentication of a pair is masked also when its password alone
+// is too short to be; a pair that is short as a whole is not (#293).
+func TestCredentialsShortPassword(t *testing.T) {
+	knownValues(t)
+	Credentials("sh", "pw12")
+	Credentials("a", "b")
+	for in, want := range map[string]string{
+		"Authorization: Basic " + base64.StdEncoding.EncodeToString([]byte("sh:pw12")): "Authorization: Basic ***",
+		"pw12": "pw12",
+		base64.StdEncoding.EncodeToString([]byte("a:b")): "YTpi",
+	} {
+		if got := Values(in); got != want {
+			t.Errorf("%q gave %q", in, got)
+		}
+	}
+}
+
+// A value is masked with every reserved character percent-encoded, as
+// Java's URLEncoder and JavaScript's encodeURIComponent write it too, and
+// escaped as XML (#293).
+func TestSecretStrictForms(t *testing.T) {
+	knownValues(t, `Pa ss+w&r<d>~*"q'z`)
+	for _, form := range []string{
+		"Pa%20ss%2Bw%26r%3Cd%3E%7E%2A%22q%27z",
+		"Pa%20ss%2bw%26r%3cd%3e%7e%2a%22q%27z",
+		"Pa%20ss%2Bw%26r%3Cd%3E~%2A%22q%27z",
+		"Pa+ss%2Bw%26r%3Cd%3E%7E*%22q%27z", // URLEncoder
+		"Pa%20ss%2Bw%26r%3Cd%3E~*%22q'z",   // encodeURIComponent
+		`Pa ss+w&amp;r&lt;d>~*"q'z`,
+		`Pa ss+w&amp;r&lt;d&gt;~*"q'z`,
+		`Pa ss+w&amp;r&lt;d&gt;~*&quot;q'z`,
+		`Pa ss+w&amp;r&lt;d&gt;~*&quot;q&apos;z`,
+		`Pa ss+w&amp;r&lt;d&gt;~*&quot;q&#39;z`,
+		`Pa ss+w&amp;r&lt;d&gt;~*&#34;q&#39;z`,
+	} {
+		if got := Values("x " + form + " y"); got != "x *** y" {
+			t.Errorf("%q gave %q", form, got)
+		}
+	}
+}
+
 // A value jvmup knows is masked wherever it appears, in each form it may be
 // written in; nothing shorter than MinSecret, and no placeholder (#46).
 func TestSecret(t *testing.T) {

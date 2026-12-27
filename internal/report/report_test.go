@@ -141,6 +141,7 @@ func TestJSONRedactsRepositoryCredentials(t *testing.T) {
 		"https://reader:p@ss/private-c@repo.example:8443/m2/": `"url": "https://repo.example:8443/m2/"`,
 		"https://reader:private-d@repo.example:port/maven":    `"url": "[invalid repository URL]"`,
 		"mailto:private-e@example.com":                        `"url": "[invalid repository URL]"`,
+		"https://repo.example/m2/;jsessionid=private-f":       `"url": "https://repo.example/m2/;jsessionid=***"`,
 	} {
 		r.Project.Modules[0].Repositories = []model.Repository{{URL: raw}}
 		var b bytes.Buffer
