@@ -90,6 +90,11 @@ in the projects, their cross builds and the meta-build: they have the scope
 version too. Left out is the one sbt adds itself to an sbt plugin's project
 (`scripted-plugin`, at the sbt version).
 
+For Maven, the plugins of `<reporting>` are checked as those of `<build>`
+are, also those of active profiles. One without a version is left out: the
+site plugin takes its version from `<build>`, where it is checked, or uses
+the newest.
+
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
 The meta-build module (`project (sbt build)`) holds the root build's plugins,
