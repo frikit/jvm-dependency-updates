@@ -761,8 +761,7 @@ func scalaLine(v string) string {
 // supplied r.Latest, if any.
 func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 	d := r.Dependency
-	currentPre := version.IsPreRelease(d.Version)
-	allowPre = allowPre || currentPre
+	allowPre = allowPre || version.IsPreRelease(d.Version)
 	flavour := version.Flavour(d.Version)
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
@@ -784,13 +783,11 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 		found = true
 		for _, v := range repo.versions {
 			hasVersions = true
-			order := version.Compare(v, d.Version)
-			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
+			if version.Compare(v, d.Version) == 0 && r.RepositoryID == "" && r.Latest == "" {
 				r.RepositoryID = repoLabel(repo.repo)
 			}
-			// Maven orders unknown qualifiers above the release (1.0-dev > 1.0);
-			// the release of a recognised pre-release is still an update.
-			if order <= 0 && !(currentPre && version.IsReleaseOf(v, d.Version)) {
+			// Not Maven's order alone, which has 1.0-dev above 1.0.
+			if !version.Newer(v, d.Version) {
 				continue
 			}
 			if (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
@@ -802,7 +799,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 				continue
 			}
 			if version.Flavour(v) != flavour {
-				if otherFlavour == "" || version.Compare(v, otherFlavour) > 0 {
+				if otherFlavour == "" || version.Order(v, otherFlavour) > 0 {
 					otherFlavour = v
 				}
 				continue
@@ -814,10 +811,10 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			case "minor":
 				slot = &r.Minor
 			}
-			if *slot == "" || version.Compare(v, *slot) > 0 {
+			if *slot == "" || version.Order(v, *slot) > 0 {
 				*slot = v
 			}
-			if r.Latest == "" || version.Compare(v, r.Latest) > 0 {
+			if r.Latest == "" || version.Order(v, r.Latest) > 0 {
 				r.Latest = v
 				r.RepositoryID = repoLabel(repo.repo)
 				latest = repo

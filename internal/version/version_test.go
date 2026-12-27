@@ -216,3 +216,48 @@ func TestPolicyEdgeCases(t *testing.T) {
 		t.Error("IsDateStamp")
 	}
 }
+
+// Order has every pre-release below its release, as Gradle 9.9.4 and
+// coursier 2.1.24 sort them (their comparators run on these versions): dev
+// first, the other names before a release candidate. A build that git
+// describe names after a tag stays above that release.
+func TestOrder(t *testing.T) {
+	for _, chain := range []string{
+		"0.9 1.0-dev 1.0-dev2 1.0-dev10 1.0-eap1 1.0-rc1 1.0-SNAPSHOT 1.0 1.0-sp1 1.0-1 1.0-2-7c55e0 1.0.1-dev 1.0.1",
+		"1.0.0-dev 1.0-preview1 1.0.0-preview2 1.0-cr1 1.0.0",
+		"3.0.0-SNAP4 3.0.0-SNAP13 3.0.0-RC1 3.0.0", "24-ea+5 24-ea+12 24-ea+12.1 24", "1.0-canary1 1.0-rc1", "1.0-nightly1 1.0-rc1",
+		"1.0-pre1 1.0-rc1", "1.0-incubating 1.0-SNAPSHOT", "1.0.dev 1.0", "1.0_preview2 1.0_rc1 1.0", "2.0.preview 2.0",
+		"0.12.17-dev 0.12.17 0.12.17-2-7c55e0 0.12.18",
+	} {
+		vs := strings.Fields(chain)
+		for i, a := range vs {
+			if n := Order(a, a); n != 0 {
+				t.Errorf("Order(%s, %[1]s) = %d", a, n)
+			}
+			for _, b := range vs[i+1:] {
+				if Order(a, b) >= 0 || Order(b, a) <= 0 {
+					t.Errorf("expected %s < %s", a, b)
+				}
+			}
+		}
+	}
+	// Everything else is Maven's order, build metadata included.
+	for _, p := range [][2]string{{"1.0-jre", "1.0"}, {"1.0", "1.0-sp"}, {"1.0+dev.3", "1.0"}, {"1.0-alpha1", "1.0-beta1"}, {"1.0a1", "1.0"}, {"1.0-device", "1.0"}} {
+		if a, b := Order(p[0], p[1]), Compare(p[0], p[1]); a != b {
+			t.Errorf("Order(%q, %q) = %d, Compare %d", p[0], p[1], a, b)
+		}
+	}
+}
+
+func TestNewer(t *testing.T) {
+	for _, p := range [][2]string{{"1.0", "1.0-dev"}, {"1.0.0", "1.0-dev"}, {"3.0.0", "3.0.0-SNAP13"}, {"v1.0", "1.0-RC1"}, {"1.0", "v1.0-dev"}, {"1.1-dev", "1.0"}, {"1.0-RC2", "1.0-RC1"}} {
+		if !Newer(p[0], p[1]) {
+			t.Errorf("%s is not newer than %s", p[0], p[1])
+		}
+	}
+	for _, p := range [][2]string{{"1.0-dev", "1.0"}, {"3.0.0-SNAP13", "3.0.0"}, {"0.12.17", "0.12.17-2-7c55e0"}, {"1.0.0-1", "1.0.0-2-dev"}, {"1.0", "1.0"}, {"1.0", "1.0.0"}} {
+		if Newer(p[0], p[1]) {
+			t.Errorf("%s is newer than %s", p[0], p[1])
+		}
+	}
+}

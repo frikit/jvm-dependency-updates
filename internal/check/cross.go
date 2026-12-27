@@ -230,7 +230,7 @@ func evaluateCross(r *Result, main []*lookup, cross [][]*lookup, allowPre bool) 
 		if l.versions != nil {
 			c.versions = make([]string, 0, len(l.versions))
 			for _, v := range l.versions {
-				if version.Compare(v, current) <= 0 || common(v) {
+				if !version.Newer(v, current) || common(v) {
 					c.versions = append(c.versions, v)
 				}
 			}
@@ -251,7 +251,7 @@ func evaluateCross(r *Result, main []*lookup, cross [][]*lookup, allowPre bool) 
 	for _, lookups := range append([][]*lookup{main}, cross...) {
 		s := Result{Dependency: r.Dependency}
 		evaluate(&s, lookups, allowPre)
-		if s.Latest != "" && (held == "" || version.Compare(s.Latest, held) > 0) {
+		if s.Latest != "" && (held == "" || version.Order(s.Latest, held) > 0) {
 			held = s.Latest
 		}
 	}

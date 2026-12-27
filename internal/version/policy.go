@@ -114,13 +114,22 @@ func trimV(v string) string {
 
 // IsReleaseOf reports whether candidate is the plain release that the
 // pre-release current leads up to: same numeric base and flavour, and not
-// itself a pre-release (1.0-dev -> 1.0, 2.1.0-RC1 -> 2.1.0).
+// itself a pre-release (1.0-dev -> 1.0, 2.1.0-RC1 -> 2.1.0). A build after a
+// release (0.12.17-2-7c55e0) does not lead up to it.
 func IsReleaseOf(candidate, current string) bool {
 	if IsPreRelease(candidate) || !IsPreRelease(current) {
 		return false
 	}
 	base := numericPrefix.FindString(trimV(current))
-	return base != "" && numericPrefix.FindString(trimV(candidate)) == base && Flavour(candidate) == Flavour(current)
+	return base != "" && numericPrefix.FindString(trimV(candidate)) == base && Flavour(candidate) == Flavour(current) &&
+		Order(trimV(candidate), trimV(current)) > 0
+}
+
+// Newer reports whether candidate comes after current in Order. The release
+// of a pre-release does too when only one of them is written with a v
+// (1.0-RC1 -> v1.0).
+func Newer(candidate, current string) bool {
+	return Order(candidate, current) > 0 || IsReleaseOf(candidate, current)
 }
 
 // dateStamp matches a leading date in place of a version number: 20040616,
