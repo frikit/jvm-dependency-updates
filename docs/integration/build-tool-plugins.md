@@ -134,8 +134,8 @@ cd plugins/mill && mill publishLocal
 //| - io.github.frikit::mill-jvmup::0.1.0-SNAPSHOT
 ```
 
-The plugin is built for Mill 1.4.2. Mill 1.0.6 cannot load it (its Scala is
-older): use the drop-in there, which is tested with both.
+The plugin and the drop-in run on every Mill 1.x (tested with 1.0.6 and
+1.4.2).
 
 ```sh
 mill io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
