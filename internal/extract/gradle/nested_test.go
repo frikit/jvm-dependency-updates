@@ -78,7 +78,8 @@ func TestMergeNested(t *testing.T) {
 			deps: map[string][]string{":core": {"com.example:shared:2.0"}}},
 		"b": {root: dir("libs/deep"), modules: map[string]string{":": "deep:deep"}},
 		"c": {root: dir("buildSrc"), modules: map[string]string{":": ":buildSrc"}, deps: map[string][]string{":": {"com.example:core:1.0"}}},
-		"d": {root: dir("build-logic"), modules: map[string]string{":": ":build-logic"}},
+		// Its projects' buildscript classpaths are modules of their own (#267).
+		"d": {root: dir("build-logic"), modules: map[string]string{":": ":build-logic", ": (buildscript)": "", ":lib (buildscript)": ""}},
 		"e": {root: dir("libs/buildSrc"), modules: map[string]string{":": ":buildSrc"}},
 		"f": {root: shared, modules: map[string]string{":": "com.example:shared"}},
 		"g": {root: filepath.FromSlash("/elsewhere/orphan"), modules: map[string]string{":": "orphan:orphan"}},
@@ -101,7 +102,7 @@ func TestMergeNested(t *testing.T) {
 	for _, m := range p.Modules {
 		names = append(names, m.Name+"="+m.Build)
 	}
-	want := []string{":=", ":app=", ":build-logic=:build-logic", ":buildSrc=:buildSrc", ":libs=:libs", ":libs:core=:libs",
+	want := []string{":=", ":app=", ":build-logic=:build-logic", ":build-logic (buildscript)=:build-logic", ":build-logic:lib (buildscript)=:build-logic", ":buildSrc=:buildSrc", ":libs=:libs", ":libs:core=:libs",
 		":libs:buildSrc=:libs:buildSrc", ":libs:deep=:libs:deep", ":moved=:moved", ":orphan=:orphan", ":shared=:shared"}
 	if !slices.Equal(names, want) {
 		t.Errorf("modules\n got %v\nwant %v", names, want)

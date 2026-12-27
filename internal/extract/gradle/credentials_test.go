@@ -168,13 +168,21 @@ func TestBuildCredentials(t *testing.T) {
 			},
 		},
 		{
-			// A buildscript repository reaches the model as the plugin
-			// repository with its URL, under that repository's name.
+			// A buildscript classpath with the plugin repositories' URLs
+			// is looked up in the plugin repositories, under their names.
 			name:    "buildscript repository matched by URL",
 			modules: []model.Module{{PluginRepositories: []model.Repository{repo("plugins", corp)}}},
 			entries: []repoCredential{cred("buildscriptCorp", corp, "u", "p")},
 			want: []model.Credential{{RepositoryID: "plugins", Host: "corp.example.com", Username: "u", Password: "p",
 				Source: "Gradle's credentials for repository plugins"}},
+		},
+		{
+			// Else its own repositories are in the model (#267).
+			name:    "buildscript repository by name",
+			modules: []model.Module{{PluginRepositories: []model.Repository{repo("plugins", corp)}}, {PluginRepositories: []model.Repository{repo("buildscriptCorp", corp)}}},
+			entries: []repoCredential{cred("buildscriptCorp", corp, "u", "p")},
+			want: []model.Credential{{RepositoryID: "buildscriptCorp", Host: "corp.example.com", Username: "u", Password: "p",
+				Source: "Gradle's credentials for repository buildscriptCorp"}},
 		},
 		{
 			name:    "repositories outside the model and empty usernames are ignored",

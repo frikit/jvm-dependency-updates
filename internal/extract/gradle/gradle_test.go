@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -774,9 +776,10 @@ func TestIntegrationGroovy(t *testing.T) {
 	wantRepository(t, root.PluginRepositories, "fixturePlugins", "https://plugins.gradle.org/m2/")
 }
 
-// Content filters reach the model; only the rules it cannot express, and the
-// buildscript repositories that differ from the plugin repositories, leave
-// dependencies unchecked.
+// Content filters reach the model; only the rules it cannot express leave
+// dependencies unchecked. A buildscript classpath whose repositories are not
+// the plugin repositories is a module of its own, with those repositories and
+// their filters.
 func TestContentFilterRepositories(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
@@ -785,8 +788,15 @@ func TestContentFilterRepositories(t *testing.T) {
 	for file, content := range map[string]string{
 		"settings.gradle": "rootProject.name='legacy'",
 		"build.gradle": `buildscript {
-            repositories { mavenCentral() }
-            dependencies { classpath 'commons-io:commons-io:2.15.0' }
+            repositories {
+                mavenCentral { content { excludeGroup 'private.example' } }
+                maven {
+                    name = 'pinned'
+                    url = uri('https://repo.maven.apache.org/maven2/')
+                    content { includeVersion 'commons-codec', 'commons-codec', '1.16.0' }
+                }
+            }
+            dependencies { classpath 'commons-io:commons-io:2.15.0', 'commons-codec:commons-codec:1.16.0' }
         }
         plugins { id 'java' }
         repositories {
@@ -803,14 +813,29 @@ func TestContentFilterRepositories(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := p.Modules[0]
-	if len(m.Dependencies) != 2 {
+	if len(p.Modules) < 2 || p.Modules[0].Name != ":" || p.Modules[1].Name != ": (buildscript)" {
+		t.Fatalf("modules %s", mustJSON(t, p.Modules))
+	}
+	m, build := p.Modules[0], p.Modules[1]
+	if len(m.Dependencies) != 1 {
 		t.Fatalf("unexpected dependencies: %v", m.Dependencies)
 	}
-	for _, d := range m.Dependencies {
-		if (d.UncheckedReason == "") != (d.Artifact == "internal") {
-			t.Errorf("unexpected dependency: %+v", d)
-		}
+	wantUnchecked(t, m, "private.example", "internal", "")
+	if len(build.Dependencies) != 2 || len(build.Repositories) != 0 {
+		t.Errorf("buildscript module %s", mustJSON(t, build))
+	}
+	wantDependency(t, build, "commons-io", "commons-io", "2.15.0", "classpath", "build")
+	wantUnchecked(t, build, "commons-io", "commons-io", "")
+	wantUnchecked(t, build, "commons-codec", "commons-codec", "Repository pinned content filter selects versions")
+	codec := []model.ContentRule{{Group: "commons-codec", Artifact: "commons-codec"}}
+	wantBuild := []model.Repository{
+		{ID: "MavenRepo", URL: "https://repo.maven.apache.org/maven2/", Content: &model.RepositoryContent{Exclude: []model.ContentRule{{Group: "private.example"}}}},
+		{ID: "pinned", URL: "https://repo.maven.apache.org/maven2/", Content: &model.RepositoryContent{Include: codec, Versioned: codec}},
+		// Gradle's own, for the plugins {} block.
+		{ID: "Gradle Central Plugin Repository", URL: "https://plugins.gradle.org/m2"},
+	}
+	if !reflect.DeepEqual(build.PluginRepositories, wantBuild) {
+		t.Errorf("buildscript repositories %s", mustJSON(t, build.PluginRepositories))
 	}
 	want := []model.Repository{
 		{ID: "MavenRepo", URL: "https://repo.maven.apache.org/maven2/", Content: &model.RepositoryContent{Exclude: []model.ContentRule{{Group: "private.example"}}}},
@@ -818,6 +843,171 @@ func TestContentFilterRepositories(t *testing.T) {
 	}
 	if !reflect.DeepEqual(m.Repositories, want) {
 		t.Errorf("repositories %s", mustJSON(t, m.Repositories))
+	}
+}
+
+// The plugin repositories of the settings, which Gradle adds to a
+// buildscript's repositories in wrappers once a plugins {} block applied a
+// plugin, serve the buildscript classpath too, with their credentials and
+// the content filters of the wrappers: an exclusiveContent of the buildscript
+// keeps its groups from them (#267).
+func TestBuildscriptPluginRepositories(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1 to run Gradle")
+	}
+	dir := t.TempDir()
+	var mu sync.Mutex
+	var asked []string
+	files := http.FileServer(http.Dir(filepath.Join(dir, "repos")))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.URL.Path)
+		mu.Unlock()
+		files.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+	content := map[string]string{}
+	publish := func(repo, group string, versions ...string) {
+		base := "repos/" + repo + "/com/example/" + group + "/lib/"
+		list := ""
+		for _, v := range versions {
+			list += "<version>" + v + "</version>"
+			content[base+v+"/lib-"+v+".pom"] = `<project><modelVersion>4.0.0</modelVersion><groupId>com.example.` + group +
+				`</groupId><artifactId>lib</artifactId><version>` + v + `</version><packaging>pom</packaging></project>`
+		}
+		content[base+"maven-metadata.xml"] = `<metadata><groupId>com.example.` + group +
+			`</groupId><artifactId>lib</artifactId><versioning><versions>` + list + `</versions></versioning></metadata>`
+	}
+	publish("own", "own", "1.0", "1.1")
+	publish("plug", "plug", "1.0", "1.2")
+	// A newer version that Gradle never sees where the group is exclusive.
+	publish("plug", "own", "1.0", "6.6")
+	repo := func(name string) string {
+		return "maven { name = '" + name + "'; url = uri('" + server.URL + "/" + name + "'); allowInsecureProtocol = true }\n"
+	}
+	// corp is asked for no dependency of the build.
+	content["settings.gradle"] = `pluginManagement { repositories {
+            ` + repo("plug") + `
+            maven {
+                name = 'corp'
+                url = uri('https://repo.example/plugins')
+                credentials { username = 'reader'; password = 'made-up' }
+                content { includeGroup 'com.example.corp' }
+                mavenContent { releasesOnly() }
+            }
+        } }
+        rootProject.name = 'wrapped'
+        include 'own', 'none', 'without', 'exclusive'`
+	content["build.gradle"] = ""
+	content["own/build.gradle"] = `buildscript {
+            repositories { ` + repo("own") + ` }
+            dependencies { classpath 'com.example.own:lib:1.0', 'com.example.plug:lib:1.0' }
+        }
+        plugins { id 'java' }`
+	// No repositories of its own.
+	content["none/build.gradle"] = `buildscript { dependencies { classpath 'com.example.plug:lib:1.0' } }
+        plugins { id 'java' }`
+	// No plugins {} block: Gradle adds nothing.
+	content["without/build.gradle"] = `buildscript {
+            repositories { ` + repo("own") + ` }
+            dependencies { classpath 'com.example.own:lib:1.0' }
+        }`
+	content["exclusive/build.gradle"] = `buildscript {
+            repositories { exclusiveContent {
+                forRepository { ` + repo("own") + ` }
+                filter { includeGroup 'com.example.own' }
+            } }
+            dependencies { classpath 'com.example.own:lib:1.0', 'com.example.plug:lib:1.0' }
+        }
+        plugins { id 'java' }`
+	for file, text := range content {
+		path := filepath.Join(dir, filepath.FromSlash(file))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p, err := (Extractor{}).Extract(t.Context(), dir, extract.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.Modules = slices.DeleteFunc(p.Modules, func(m model.Module) bool {
+		return m.Name == wrapperModuleName || len(m.Dependencies) == 0
+	})
+	rules := func(groups ...string) (rules []model.ContentRule) {
+		for _, g := range groups {
+			rules = append(rules, model.ContentRule{Group: "com.example." + g})
+		}
+		return rules
+	}
+	own := model.Repository{ID: "own", URL: server.URL + "/own"}
+	plug := model.Repository{ID: "plug", URL: server.URL + "/plug"}
+	// Gradle 8.5 leaves releasesOnly() out of the copy that the script reads.
+	releases := !strings.HasPrefix(p.ToolVersion, "8.")
+	corp := model.Repository{ID: "corp", URL: "https://repo.example/plugins",
+		Content: &model.RepositoryContent{Include: rules("corp"), ReleasesOnly: releases}}
+	// What exclusiveContent makes of the three.
+	only, plugWithout, corpWithout := own, plug, corp
+	only.Content = &model.RepositoryContent{Include: rules("own")}
+	plugWithout.Content = &model.RepositoryContent{Exclude: rules("own")}
+	corpWithout.Content = &model.RepositoryContent{Include: rules("corp"), Exclude: rules("own"), ReleasesOnly: releases}
+	want := map[string][]model.Repository{
+		":own (buildscript)":       {own, plug, corp},
+		":none":                    {plug, corp},
+		":without (buildscript)":   {own},
+		":exclusive (buildscript)": {only, plugWithout, corpWithout},
+	}
+	got := map[string][]model.Repository{}
+	for _, m := range p.Modules {
+		got[m.Name] = m.PluginRepositories
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %s\nwant %s", mustJSON(t, got), mustJSON(t, want))
+	}
+	if !slices.ContainsFunc(p.Build.Credentials, func(c model.Credential) bool {
+		return c.RepositoryID == "corp" && c.Username == "reader" && c.Password == "made-up"
+	}) {
+		t.Error("no credentials for corp")
+	}
+
+	// updates checks the modules and returns the latest version of each
+	// dependency, and what the check asked the server for.
+	updates := func(modules ...model.Module) (map[string]string, string) {
+		mu.Lock()
+		asked = nil
+		mu.Unlock()
+		checked := *p
+		checked.Modules = modules
+		report := check.Run(t.Context(), &checked, check.Options{MetadataClient: metadata.NewClient(metadata.Options{HomeDir: t.TempDir()})})
+		latest := map[string]string{}
+		for _, r := range report.Results {
+			latest[r.Module+" "+r.Dependency.Group] = r.Status + " " + r.Latest + " " + r.RepositoryID
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return latest, strings.Join(asked, "\n")
+	}
+	latest, _ := updates(p.Modules...)
+	if want := map[string]string{
+		":own (buildscript) com.example.own":        "outdated 6.6 plug",
+		":own (buildscript) com.example.plug":       "outdated 1.2 plug",
+		":none com.example.plug":                    "outdated 1.2 plug",
+		":without (buildscript) com.example.own":    "outdated 1.1 own",
+		":exclusive (buildscript) com.example.own":  "outdated 1.1 own",
+		":exclusive (buildscript) com.example.plug": "outdated 1.2 plug",
+	}; !reflect.DeepEqual(latest, want) {
+		t.Errorf("rows %v\nwant %v", latest, want)
+	}
+	for _, m := range p.Modules {
+		if m.Name != ":exclusive (buildscript)" {
+			continue
+		}
+		_, requests := updates(m)
+		if strings.Contains(requests, "/plug/com/example/own/") || !strings.Contains(requests, "/own/com/example/own/") {
+			t.Errorf("the check asked for\n%s", requests)
+		}
 	}
 }
 

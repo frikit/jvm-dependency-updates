@@ -362,6 +362,19 @@ declared dependencies, constraints, platforms, the buildscript classpath,
 `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and
 repositories, and never resolves a configuration.
 
+A project's buildscript classpath is looked up in its
+`buildscript.repositories`. Where those are not the plugin repositories (URL
+and content filters), its dependencies are in a module of their own, named
+`:app (buildscript)`, with those repositories as its `pluginRepositories`.
+Once a `plugins {}` block applied a plugin, Gradle adds the repositories of
+`pluginManagement` to that list, each in an internal wrapper that is not a
+Maven repository. The script takes the name (which credentials are matched
+by), the URL and the releases or snapshots limit from the repository in it,
+and the content filters from the wrapper, which are the ones Gradle applies:
+an `exclusiveContent {}` of the buildscript excludes its groups from the
+wrapper alone. If it cannot read a wrapper, it leaves the dependencies of that
+classpath unchecked.
+
 Version catalogs give source lines. Dependencies that plugins add to tool
 configurations of their own (binary-compatibility-validator's asm, Dokka's
 own plugins, Kover's agent) are left out: a dependency is dropped only when

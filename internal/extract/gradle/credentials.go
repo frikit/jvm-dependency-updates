@@ -249,9 +249,9 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	}
 	// An entry is keyed by its repository's name and URL when the model has
 	// that repository; otherwise by its URL alone, for the model's
-	// repositories of that URL that have no entry of their own: a
-	// buildscript repository reaches the model as the plugin repository
-	// with its URL, under that repository's name.
+	// repositories of that URL that have no entry of their own: where the
+	// buildscript repositories have the plugin repositories' URLs, the
+	// model has the plugin repositories alone, under their names.
 	type key struct{ id, url string }
 	byKey := map[key]userPass{}
 	conflict := map[key]bool{}

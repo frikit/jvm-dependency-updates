@@ -219,6 +219,11 @@ func assignBuildPaths(main *buildExport, nested []*buildExport) {
 	slices.SortStableFunc(nested, func(a, b *buildExport) int { return strings.Compare(a.path, b.path) })
 }
 
+// buildscriptModule ends the name of the module that holds a project's
+// buildscript classpath, after the project's path, when its repositories are
+// not the plugin repositories (jvmup.init.gradle).
+const buildscriptModule = " (buildscript)"
+
 // mergeNested adds the nested builds' modules after the main build's,
 // marks dependencies that an included build provides, and warns about
 // included builds that wrote no export.
@@ -233,7 +238,7 @@ func mergeNested(main *buildExport, nested []*buildExport) {
 			continue
 		}
 		for _, m := range e.extras.Modules {
-			if !strings.HasPrefix(m.Coordinates, ":") && provided[m.Coordinates] == "" {
+			if m.Coordinates != "" && !strings.HasPrefix(m.Coordinates, ":") && provided[m.Coordinates] == "" {
 				provided[m.Coordinates] = e.path
 			}
 		}
@@ -248,8 +253,9 @@ func mergeNested(main *buildExport, nested []*buildExport) {
 	}
 	for _, e := range nested {
 		for _, m := range e.project.Modules {
-			if m.Name == ":" {
-				m.Name = e.path
+			if rest := strings.TrimPrefix(m.Name, ":"); rest == "" || rest == buildscriptModule {
+				// The root project, or its buildscript classpath.
+				m.Name = e.path + rest
 			} else {
 				m.Name = e.path + m.Name
 			}
