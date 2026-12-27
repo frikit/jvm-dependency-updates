@@ -135,6 +135,8 @@ jobs:
             *) echo "no packages for $PART"; exit 1 ;;
           esac
           go test -count=1 -timeout 45m "${only[@]}" $pkgs
+          # The tests of the lookups that ask Maven Central.
+          case "$PART" in Gradle*) go test -count=1 -run Integration ./internal/metadata/ ;; esac
       - name: Smoke run on every fixture
         if: matrix.part == 'command line'
         run: |
@@ -230,3 +232,9 @@ jobs:
             maven)  mvn -B verify ;;
             mill)   ./test.sh ;;
           esac
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run jvmup itself from inside the build tool
+        timeout-minutes: 15
+        run: plugins/run-jvmup.sh ${{ matrix.tool }}
