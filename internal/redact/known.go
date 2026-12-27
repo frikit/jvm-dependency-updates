@@ -39,8 +39,9 @@ var known struct {
 
 // Secret makes Text, Partial, Writer, Values and JSON mask every
 // occurrence of each value, as written and as a build tool or jvmup may
-// write it: percent-encoded (in a query, a path or userinfo, with upper- or
-// lower-case hex), percent-decoded, escaped in JSON, and in base64. A
+// write it: percent-encoded (in a query, a path or userinfo, or strictly,
+// with upper- or lower-case hex), percent-decoded, escaped in JSON or XML,
+// and in base64. A
 // value that goes on across lines is also known by each of its lines.
 // Values shorter than MinSecret are left out, and so are forms shorter
 // than that.
@@ -84,7 +85,8 @@ func Credentials(user, pass string) {
 	var forms []string
 	for _, u := range decodings(user) {
 		for _, p := range passes {
-			if len(p) < MinSecret && (pass != "" || len(u) < MinSecret) {
+			// Both together are no ordinary word, also with a short password.
+			if len(u+":"+p) < MinSecret {
 				continue
 			}
 			for _, encode := range basicCharsets {
@@ -413,9 +415,52 @@ func secretForms(v string) []string {
 		for _, e := range []string{url.QueryEscape(w), url.PathEscape(w), user[len("u:"):]} {
 			forms = append(forms, e, lowerHex(e))
 		}
+		for _, keep := range percentKeeps {
+			for _, space := range []string{"%20", "+"} {
+				e := percentEncoded(w, keep, space)
+				forms = append(forms, e, lowerHex(e))
+			}
+		}
+		for _, r := range xmlEscapes {
+			forms = append(forms, r.Replace(w))
+		}
 		forms = append(forms, jsonEscaped(w, false), jsonEscaped(w, true), base64.StdEncoding.EncodeToString([]byte(w)))
 	}
 	return forms
+}
+
+// percentKeeps are the characters besides letters and digits that the
+// strict percent-encodings leave as they are: every other one escaped, the
+// unreserved ones of RFC 3986, Java's URLEncoder and JavaScript's
+// encodeURIComponent.
+var percentKeeps = []string{"-_.", "-_.~", "-_.*", "-_.~!*'()"}
+
+// percentEncoded is v with each byte escaped but letters, digits, those of
+// keep, and the space, which is written as space.
+func percentEncoded(v, keep, space string) string {
+	var b strings.Builder
+	for i := range len(v) {
+		switch c := v[i]; {
+		case c == ' ':
+			b.WriteString(space)
+		case c >= '0' && c <= '9' || c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || strings.IndexByte(keep, c) >= 0:
+			b.WriteByte(c)
+		default:
+			fmt.Fprintf(&b, "%%%02X", c)
+		}
+	}
+	return b.String()
+}
+
+// xmlEscapes write a value in XML: as text, and as text or an attribute
+// with the quotes escaped, by name or by number.
+var xmlEscapes = []*strings.Replacer{
+	strings.NewReplacer("&", "&amp;", "<", "&lt;"),
+	strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;"),
+	strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;"),
+	strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&apos;"),
+	strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&quot;", "'", "&#39;"),
+	strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;", `"`, "&#34;", "'", "&#39;"),
 }
 
 var placeholder = regexp.MustCompile(`^\$\{[^{}]*\}$`)

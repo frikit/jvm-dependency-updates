@@ -595,6 +595,29 @@ func TestModelFieldNames(t *testing.T) {
 	}
 }
 
+// A session in a repository URL's path stays in the exported model, which
+// the lookups need, and is masked in the report and its messages (#293).
+func TestSessionInRepositoryPath(t *testing.T) {
+	e2eHome(t, nil)
+	repo := newFakeRepo(t, nil)
+	path := writeJSON(t, modelOf(moduleOf("m", []obj{{"id": "corp", "url": repo.URL + "/fail/m2;jsessionid=s3ss-1"}}, dep("org.ex", "a", "1.0"))))
+	exported := cli(t, "export", "--model", path)
+	if exported.code != 0 || !strings.Contains(exported.stdout, "/m2;jsessionid=s3ss-1") {
+		t.Fatalf("export: exit %d\n%s%s", exported.code, exported.stdout, exported.stderr)
+	}
+	model := filepath.Join(t.TempDir(), "model.json")
+	if err := os.WriteFile(model, []byte(exported.stdout), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := cli(t, "--format", "json", "--model", model)
+	if out := r.stdout + r.stderr; strings.Contains(out, "s3ss-1") || !strings.Contains(out, "/m2;jsessionid=***") {
+		t.Errorf("report: %s", out)
+	}
+	if asked := repo.requests(); len(asked) == 0 || !strings.Contains(asked[0], "/m2;jsessionid=s3ss-1/") {
+		t.Errorf("asked %q", asked)
+	}
+}
+
 // Relocations of the newest version and the Maven a plugin update needs.
 func TestRelocationAndRequiresMaven(t *testing.T) {
 	e2eHome(t, nil)
@@ -1110,5 +1133,28 @@ func TestValuesWithControlCharacters(t *testing.T) {
 	r = cli(t, "no\x1b[2J\nsuch")
 	if clean("directory", r.stderr); r.code != 2 || !strings.HasPrefix(r.stderr, `jvmup: no\x1b[2J\nsuch: `) {
 		t.Errorf("directory: %+v", r)
+	}
+}
+
+// The variables a message names for a repository whose ID is its URL do not
+// hold the session of its path, and are read under that name (#293).
+func TestSessionNotInVariableName(t *testing.T) {
+	const session = "0A1B2C3D4E5F60718293A4B5C6D7E8F9"
+	e2eHome(t, nil)
+	repo := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusForbidden) }))
+	defer repo.Close()
+	url := repo.URL + "/deny/m2;jsessionid=" + session
+	path := writeJSON(t, modelOf(moduleOf("m", []obj{{"id": url, "url": url}}, dep("org.ex", "a", "1.0"))))
+	_, vars, _ := strings.Cut(repo.URL, "://")
+	name := "JVMUP_REPO_HTTP___" + strings.NewReplacer(".", "_", ":", "_").Replace(vars) + "_DENY_M2_JSESSIONID__"
+	r := cli(t, "--model", path)
+	if out := r.stdout + r.stderr; strings.Contains(out, session) || !strings.Contains(out, "set "+name+"USERNAME and "+name+"PASSWORD") {
+		t.Errorf("output %s", out)
+	}
+	t.Setenv(name+"USERNAME", "us3r-1")
+	t.Setenv(name+"PASSWORD", "pa55-word")
+	r = cli(t, "--model", path)
+	if out := r.stdout + r.stderr; !strings.Contains(out, name+"PASSWORD have no access") && !strings.Contains(out, name+"PASSWORD were rejected") {
+		t.Errorf("output with the variables %s", out)
 	}
 }

@@ -4,11 +4,16 @@ import (
 	"net"
 	"net/url"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
 // EnvPrefix is JVMUP_REPO_<ID>_ for repository id, as jvmup reads it, for
-// messages that tell how to give credentials.
+// messages that tell how to give credentials. An ID that is a URL gives a
+// name without the sessions in its path (redact.WithoutPathCredentials):
+// messages show the name (#293).
 func EnvPrefix(id string) string {
+	id = redact.WithoutPathCredentials(id)
 	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
 		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
 			return r

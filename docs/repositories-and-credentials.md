@@ -3176,15 +3176,25 @@ jvmup: sbt failed before it reported the repository credentials it resolved; its
 A secret the build reads another way (a name it builds at run time, a file
 it reads, a plugin that reads the environment) may still show then (seen
 with sbt 1.9.9 and 2.1.1 and Gradle 9.9.4). Each is masked as written,
-percent-encoded (upper- or lower-case hex)
+percent-encoded (upper- or lower-case hex; as a query, a path or a URL's user
+information, and with every reserved character escaped, a space as `%20` or
+`+`, as Java's `URLEncoder` writes it too)
 and percent-decoded (a query value with `+` as a space too),
-escaped as JSON, in base64, and as the Basic authentication of its user
+escaped as JSON or as XML, in base64, and as the Basic authentication of its user
 (of `token:` for a token given as the user alone) in each charset a build tool sends it in (UTF-8; ISO-8859-1, as Maven 3.9
 and later and Ivy send it, with `?` for a character above U+00FF, and as
 Gradle does, with `?` for U+0080 to U+009F too; and US-ASCII with `?` for
 every other character), and a value on several lines by each of its lines. A value shorter than 6
-bytes is left alone, since it would mask ordinary words, and so is a
-`${...}` placeholder.
+bytes is left alone, since it would mask ordinary words, but the Basic
+authentication made from it is masked; a `${...}` placeholder is left alone
+too.
+
+In the path of a URL, the value of a session or credential parameter
+(`/;jsessionid=...`, `;token=...` and the other names masked in a query) is
+`***` in messages and in the report's repository URLs. A model that
+`jvmup export` writes keeps it, as part of the URL that the lookups ask. For
+a repository whose ID is its URL, the names of `JVMUP_REPO_<ID>_*` leave the
+value out (`..._JSESSIONID__USERNAME`).
 
 ## Mirrors
 
