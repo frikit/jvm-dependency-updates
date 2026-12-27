@@ -158,7 +158,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	// Redacted before the tail cuts it (redact.Writer).
 	out := redact.NewWriter(sinks)
 	cmd.Stdout, cmd.Stderr = out, out
-	err = run(cmd)
+	err = run(ctx, cmd)
 	out.Close(err != nil)
 	if err != nil {
 		if ctx.Err() != nil {

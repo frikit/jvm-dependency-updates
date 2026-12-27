@@ -232,8 +232,19 @@ Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 While jvmup exports the build, Ctrl-C, SIGTERM and a hangup (SIGHUP; not
 under `nohup`) cancel the export, and jvmup exits `2`; at other times
-SIGTERM and a hangup end jvmup at once. For Mill, a cancel stops every
-process of the Mill command, the JVM its launcher starts included.
+SIGTERM and a hangup end jvmup at once. A cancel stops every process that
+the sbt, Mill, Maven or Gradle command started, such as the JVM that a
+wrapper script starts. On Linux and macOS a Gradle daemon is not stopped,
+also when the command itself started it, nor is what the build started in
+it: Gradle cancels the build there, the daemon then waits for the next one,
+and it ends itself when the build does not stop within about 10 seconds
+(seen with Gradle 8.5 and 9.9.4 on macOS).
+
+On Linux and macOS these tools run without the terminal, so a build cannot
+ask for something there: git or ssh, which sbt runs for a `ProjectRef` to a
+repository, fails at once instead of asking for a password. Give the login
+another way (an SSH agent, a credential helper), or load the build once with
+the tool itself.
 
 ## Exporting and checking models
 

@@ -82,7 +82,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	defer held.Close()
 	cmd.Stdout, cmd.Stderr = held, held
-	runErr := run(cmd)
+	runErr := run(ctx, cmd)
 	read := registerSecrets(tmp)
 	// Gradle failed, or was stopped, before the init script wrote what it
 	// resolved (the proxy file, which it writes with the credentials, also

@@ -159,7 +159,7 @@ func askRuntime(ctx context.Context, root, command string) *mavenRuntime {
 	}
 	var out extract.Tail
 	cmd.Stdout, cmd.Stderr = &out, &out
-	if err := run(cmd); err != nil {
+	if err := run(ctx, cmd); err != nil {
 		return nil
 	}
 	return parseRuntime([]byte(out.String()))

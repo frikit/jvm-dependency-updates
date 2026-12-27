@@ -233,7 +233,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	reads := readBuild(dir)
 	registerCredentialsFiles(dir, reads.credentials)
 	cmd.Stdout, cmd.Stderr = held, held
-	err = run(cmd)
+	err = run(ctx, cmd)
 	if err != nil && ctx.Err() != nil {
 		// Stopped: the context says why, not the signal that ended sbt.
 		err = ctx.Err()
