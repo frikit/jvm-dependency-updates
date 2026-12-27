@@ -152,6 +152,62 @@ func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 	}
 }
 
+// The drop-in command runs the real jvmup, whose Mill runs on the same
+// build while the outer one holds its lock (#263): without a daemon, and with
+// one that runs it twice.
+func TestIntegrationDropIn(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	jvmup := extracttest.BuildJvmup(t)
+	dropIn, err := os.ReadFile(filepath.Join("..", "..", "..", "plugins", "mill", "drop-in", "jvmup.mill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			launcher := versionedMill(t, version)
+			// jvmup runs the project's launcher.
+			dir, bin := t.TempDir(), "./mill"
+			name := "mill"
+			if runtime.GOOS == "windows" {
+				name, bin = "mill.bat", filepath.Join(dir, "mill.bat")
+			}
+			data, err := os.ReadFile(launcher)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			extracttest.RealMill(t, dir, bin)
+			writeFiles(t, dir, map[string]string{"build.mill": `package build
+import mill.*, javalib.*
+
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}
+
+` + string(dropIn)})
+			t.Setenv("JVMUP_BIN", jvmup)
+			for _, args := range [][]string{{"--no-daemon", "jvmupUpdates"}, {"jvmupUpdates"}, {"jvmupUpdates"}} {
+				// Without --no-build-lock the two wait for each other for ever.
+				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+				defer cancel()
+				cmd := extract.Command(ctx, dir, bin, args...)
+				cmd.WaitDelay = 10 * time.Second
+				out, err := cmd.CombinedOutput()
+				if ctx.Err() != nil {
+					t.Fatalf("mill %q did not end:\n%s", args, out)
+				}
+				if err != nil || !strings.Contains(string(out), "org.slf4j:slf4j-api") {
+					t.Errorf("mill %q: %v, or no report\n%s", args, err, out)
+				}
+			}
+		})
+	}
+}
+
 // Mill 1.0.x names a cross module of two axes cr[a,x], whose comma would
 // split the path inside the {a,b} selector of showNamed (#128). Every task
 // is exported, and the repositories jvmup's plugin reports join the

@@ -260,6 +260,12 @@ path when it is the only one of its name (space-separated selectors do not
 do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0
 shows only the first).
 
+When a task of the build runs jvmup, its Mill holds the lock on `out` until
+jvmup ends, and a second Mill would wait for that lock for ever. jvmup's
+Mill plugin and drop-in name the build in `JVMUP_MILL_BUILD`; when that is
+the build jvmup reads, every Mill task it runs gets `--no-build-lock`,
+which every Mill 1.x knows. Any other run keeps the lock.
+
 So jvmup leaves no Mill process behind (a plain `--version` starts one
 too), and a daemon the user runs in the project is neither used nor
 stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every

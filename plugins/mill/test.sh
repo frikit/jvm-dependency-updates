@@ -52,3 +52,16 @@ for code in 0 1 2 3 17; do
     *) test "$status" -ne 0 && grep -Fq "jvmup failed (exit $code)" log ;;
   esac || exit 1
 done
+
+# The real jvmup starts Mill again on this build, while this Mill holds the
+# lock on its output folder (#263).
+(cd ../../../.. && go build -o "$consumer/real jvmup" ./cmd/jvmup)
+export JVMUP_BIN="$PWD/real jvmup"
+trap 'mill shutdown; rm -rf "$consumer"' EXIT
+for daemon in no yes; do
+  set -- jvmupUpdates --show-current
+  if [ "$daemon" = no ]; then set -- --no-daemon "$@"; fi
+  mill "$@" > log 2>&1 || { cat log; exit 1; }
+  cat log
+  grep -F 'com.lihaoyi:mill' log >/dev/null
+done

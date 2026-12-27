@@ -656,6 +656,7 @@ failure.
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external and its resolver read them, `.bazelrc` `--repo_env` included; for Leiningen only `http_proxy`, with `http_no_proxy` or `no_proxy`, read as Leiningen reads them); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
+| `JVMUP_MILL_BUILD` | binary | set by the Mill plugin and drop-in, see [nested builds](integration/build-tool-plugins.md#nested-builds); do not set it yourself |
 
 ## Examples
 
@@ -7890,29 +7891,31 @@ cd plugins/mill && mill publishLocal
 //| - io.github.frikit::mill-jvmup::0.1.0-SNAPSHOT
 ```
 
+The plugin is built for Mill 1.4.2. Mill 1.0.6 cannot load it (its Scala is
+older): use the drop-in there, which is tested with both.
+
 ```sh
-mill --no-build-lock io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
+mill io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
 ```
 
-`--no-build-lock` is needed, see [nested builds](#nested-builds). For a shorter
-`mill --no-build-lock jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
+For a shorter `mill jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
 into the root module. Override the binary with `mill -Djvmup.binary=/path/to/jvmup ...`.
 
 Drop-in: paste `plugins/mill/drop-in/jvmup.mill` into `build.mill`, then
-`./mill --no-build-lock jvmupUpdates`.
+`./mill jvmupUpdates`.
 
 ## Nested builds
 
 `jvmup` starts the build tool again on the same build while the plugin's
-task is running. This was checked with the sbt and Gradle drop-ins and the
-Maven recipe above (sbt 1.13.2, Gradle 9.9.4, Maven 3.10.3). The plugins' own
-tests run a stand-in for `jvmup` and do not cover it.
+task is running. The integration tests run the real `jvmup` this way from
+the sbt, Gradle and Mill drop-ins and the Mill and Maven plugins.
 
-With Mill, the nested run waits for the lock on `out/` that the outer run
-holds, and never ends. Start the outer run with `--no-build-lock` (checked with
-Mill 1.4.2, with and without its daemon), and run no other Mill command in the
-build meanwhile. If you see a lock or server error, run `jvmup` directly
-instead.
+The Mill plugin and drop-in tell `jvmup` which build runs it
+(`JVMUP_MILL_BUILD`). `jvmup` then runs Mill with `--no-build-lock`: the
+outer Mill holds the lock on `out/` until the task ends, so the nested one
+would wait for it for ever. With `jvmup` 0.63 or older, start the outer run
+with `mill --no-build-lock` instead. If you see a lock or server error, run
+`jvmup` directly.
 
 ================================================================
 FILE: docs/integration/ci.md
@@ -8595,6 +8598,12 @@ hold no comma: one per task name, `__.mvnDeps` and so on, or the task's
 path when it is the only one of its name (space-separated selectors do not
 do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0
 shows only the first).
+
+When a task of the build runs jvmup, its Mill holds the lock on `out` until
+jvmup ends, and a second Mill would wait for that lock for ever. jvmup's
+Mill plugin and drop-in name the build in `JVMUP_MILL_BUILD`; when that is
+the build jvmup reads, every Mill task it runs gets `--no-build-lock`,
+which every Mill 1.x knows. Any other run keeps the lock.
 
 So jvmup leaves no Mill process behind (a plain `--version` starts one
 too), and a daemon the user runs in the project is neither used nor
@@ -10214,7 +10223,11 @@ FILE: plugins/mill/README.md
 
 From this directory, run `mill publishLocal` with Mill 1.4.2. This installs
 `io.github.frikit:mill-jvmup_mill1_3:0.1.0-SNAPSHOT` in local Ivy.
-Run `./test.sh` to test a consumer against that installation.
+Run `./test.sh` to test a consumer against that installation, with a stand-in
+for `jvmup` and with the real one (needs Go).
+
+Mill 1.0.6 cannot load the plugin (its Scala is older); use the
+[drop-in](drop-in/jvmup.mill) there.
 
 Add the dependency to the header of the consuming `build.mill`:
 
@@ -10226,13 +10239,12 @@ Add the dependency to the header of the consuming `build.mill`:
 Run the external command from the build root:
 
 ```sh
-mill --no-build-lock io.github.frikit.mill.jvmup.Jvmup/updates --format markdown
+mill io.github.frikit.mill.jvmup.Jvmup/updates --format markdown
 ```
 
-`--no-build-lock` is needed: `jvmup` runs Mill again on the same build, and that
-run would wait for the lock of the first one and never end.
+With `jvmup` 0.63 or older, start Mill with `--no-build-lock`.
 
-For the shorter `mill --no-build-lock jvmupUpdates`, mix the trait into your root module:
+For the shorter `mill jvmupUpdates`, mix the trait into your root module:
 
 ```scala
 package build
@@ -10242,7 +10254,7 @@ object `package` extends JvmupModule
 ```
 
 Both commands stream the report and forward their arguments to the native binary.
-Use `mill --no-build-lock -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
+Use `mill -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
 override `JVMUP_BIN` and the default `jvmup` on PATH. Exit 1 fails the command
 with `updates available`, exit 3 (an incomplete check with `--strict`) with
 `jvmup: check incomplete (exit 3)`. Other nonzero exits show

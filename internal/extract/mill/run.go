@@ -159,11 +159,22 @@ type session struct {
 	// --no-daemon (flagRefused), which shows Mill 1.x: the later runs get
 	// --no-daemon at once, not one refused launch each.
 	mill1 bool
+	// nested is set when a task of the same build started jvmup (nestedIn):
+	// every run gets --no-build-lock.
+	nested bool
 }
 
 // args are the arguments a run in dir gets for args: -i becomes the
-// build's --no-daemon once Mill refused it (mill1).
+// build's --no-daemon once Mill refused it (mill1), and --no-build-lock
+// comes after the flag of daemonFree and --ticker false (nested).
 func (s *session) args(dir string, args []string) []string {
+	if s != nil && s.nested && !slices.Contains(args, noBuildLock) {
+		lead := flagIndex(args) + 1
+		if i := slices.Index(args, "--ticker"); i >= 0 {
+			lead = max(lead, i+2)
+		}
+		args = slices.Insert(slices.Clone(args), lead, noBuildLock)
+	}
 	if i := flagIndex(args); s != nil && s.mill1 && i >= 0 && args[i] == "-i" && optsFlag(dir) == "--no-daemon" {
 		args = slices.Clone(args)
 		args[i] = "--no-daemon"

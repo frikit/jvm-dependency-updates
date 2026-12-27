@@ -2,7 +2,11 @@
 
 From this directory, run `mill publishLocal` with Mill 1.4.2. This installs
 `io.github.frikit:mill-jvmup_mill1_3:0.1.0-SNAPSHOT` in local Ivy.
-Run `./test.sh` to test a consumer against that installation.
+Run `./test.sh` to test a consumer against that installation, with a stand-in
+for `jvmup` and with the real one (needs Go).
+
+Mill 1.0.6 cannot load the plugin (its Scala is older); use the
+[drop-in](drop-in/jvmup.mill) there.
 
 Add the dependency to the header of the consuming `build.mill`:
 
@@ -14,13 +18,12 @@ Add the dependency to the header of the consuming `build.mill`:
 Run the external command from the build root:
 
 ```sh
-mill --no-build-lock io.github.frikit.mill.jvmup.Jvmup/updates --format markdown
+mill io.github.frikit.mill.jvmup.Jvmup/updates --format markdown
 ```
 
-`--no-build-lock` is needed: `jvmup` runs Mill again on the same build, and that
-run would wait for the lock of the first one and never end.
+With `jvmup` 0.63 or older, start Mill with `--no-build-lock`.
 
-For the shorter `mill --no-build-lock jvmupUpdates`, mix the trait into your root module:
+For the shorter `mill jvmupUpdates`, mix the trait into your root module:
 
 ```scala
 package build
@@ -30,7 +33,7 @@ object `package` extends JvmupModule
 ```
 
 Both commands stream the report and forward their arguments to the native binary.
-Use `mill --no-build-lock -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
+Use `mill -Djvmup.binary=/path/to/jvmup jvmupUpdates --fail-on-updates` to
 override `JVMUP_BIN` and the default `jvmup` on PATH. Exit 1 fails the command
 with `updates available`, exit 3 (an incomplete check with `--strict`) with
 `jvmup: check incomplete (exit 3)`. Other nonzero exits show
