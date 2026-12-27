@@ -1064,3 +1064,51 @@ func TestConcurrencyAndTimeout(t *testing.T) {
 		t.Errorf("usage of --timeout:\n%s", r.stdout)
 	}
 }
+
+// Values of a build file and of a repository reach text, markdown and stderr
+// without their control characters; JSON holds them.
+func TestValuesWithControlCharacters(t *testing.T) {
+	e2eHome(t, nil)
+	repo := newFakeRepo(t, repoFiles(meta("com.example", "lib", "1.0.0", "2.0.0-x&#10;&#10;::error::fake&#10;0 outdated")))
+	clean := func(name, s string) {
+		t.Helper()
+		if strings.ContainsAny(s, "\x1b\u202e\r") || strings.Contains(s, "\n::") || strings.Contains(s, "\n0 outdated\n") {
+			t.Errorf("%s: %q", name, s)
+		}
+	}
+	path := writeJSON(t, modelOf(moduleOf("::warning::m\x1b[2J", []obj{repoOf("r", repo.URL+"/")},
+		dep("com.example", "lib", "1.0.0"), dep("com.example", "esc", "1.0\x1b]0;t\x07\u202e", "uncheckedReason", "r"))))
+	for _, format := range []string{"text", "markdown", "json"} {
+		r := cli(t, "--model", path, "--format", format)
+		if r.code != 0 {
+			t.Errorf("%s: %+v", format, r)
+		}
+		// JSON escapes control characters; U+202E is no such character to it.
+		if format == "json" {
+			r.stdout = strings.ReplaceAll(r.stdout, "\u202e", "")
+		}
+		clean(format, r.stdout+r.stderr)
+		want := map[string]string{"text": `1.0\x1b]0;t\x07\u202e`, "markdown": `1.0\\x1b\]0;t\\x07\\u202e`, "json": `1.0\u001b]0;t\u0007`}[format]
+		if !strings.Contains(r.stdout, want) {
+			t.Errorf("%s: no %q in\n%s", format, want, r.stdout)
+		}
+	}
+	warned := modelOf(moduleOf("m", nil))
+	warned["warnings"] = []string{"w\x1b[2J\n::error::fake"}
+	warned["errors"] = []string{"e\x1b[2J"}
+	for _, args := range [][]string{{"export"}, {"check", "--format", "json"}} {
+		r := cli(t, append(args, "--model", writeJSON(t, warned))...)
+		if clean(args[0], r.stderr); !strings.Contains(r.stderr, `jvmup: warning: w\x1b[2J\n::error::fake`) || !strings.Contains(r.stderr, `jvmup: e\x1b[2J`) {
+			t.Errorf("%q: %+v", args, r)
+		}
+	}
+	// An error that quotes a build file jvmup reads itself.
+	r := cli(t, writeProject(t, map[string]string{"project.clj": "(defproject a \"1\"\n  \x1b[2J\x07"}))
+	if clean("project.clj", r.stderr); r.code != 2 || !strings.HasPrefix(r.stderr, "jvmup: leiningen build: ") || strings.Count(r.stderr, "\n") != 1 {
+		t.Errorf("project.clj: %+v", r)
+	}
+	r = cli(t, "no\x1b[2J\nsuch")
+	if clean("directory", r.stderr); r.code != 2 || !strings.HasPrefix(r.stderr, `jvmup: no\x1b[2J\nsuch: `) {
+		t.Errorf("directory: %+v", r)
+	}
+}

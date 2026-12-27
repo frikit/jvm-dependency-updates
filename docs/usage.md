@@ -93,6 +93,20 @@ Rows that could not be decided are listed per module under **Unchecked**
 and **Missing**, with the reason, and the summary line counts each status:
 `4 outdated, 12 current, 1 unchecked, 2 missing, 3 managed`.
 
+### Values with control characters
+
+A version, a name or a folder comes from the build or from a repository. In
+text, Markdown and messages on stderr, a line end, another control character
+or a mark that turns the direction of text shows as `\n`, `\x1b` or `\u202e`,
+so that a value cannot end its line, change the terminal or read in another
+order. A value at the start of a line that begins with `::`, a command to a
+GitHub Actions runner, starts with `\x3a`, and `##vso[` or `##[`, one to an
+Azure Pipelines agent, with `\x23`. In Markdown a value is text: a link with
+another text, an image, HTML or an `@` mention in it is not one, though GitHub
+still links an address written out or `#1`. JSON holds the values
+as they are. The output of the build tool that `-v` passes on
+is not changed, and the lines of it that an error quotes keep their line ends.
+
 ### markdown
 
 The same content as tables, for pull request comments or job summaries.

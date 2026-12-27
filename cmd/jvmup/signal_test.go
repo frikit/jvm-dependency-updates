@@ -172,3 +172,13 @@ func TestSignalCancelsBuildTool(t *testing.T) {
 		}
 	}
 }
+
+// Folder names with control characters (no Windows folder has one) are shown
+// without them in the list of builds below a directory.
+func TestFolderNamesWithControlCharacters(t *testing.T) {
+	dir := writeProject(t, map[string]string{"a\x1b[2J\n0 outdated/pom.xml": "<project/>"})
+	r := cli(t, dir)
+	if r.code != 2 || strings.Contains(r.stderr, "\x1b") || !strings.Contains(r.stderr, filepath.Join(dir, `a\x1b[2J\n0 outdated`)+" (maven)\n") {
+		t.Errorf("%+v", r)
+	}
+}

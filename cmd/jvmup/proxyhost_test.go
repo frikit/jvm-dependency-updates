@@ -180,6 +180,7 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 						t.Errorf("%s shows %s:\n%s", format, secret, out)
 					}
 				}
+				out = strings.ReplaceAll(out, `\_`, "_") // Markdown
 				if format != "json" && !strings.Contains(out, tc.want) || !strings.Contains(out, "org.e2e") {
 					t.Errorf("%s does not say %q:\n%s", format, tc.want, out)
 				}
