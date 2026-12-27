@@ -2344,6 +2344,11 @@ A 401 or 403 says what happened, never the secret:
 * credentials were sent: `(credentials from settings.xml server corp were
   rejected)` (403: `have no access`), naming the source, and whether the
   tool sends some of their characters as `?`;
+* they were not sent to the host that refused, which a redirect of the
+  repository led to: `(credentials from JVMUP_REPO_CORP_PASSWORD not sent: the
+  401 came from other.example after a redirect, and jvmup sends a repository's
+  credentials only to the repository)`; they may well be right (from 0.64.0;
+  earlier versions said `were rejected`);
 * none were found: the `JVMUP_REPO_*` names to set, and any source that
   was skipped (`settings.xml server corp ignored: ${env.REPO_TOKEN} is not
   defined`, `COURSIER_CREDENTIALS ignored: entry 2 is not "host
