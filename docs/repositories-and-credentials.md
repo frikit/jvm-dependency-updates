@@ -10,7 +10,7 @@ implicit defaults that the exporter adds:
 | sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
-| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies are looked up only when `buildscript.repositories` are the same repositories, and are unchecked otherwise |
+| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies: the project's `buildscript.repositories`, to which Gradle adds the plugin repositories (those of `pluginManagement`, or the Portal) when a `plugins {}` block applies a plugin |
 
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
@@ -1480,8 +1480,9 @@ nothing:
   another port. When declarations with the same name and URL get different
   credentials, none is used, and the export warns, naming the repository:
   give it a name of its own.
-  A `buildscript` repository's credentials apply to the plugin repository
-  with the same URL.
+  A `buildscript` classpath whose repositories have the same URLs and
+  filters as the plugin repositories is looked up in those, with the
+  `buildscript` repositories' credentials.
 
 **sbt** reports `allCredentials` (sbt 1.3 and later), which is what sbt's
 own `update` sends: the `credentials` of `ThisBuild`, the root project and

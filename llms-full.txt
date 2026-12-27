@@ -2209,7 +2209,7 @@ implicit defaults that the exporter adds:
 | sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
-| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies are looked up only when `buildscript.repositories` are the same repositories, and are unchecked otherwise |
+| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies: the project's `buildscript.repositories`, to which Gradle adds the plugin repositories (those of `pluginManagement`, or the Portal) when a `plugins {}` block applies a plugin |
 
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
@@ -3679,8 +3679,9 @@ nothing:
   another port. When declarations with the same name and URL get different
   credentials, none is used, and the export warns, naming the repository:
   give it a name of its own.
-  A `buildscript` repository's credentials apply to the plugin repository
-  with the same URL.
+  A `buildscript` classpath whose repositories have the same URLs and
+  filters as the plugin repositories is looked up in those, with the
+  `buildscript` repositories' credentials.
 
 **sbt** reports `allCredentials` (sbt 1.3 and later), which is what sbt's
 own `update` sends: the `credentials` of `ThisBuild`, the root project and
@@ -7595,11 +7596,11 @@ The reason column says why:
 | repository lookup failed | every repository that could have it failed |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
-| Buildscript repository rules cannot be represented by the plugin repository list | Gradle: `buildscript.repositories` are not the plugin repositories, so its `classpath` dependencies are not looked up |
 | No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
 | excluded from every declared repository by content filters | no Gradle repository's content filter admits the module |
 | content filter of repository *id*: … | a content filter regular expression jvmup cannot evaluate |
-| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express |
+| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express, in the project's repositories or in `buildscript.repositories` |
+| Repository content filters cannot be represented | the content filters of a Gradle repository could not be read |
 | Built by included build :name | Gradle replaces the dependency with a project of that included build |
 | Replaced by project :x / by group:name:version through dependencySubstitution | a `dependencySubstitution` rule replaces it; a module target is checked as its own row |
 | other text | set by the exporter (project dependency, file dependency, …) |
@@ -8719,6 +8720,19 @@ One Groovy init script (works for Groovy and Kotlin DSL) run as `gradle -q
 declared dependencies, constraints, platforms, the buildscript classpath,
 `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and
 repositories, and never resolves a configuration.
+
+A project's buildscript classpath is looked up in its
+`buildscript.repositories`. Where those are not the plugin repositories (URL
+and content filters), its dependencies are in a module of their own, named
+`:app (buildscript)`, with those repositories as its `pluginRepositories`.
+Once a `plugins {}` block applied a plugin, Gradle adds the repositories of
+`pluginManagement` to that list, each in an internal wrapper that is not a
+Maven repository. The script takes the name (which credentials are matched
+by), the URL and the releases or snapshots limit from the repository in it,
+and the content filters from the wrapper, which are the ones Gradle applies:
+an `exclusiveContent {}` of the buildscript excludes its groups from the
+wrapper alone. If it cannot read a wrapper, it leaves the dependencies of that
+classpath unchecked.
 
 Version catalogs give source lines. Dependencies that plugins add to tool
 configurations of their own (binary-compatibility-validator's asm, Dokka's
