@@ -137,7 +137,8 @@ runners.
 A project whose `crossScalaVersions` lists other Scala versions is also
 exported at each of them (`crossBuilds`): like `++`, the command
 re-evaluates the settings once per other Scala version with `scalaVersion`
-set for the projects that list it, and reads `libraryDependencies` again.
+set for the projects that list it, and reads `libraryDependencies` and
+`dependencyOverrides` again.
 Nothing is resolved or compiled. If that evaluation fails, each project is
 tried alone; a project that still fails keeps only its current Scala
 version, with a warning.

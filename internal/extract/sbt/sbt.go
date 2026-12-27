@@ -71,11 +71,13 @@ type rawUnsearched struct {
 }
 
 type rawModule struct {
-	Name               string    `json:"name"`
-	ScalaVersion       string    `json:"scalaVersion"`
-	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
-	Dependencies       []rawDep  `json:"dependencies"`
-	Repositories       []rawRepo `json:"repositories"`
+	Name               string   `json:"name"`
+	ScalaVersion       string   `json:"scalaVersion"`
+	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep `json:"dependencies"`
+	// Overrides are the dependencyOverrides.
+	Overrides    []rawDep  `json:"overrides"`
+	Repositories []rawRepo `json:"repositories"`
 	// Unsearched are the resolvers Repositories leaves out.
 	Unsearched  []rawUnsearched `json:"unsearched"`
 	CrossBuilds []rawCross      `json:"crossBuilds"`
@@ -101,17 +103,20 @@ type rawCross struct {
 	ScalaVersion       string   `json:"scalaVersion"`
 	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
 	Dependencies       []rawDep `json:"dependencies"`
+	Overrides          []rawDep `json:"overrides"`
 }
 
 type rawMeta struct {
 	// UseCoursier is the meta-build's own useCoursier, which the build's
 	// does not set; nil where sbt has none.
-	UseCoursier        *bool     `json:"useCoursier"`
-	ScalaVersion       string    `json:"scalaVersion"`
-	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
-	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
-	Dependencies       []rawDep  `json:"dependencies"`
-	Repositories       []rawRepo `json:"repositories"`
+	UseCoursier        *bool    `json:"useCoursier"`
+	ScalaVersion       string   `json:"scalaVersion"`
+	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
+	SbtBinaryVersion   string   `json:"sbtBinaryVersion"`
+	Dependencies       []rawDep `json:"dependencies"`
+	// Overrides are the dependencyOverrides.
+	Overrides    []rawDep  `json:"overrides"`
+	Repositories []rawRepo `json:"repositories"`
 	// Unsearched are the resolvers Repositories leaves out.
 	Unsearched []rawUnsearched `json:"unsearched"`
 	// PlayVersion holds the constants of play.core.PlayVersion on the
@@ -671,6 +676,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		for _, d := range m.Dependencies {
 			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
 		}
+		mod.Dependencies = addOverrides(mod.Dependencies, m.Overrides, model.KindLibrary)
 		for _, c := range m.CrossBuilds {
 			if c.ScalaVersion == "" || c.ScalaVersion == m.ScalaVersion {
 				continue
@@ -679,6 +685,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			for _, d := range c.Dependencies {
 				cb.Dependencies = append(cb.Dependencies, dep(d, model.KindLibrary))
 			}
+			cb.Dependencies = addOverrides(cb.Dependencies, c.Overrides, model.KindLibrary)
 			mod.CrossBuilds = append(mod.CrossBuilds, cb)
 		}
 		p.Modules = append(p.Modules, mod)
@@ -699,6 +706,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			Kind: model.KindBuildDep, Source: &model.Source{File: filepath.Join(dir, "project", "build.properties")},
 		})
 	}
+	first := len(meta.Dependencies)
 	for _, d := range raw.Meta.Dependencies {
 		if isScalaLibrary(d.Group, d.Name) {
 			continue // chosen by sbt itself, follows the sbt version
@@ -707,14 +715,48 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		if isPlugin(d) {
 			kind = model.KindPlugin
 		}
-		md := dep(d, kind)
-		md.Source = &model.Source{File: filepath.Join(dir, "project")}
-		meta.Dependencies = append(meta.Dependencies, md)
+		meta.Dependencies = append(meta.Dependencies, dep(d, kind))
+	}
+	meta.Dependencies = addOverrides(meta.Dependencies, raw.Meta.Overrides, model.KindBuildDep)
+	for i := range meta.Dependencies[first:] {
+		meta.Dependencies[first+i].Source = &model.Source{File: filepath.Join(dir, "project")}
 	}
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
 	}
 	return p
+}
+
+// addOverrides adds the dependencyOverrides to deps, each with the scope
+// override. One that is also in deps at that version stays one row, whose
+// scope names both ("compile,override"). A meta-build's own Scala is left
+// out, as in its libraryDependencies.
+func addOverrides(deps []model.Dependency, overrides []rawDep, kind string) []model.Dependency {
+	const scope = "override"
+	for _, o := range overrides {
+		if kind == model.KindBuildDep && isScalaLibrary(o.Group, o.Name) {
+			continue
+		}
+		d := dep(o, kind)
+		if kind == model.KindBuildDep && isPlugin(o) {
+			d.Kind = model.KindPlugin
+		}
+		d.Scope = scope
+		found := false
+		for i := range deps {
+			e := &deps[i]
+			if e.Group == d.Group && e.Artifact == d.Artifact && e.Version == d.Version {
+				found = true
+				if e.Scope != scope && !strings.HasSuffix(e.Scope, ","+scope) {
+					e.Scope = strings.TrimPrefix(e.Scope+","+scope, ",")
+				}
+			}
+		}
+		if !found {
+			deps = append(deps, d)
+		}
+	}
+	return deps
 }
 
 func dep(d rawDep, kind string) model.Dependency {

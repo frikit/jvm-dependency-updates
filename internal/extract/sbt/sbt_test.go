@@ -231,6 +231,52 @@ func TestIvy(t *testing.T) {
 	}
 }
 
+// dependencyOverrides are rows of their own, or one row with the library
+// dependency of that version (#276).
+func TestDependencyOverrides(t *testing.T) {
+	const deps = `"dependencies":[
+			{"group":"org.scala-lang","name":"scala-library","version":"2.13.16"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0","scope":"test"},
+			{"group":"com.example","name":"lib","version":"1.0"}],
+		"overrides":[
+			{"group":"org.scala-lang","name":"scala-library","version":"2.13.16"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0"},
+			{"group":"com.example","name":"lib","version":"1.1"},
+			{"group":"org.typelevel","name":"cats-core","artifact":"cats-core_2.13","version":"2.10.0","crossVersion":"binary"}]`
+	var raw rawExport
+	if err := json.Unmarshal([]byte(`{"modules":[{"name":"a","scalaVersion":"2.13.16",`+deps+`,"crossBuilds":[{"scalaVersion":"3.3.7",`+deps+`}]}],"meta":{`+deps+`}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(ds []model.Dependency) []string {
+		var out []string
+		for _, d := range ds {
+			out = append(out, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.Kind)
+		}
+		return out
+	}
+	want := []string{
+		"scala-library:2.13.16 compile,override " + model.KindScala, "commons-io:2.11.0 test,override library", "lib:1.0 compile library",
+		"lib:1.1 override library", "cats-core_2.13:2.10.0 override library",
+	}
+	p := toModel("/build", &raw)
+	if got := rows(p.Modules[0].Dependencies); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got := rows(p.Modules[0].CrossBuilds[0].Dependencies); !reflect.DeepEqual(got, want) {
+		t.Errorf("cross build: got  %q\nwant %q", got, want)
+	}
+	meta := []string{"commons-io:2.11.0 test,override build", "lib:1.0 compile build", "lib:1.1 override build", "cats-core_2.13:2.10.0 override build"}
+	if got := rows(p.Modules[1].Dependencies); !reflect.DeepEqual(got, meta) {
+		t.Errorf("meta-build: got  %q\nwant %q", got, meta)
+	}
+	for _, d := range p.Modules[1].Dependencies {
+		if d.Source == nil || d.Source.File != filepath.Join("/build", "project") {
+			t.Errorf("%s: source %+v", d.Artifact, d.Source)
+		}
+	}
+}
+
 // The resolvers jvmup does not search are named, but those that coursier
 // ignores only where Ivy resolves (#277).
 func TestUnsearchedResolvers(t *testing.T) {

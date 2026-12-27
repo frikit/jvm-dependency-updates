@@ -15,7 +15,7 @@ Compile / sourceGenerators += Def.task {
   def obj(fields: Seq[(String, String)]): String = fields.map { case (k, v) => q(k) + ":" + v }.mkString("{", ",", "}")
   val sv = scalaVersion.value
   val sbv = scalaBinaryVersion.value
-  val deps = libraryDependencies.value.map { m =>
+  def module(m: ModuleID): String = {
     val physical =
       try CrossVersion(m.crossVersion, sv, sbv).map(f => f(m.name)).getOrElse(m.name)
       catch { case _: Throwable => m.name }
@@ -29,6 +29,10 @@ Compile / sourceGenerators += Def.task {
       "attributes" -> obj(m.extraAttributes.toSeq.map { case (k, v) => (k, q(v)) })
     ))
   }
+  val deps = libraryDependencies.value.map(module)
+  // As JvmupJson.overrides: sbt adds scripted-plugin itself.
+  val overrides = dependencyOverrides.value.toSeq
+    .filterNot(m => m.organization == "org.scala-sbt" && m.name == "scripted-plugin").map(module)
   val ivyStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)"
   // As sbt's fullResolvers: sbt.override.build.repos=true replaces the
   // build's resolvers with the repositories file.
@@ -75,6 +79,7 @@ Compile / sourceGenerators += Def.task {
     "scalaBinaryVersion" -> q(sbv),
     "sbtBinaryVersion" -> q(sbtBinaryVersion.value),
     "dependencies" -> deps.mkString("[", ",", "]"),
+    "overrides" -> overrides.mkString("[", ",", "]"),
     "repositories" -> repos.mkString("[", ",", "]"),
     "unsearched" -> unsearched.mkString("[", ",", "]")
   ))
