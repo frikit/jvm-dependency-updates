@@ -23,8 +23,9 @@ on:
     tags: ["v*"]
   workflow_dispatch:
 
+# Only the build job may write, to publish the release.
 permissions:
-  contents: write
+  contents: read
 
 env:
   VERSION: ${{ github.ref_type == 'tag' && github.ref_name || format('0.0.0-{0}', github.sha) }}
@@ -102,11 +103,20 @@ jobs:
             dist/*.zip
       - name: Publish the GitHub release
         if: github.ref_type == 'tag'
-        uses: softprops/action-gh-release@v3
-        with:
-          files: dist/*
-          body_path: release-notes.md
-          prerelease: ${{ contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          # A job that is run again finds the release: it replaces the files.
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" dist/* --clobber
+            gh release edit "$tag" --notes-file release-notes.md --draft=false
+            exit 0
+          fi
+          pre=()
+          case "$tag" in *-*) pre=(--prerelease) ;; esac
+          gh release create "$tag" dist/* --verify-tag --title "$tag" --notes-file release-notes.md "${pre[@]}"
 
   windows:
     needs: build
