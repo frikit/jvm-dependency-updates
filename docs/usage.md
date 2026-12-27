@@ -29,8 +29,8 @@ on the flags that only change the check or the report (`--format`,
 | `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
 | `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
-| `--concurrency N` | `16` | parallel repository requests |
-| `--timeout D` | `20s` | timeout per repository request (Go duration: `5s`, `1m`) |
+| `--concurrency N` | `16` | parallel repository requests; `0` or less means the default |
+| `--timeout D` | `20s` | timeout per repository request (Go duration with its unit: `5s`, `1m`); `0` or less means the default |
 | `-v` | off | stream the build tool's output to stderr, line by line (Gradle's, sbt's and Mill's once the tool exits, when jvmup knows the credentials it resolved), without the userinfo of URLs it quotes and with credential query parameters and the values of password-like `-D` options masked (`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`; a quoted value that goes on across lines holds its lines back until it ends), and every [secret jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows) masked; see [userinfo in repository URLs](repositories-and-credentials.md#userinfo-in-repository-urls) |
 | `--no-color` | off | no colours (also off when `NO_COLOR` is set or stdout is not a terminal) |
 
@@ -117,7 +117,6 @@ status, with or without `--show-current`, and the summary counts them:
       "module": "app",
       "dependency": { "group": "org.typelevel", "artifact": "cats-core_2.13", "name": "cats-core", "version": "2.9.0", "kind": "library", "scope": "compile" },
       "status": "outdated",
-      "patch": "2.9.1",
       "minor": "2.13.0",
       "latest": "2.13.0",
       "repositoryId": "central"
@@ -139,7 +138,7 @@ status, with or without `--show-current`, and the summary counts them:
       "reason": "missing from declared repositories"
     }
   ],
-  "errors": [ "org.hibernate:hibernate-core (backup): HTTP 500 (1 result may be stale)" ],
+  "errors": [ "org.hibernate:hibernate-core (backup): metadata request returned HTTP 500 (1 result may be stale)" ],
   "summary": { "outdated": 2, "current": 0, "unchecked": 0, "missing": 1, "managed": 0, "errors": 1 }
 }
 ```

@@ -101,15 +101,38 @@ Private repositories: pass credentials as environment variables, see
 
 ### Pull request comment
 
+An untested template, in a workflow of its own:
+
 ```yaml
+name: Dependency updates of a pull request
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  updates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with: { persist-credentials: false }
+      # Java, the build tool and "Install jvmup" as above
+      - name: Check
+        run: jvmup --format markdown > updates.md || true
       - name: Comment on the pull request
-        if: github.event_name == 'pull_request'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          jvmup --format markdown > updates.md || true
-          gh pr comment "${{ github.event.pull_request.number }}" --body-file updates.md
+          PR: ${{ github.event.pull_request.number }}
+        run: gh pr comment "$PR" --repo "$GITHUB_REPOSITORY" --body-file updates.md
 ```
+
+For sbt, Mill, Maven and Gradle, `jvmup` runs the build of the pull request
+(see [SECURITY.md](../../SECURITY.md)), so the step that runs it gets no token,
+and the checkout leaves none on disk. A pull request from a fork gets a
+read-only token, and the comment fails. Do not use `pull_request_target`
+instead: with the pull request's code checked out, the fork's build would run
+with a token that can write and with the repository's secrets.
 
 ## GitLab CI
 
@@ -122,6 +145,8 @@ dependency-updates:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
     - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.3/jvmup_0.63.3_linux_amd64.tar.gz"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.3/checksums.txt"
+    - sha256sum -c checksums.txt --ignore-missing
     - tar xzf jvmup_0.63.3_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.63.3_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates

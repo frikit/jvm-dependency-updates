@@ -10,7 +10,7 @@ implicit defaults that the exporter adds:
 | sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
-| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default) and `buildscript.repositories` |
+| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies are looked up only when `buildscript.repositories` are the same repositories, and are unchecked otherwise |
 
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
@@ -411,8 +411,8 @@ files, as Maven reads them:
   `.mvn` folder (with none, Maven stops and jvmup leaves it as written);
   then the `-D` options of `.mvn/maven.config` and `MAVEN_ARGS` (or
   `MAVEN_CONFIG`), `MAVEN_ARGS` winning; then the `-D` options of
-  `JAVA_TOOL_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS` and
-  `MAVEN_DEBUG_OPTS`,
+  `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`,
+  `MAVEN_DEBUG_OPTS` and `_JAVA_OPTIONS`,
   `${maven.multiModuleProjectDirectory}` (the base folder below),
   `${user.home}` and `${user.dir}`; then `${env.NAME}` for an environment
   variable (upper-case names only on Windows). A name none of them has stays
@@ -490,8 +490,8 @@ files, as Maven reads them:
   archive unpacked to, whatever its name; the script-only wrapper reads
   neither property (checked by running Maven Wrapper 3.3.4). For the
   JAR, the Maven user home is the system property `maven.user.home`
-  (from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config` and
-  `MAVEN_OPTS`, then the `-D` options of `MAVEN_CONFIG`, then
+  (from `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `.mvn/jvm.config`,
+  `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` and `_JAVA_OPTIONS`, then the `-D` options of `MAVEN_CONFIG`, then
   `systemProp.maven.user.home` in `maven.properties` of that home and
   then of the project), else `MAVEN_USER_HOME`, else `.m2` in the JVM's
   `user.home`; a relative or empty one is taken from the folder Maven
@@ -1174,7 +1174,7 @@ Wagon's legacy `<configuration><httpConfiguration>` headers, those of
 repositories with Wagon: Maven before 3.9, or Maven 3.9 and later with
 `-Dmaven.resolver.transport=wagon` (in `.mvn/maven.config`, `MAVEN_ARGS`,
 the JVM's options (`JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`,
-`.mvn/jvm.config`, `MAVEN_OPTS`, `_JAVA_OPTIONS`) or the properties of an
+`.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS`, `_JAVA_OPTIONS`) or the properties of an
 active settings profile), unless Wagon cannot
 load (see [the transport Maven uses](#the-transport-maven-uses)), and,
 in Maven 3.10 and Maven 4 from rc-6, for a repository whose URL has a
@@ -2000,7 +2000,8 @@ own, and jvmup sends it the same way: see
   `jeka.repos.<name>.headers.<Name>` to that named repository (and to
   `jekaGithub`; JeKa does this since 0.11.77), from the same sources. A header from an environment
   variable has JeKa's lower-cased name with `_` as `.`
-  (`JEKA_REPOS_CORP_HEADERS_TOKEN` sends `token`). Basic authentication
+  (`JEKA_REPOS_CORP_HEADERS_TOKEN` sends `token`, which jvmup writes as
+  `Token` over HTTP/1.1). Basic authentication
   replaces an `Authorization` header: JeKa drops the header of a URL
   repository and sends it Basic authentication twice, as two identical
   `Authorization` lines, and sends a named repository both, Basic first.
@@ -2267,11 +2268,10 @@ alpha-9 and rc-5; not with 3.9.16, 3.10.3, rc-6 and rc-7). jvmup sends
 versions that such a build fails to download. Maven 3.9.13 or later, or a
 password of ASCII characters only, avoids it.
 
-jvmup reads them from `MAVEN_ARGS` and `.mvn/maven.config`, and, as system
-properties, from `_JAVA_OPTIONS`, `MAVEN_DEBUG_OPTS`, `MAVEN_OPTS`,
-`.mvn/jvm.config`,
-`JDK_JAVA_OPTIONS` and `JAVA_TOOL_OPTIONS`, an earlier one in this list
-winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
+jvmup reads them, as system properties, from `JAVA_TOOL_OPTIONS`,
+`JDK_JAVA_OPTIONS`, `.mvn/jvm.config`, `MAVEN_OPTS`, `MAVEN_DEBUG_OPTS` and
+`_JAVA_OPTIONS`, then from `.mvn/maven.config` and `MAVEN_ARGS`, a later one
+in this list winning (but with the `mvn` and `mvn.cmd` scripts of Maven 4,
 `.mvn/jvm.config` wins over `MAVEN_OPTS`), and, below all of these, from
 the properties of the
 `settings.xml` profiles Maven takes them from: those `<activeProfiles>` or
@@ -2551,6 +2551,7 @@ circular check, and so does jvmup (observed with Maven 3.8.8, 3.9.11,
 | Leiningen, the Clojure CLI, JBang and Kotlin scripts, the Maven Resolver Ant Tasks (maven-resolver), for Maven repositories | 5 |
 | Ivy over the JDK (Ant, Groovy Grape, sbt with `useCoursier := false`) | 19, or one less than `http.maxRedirects`, each 401 the JDK answers counted too |
 | Ivy over Apache HttpClient | 50 |
+| sbt, Mill, scala-cli, bleep, Pants and Bazel's coursier resolver (coursier's `maxRedirections`) | 20 |
 | the other tools | 9 |
 
 Observed through a logging server with Maven 3.8.8, 3.9.9, 3.9.16,
@@ -2614,8 +2615,9 @@ URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. The model never carries the userinfo
 of a repository URL either, whichever build tool it comes from (sbt,
 Gradle and Maven models used to keep it, and `jvmup export` printed it):
-one rule takes it out of every repository and plugin repository URL
-of every exported model and of every model `jvmup check --model` reads,
+one rule (but for the readers of bleep, Pants, Amper, bld, Please, Buck2 and
+JeKa files, which drop it; see the table below) takes it out of every
+repository and plugin repository URL of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
 (the same ID and URL, declared with them), never to another repository on
@@ -2708,6 +2710,7 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
+| bleep, Pants, Amper, bld, Please, Buck2 | not sent: jvmup drops it when it reads the build's files (what these tools do with it was not checked; a model that still has it sends it). Give the login as `JVMUP_REPO_<ID>_*` or in the tool's own credential source |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI
@@ -2917,9 +2920,9 @@ they are). It reads them before the build tool runs:
 
 * the passwords of `settings.xml` servers (decrypted) and proxies, and the
   values of their headers;
-* coursier, sbt and `~/.netrc` credentials, and Gradle properties whose
-  name holds `password`, `passwd`, `passphrase`, `secret`, `token` or
-  `apikey`;
+* coursier and sbt credentials; for Bazel builds, `~/.netrc` passwords; for
+  Gradle builds, Gradle properties whose name holds `password`, `passwd`,
+  `passphrase`, `secret`, `token` or `apikey`;
 * `JVMUP_REPO_<ID>_PASSWORD`, and the Basic authentication of it with
   `JVMUP_REPO_<ID>_USERNAME` or the user another source gives;
 * for Maven, the `settings.xml` files every reading of
@@ -3280,7 +3283,8 @@ with that option.
 ## Proxies
 
 When `HTTPS_PROXY` or `HTTP_PROXY` (or their lower-case forms) is set,
-jvmup uses it, with `NO_PROXY`, for every lookup, as before, except for
+jvmup uses it, with `NO_PROXY`, for every lookup but those to `localhost` and
+loopback addresses, which go direct; as before, except for
 Bazel and Leiningen builds: rules_jvm_external and Leiningen read these
 variables their own way, or not at all, and jvmup does the same (see
 [Bazel](#bazel) and Leiningen below). A proxy whose host is not a host
@@ -5109,4 +5113,5 @@ reads with the JDK transport, rc-7 with the native one).
 ## Timeouts and concurrency
 
 `--timeout` (default `20s`) applies to each request; `--concurrency`
-(default `16`) limits parallel requests across all repositories.
+(default `16`) limits parallel requests across all repositories. `0` or less
+means the default for both.
