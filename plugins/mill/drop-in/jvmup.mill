@@ -6,9 +6,16 @@
 
 def jvmupUpdates(args: String*) = Task.Command(exclusive = true) {
   val root = mill.api.BuildCtx.workspaceRoot
-  val bin = sys.env.getOrElse("JVMUP_BIN", "jvmup")
+  val bin = Task.env.getOrElse("JVMUP_BIN", "jvmup")
   // JVMUP_MILL_BUILD: jvmup runs Mill again on this build, without waiting
   // for the lock that this Mill holds.
-  os.proc(bin, args, root)
-    .call(env = Map("JVMUP_MILL_BUILD" -> root.toString), stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+  val code = os.proc(bin, "check", root, args)
+    .call(cwd = root, env = Task.env + ("JVMUP_MILL_BUILD" -> root.toString),
+      stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+  code match {
+    case 0 => mill.api.Result.Success(())
+    case 1 => mill.api.Result.Failure("jvmup: updates available")
+    case 3 => mill.api.Result.Failure("jvmup: check incomplete (exit 3)")
+    case n => mill.api.Result.Failure(s"jvmup failed (exit $n)")
+  }
 }

@@ -4,7 +4,7 @@ You never need a plugin: `jvmup` reads every supported build without one.
 The plugins are for people who prefer a task inside their build tool
 (`sbt jvmupUpdates`, `gradle jvmupUpdates`, ...).
 
-Every plugin is a thin wrapper. It runs
+Every plugin and drop-in file is a thin wrapper. It runs
 
 ```
 jvmup check <build root> <your arguments>
@@ -19,9 +19,8 @@ from the build root, streams the report, and maps the exit code:
 | `3` (incomplete check, with `--strict`) | failure: `jvmup: check incomplete (exit 3)` |
 | `2` or other | failure: `jvmup failed (exit N)` |
 
-The drop-in files differ: they run `jvmup <your arguments> <build root>`, and
-Mill's does not map the exit code: Mill succeeds whatever `jvmup` returns, so
-it cannot be used as a gate.
+The arguments are flags for `jvmup check`: to export the build, run
+`jvmup export` directly.
 
 The binary is found in this order: the plugin's own setting, the
 `JVMUP_BIN` environment variable, `jvmup` on `PATH`.

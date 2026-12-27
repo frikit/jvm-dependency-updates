@@ -13,9 +13,9 @@ gradle.rootProject { root ->
         description = "Reports dependency and plugin updates with jvmup."
         def bin = System.getenv("JVMUP_BIN") ?: "jvmup"
         def extra = (root.findProperty("jvmupArgs") ?: "").toString().trim()
-        def args = [bin]
+        def args = [bin, "check", root.rootDir.absolutePath]
         if (extra) args.addAll(extra.split(/\s+/))
-        args.add(root.rootDir.absolutePath)
+        workingDir root.rootDir
         commandLine args
         ignoreExitValue = true
         doLast {
