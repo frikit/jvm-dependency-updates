@@ -544,6 +544,48 @@ func noStringForm(group, name, version, cross string) string {
 		"cross":` + cross + `,"force":false}`
 }
 
+// The BOM modules of bomModuleDeps, which jvmup's plugin reports, own the
+// versions a module leaves out, next to its BOMs and after depManagement;
+// not those of processors and compiler plugins, nor of a module without
+// them. A module whose repositories failed keeps them (#295).
+func TestBOMModuleOwners(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"version": "Mill Build Tool version 1.4.1\n",
+		"resolve": "mvnDeps\napp.mvnDeps\napp.depManagement\napp.annotationProcessorsMvnDeps\napp.scalacPluginMvnDeps\napp.test.mvnDeps\nboth.compileMvnDeps\nboth.bomMvnDeps\n",
+		"show": `{"app.mvnDeps":["o:a:","o:set:1","o:own:"],"app.depManagement":["o:own:2"],"app.annotationProcessorsMvnDeps":["o:ap:"],"app.scalacPluginMvnDeps":["o:cp:"],
+			"app.test.mvnDeps":["o:t:"],"both.compileMvnDeps":["o:a:"],"both.bomMvnDeps":["b:bom:1"],"mvnDeps":["o:r:"]}`,
+		"meta": `{}`,
+		"plugin": `{"modules":[
+			{"name":"app","exact":true,"repositories":[],"bomModules":["platform","libs.bom"]},
+			{"name":"app.test","exact":true,"repositories":[]},
+			{"name":"both","error":"boom","bomModules":["platform"]},
+			{"name":"","exact":true,"repositories":[],"bomModules":["platform"]}]}`,
+	})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range p.Modules {
+		for _, d := range m.Dependencies {
+			if m.Name != "mill" {
+				got = append(got, m.Name+" "+d.Artifact+":"+d.Version+" "+d.ManagedBy)
+			}
+		}
+	}
+	want := []string{
+		"(root) r: bom module platform",
+		"app a: bom module platform or module libs.bom", "app set:1 ", "app own:2 dependencyManagement", "app own:2 ", "app cp: ", "app ap: ",
+		"app.test t: ",
+		"both a: bom b:bom or module platform", "both bom:1 ",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
 // A dependency with .optional(), .withConfiguration(...) or
 // .withDottyCompat(...) is an object next to the strings of the others; each
 // is read, and one of another form is counted, not dropped (#264).

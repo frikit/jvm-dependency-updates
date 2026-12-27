@@ -68,6 +68,15 @@ script the export runs: `mvnw`, or `mvnw.cmd` on Windows; a parent's
 `maven-wrapper.properties` next to the other system's script alone is not
 read, nor is its Maven version taken.
 
+In a Mill module, `scalaVersion` and `kotlinVersion` are checked as the
+library Mill adds for them: `scala-library` or `scala3-library`, and
+`kotlin-stdlib` (as for Bleep and JeKa), scope `compile`. A test module has
+that row only when its version is not its parent's; for a Kotlin
+Multiplatform module, each platform has it. A BOM that one of Mill's
+module types adds is checked too, since its version is one the build sets:
+`springBootPlatformVersion` (`spring-boot-dependencies`),
+`quarkusPlatformVersion` (`quarkus-bom`) or `groovyVersion` (`groovy-bom`).
+
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
 The meta-build module (`project (sbt build)`) holds the root build's plugins,

@@ -744,6 +744,15 @@ script the export runs: `mvnw`, or `mvnw.cmd` on Windows; a parent's
 `maven-wrapper.properties` next to the other system's script alone is not
 read, nor is its Maven version taken.
 
+In a Mill module, `scalaVersion` and `kotlinVersion` are checked as the
+library Mill adds for them: `scala-library` or `scala3-library`, and
+`kotlin-stdlib` (as for Bleep and JeKa), scope `compile`. A test module has
+that row only when its version is not its parent's; for a Kotlin
+Multiplatform module, each platform has it. A BOM that one of Mill's
+module types adds is checked too, since its version is one the build sets:
+`springBootPlatformVersion` (`spring-boot-dependencies`),
+`quarkusPlatformVersion` (`quarkus-bom`) or `groovyVersion` (`groovy-bom`).
+
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
 The meta-build module (`project (sbt build)`) holds the root build's plugins,
@@ -2145,7 +2154,9 @@ up; update the owner instead. Exporters set `managedBy` to:
   dependencies whose version the module's `depManagement` sets),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms; a Mill
-  dependency without a version, `mvn"org:name"`, in a module with BOMs),
+  dependency without a version, `mvn"org:name"`, in a module with BOMs; `bom
+  module platform` names a BOM module of the same Mill build, whose rows are
+  what to update),
 * `plugin ...` (a build plugin whose constant sets the version: sbt
   dependencies set from `play.core.PlayVersion`, the modules Play's plugin
   adds, and twirl-api at sbt-twirl's `twirlVersion`, see
@@ -8513,8 +8524,8 @@ paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`,
 `mandatoryBomMvnDeps`, `depManagement`, `scalacPluginMvnDeps`,
 `scalaDocPluginMvnDeps`, `kotlincPluginMvnDeps`,
 `annotationProcessorsMvnDeps`, `kotlinSymbolProcessors`, `scalaVersion`,
-`repositories` and `platformSuffix`, those each module has, as JSON, in one
-`{a,b}` selector. There a cross segment that holds a comma, as Mill 1.0.x
+`kotlinVersion`, `repositories` and `platformSuffix`, those each module
+has, as JSON, in one `{a,b}` selector. There a cross segment that holds a comma, as Mill 1.0.x
 names a cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every
 value of that cross module, since Mill splits the path at that comma, and
 paths too long for a command line become `{__.mvnDeps,__.scalaVersion}` and
@@ -8541,8 +8552,9 @@ a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for
 that run. The plugin evaluates `repositoriesTask` per module (and, for the
 meta-build, its `repositories` followed by the defaults a module of its own
 reads), takes the temporary repository out, puts back the coursier defaults
-it hid, and writes the repositories and their coursier `Authentication` to
-a 0600 file in jvmup's temp dir; the credentials go to the project's
+it hid, and writes the repositories and their coursier `Authentication`,
+and the names of each module's `bomModuleDeps` (no task either), to a 0600
+file in jvmup's temp dir; the credentials go to the project's
 `Build` (never encoded); `jvmup export` asks for them too and keeps none,
 so that they are masked in Mill's output, which is held in jvmup's temp
 dir, one file a run, until the plugin has reported them. A Mill run that

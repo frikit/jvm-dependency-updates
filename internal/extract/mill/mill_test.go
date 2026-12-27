@@ -135,7 +135,7 @@ func TestVersionlessAndClassifierDependencies(t *testing.T) {
 	for module, want := range map[string][]string{
 		"core": {"scala-library:2.13.12 ", "none: bom b:bom or b:scala-bom_2.13", "cross_2.13: bom b:bom or b:scala-bom_2.13",
 			"cls: bom b:bom or b:scala-bom_2.13", "set:1 ", "bom:2 ", "scala-bom_2.13:3 "},
-		"boot":   {"none: bom b:boot-bom"},
+		"boot":   {"none: bom b:boot-bom", "boot-bom:4 "},
 		"plain":  {"none: "},
 		"native": {"lwjgl:1 ", "lwjgl:2 ", "lwjgl:1 "},
 	} {
@@ -145,6 +145,38 @@ func TestVersionlessAndClassifierDependencies(t *testing.T) {
 			if d.UncheckedReason != "" || d.Source == nil {
 				t.Errorf("%s: %+v", module, d)
 			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// kotlinVersion has a row as scalaVersion has, and the BOMs a module type of
+// Mill's adds have rows; a test module repeats neither (#295).
+func TestKotlinVersionAndFrameworkBOMs(t *testing.T) {
+	mods := modulesFrom(t, `{
+		"k.kotlinVersion":"2.0.0","k.mvnDeps":["o:n:1"],"k.mandatoryBomMvnDeps":["b:boot:3"],
+		"k.test.kotlinVersion":"2.0.0","k.test.mvnDeps":["o:t:1","o:v:"],"k.test.mandatoryBomMvnDeps":["b:boot:3"],
+		"other.kotlinVersion":"2.0.0","other.mvnDeps":[],"other.test.kotlinVersion":"2.1.0","other.test.mvnDeps":[],
+		"same.kotlinVersion":"2.0.0","same.mvnDeps":["org.jetbrains.kotlin:kotlin-stdlib:2.0.0"],
+		"managed.kotlinVersion":"2.0.0","managed.bomMvnDeps":["b:bom:1"],"managed.mvnDeps":["org.jetbrains.kotlin:kotlin-stdlib:"],
+		"kmp.kotlinVersion":"2.0.0","kmp.jvm.kotlinVersion":"2.0.0","kmp.jvm.mvnDeps":["o:n:1"],"kmp.jvm.test.kotlinVersion":"2.0.0","kmp.jvm.test.mvnDeps":[],
+		"both.kotlinVersion":"2.0.0","both.mvnDeps":[],"both.scalaVersion":"2.13.12"}`)
+	for module, want := range map[string][]string{
+		"k":          {"kotlin-stdlib:2.0.0 compile language ", "n:1 compile library ", "boot:3 import bom "},
+		"k.test":     {"t:1 test library ", "v: test library bom b:boot"},
+		"kmp":        nil,
+		"kmp.jvm":    {"kotlin-stdlib:2.0.0 compile language ", "n:1 compile library "},
+		"other":      {"kotlin-stdlib:2.0.0 compile language "},
+		"other.test": {"kotlin-stdlib:2.1.0 test language "},
+		"same":       {"kotlin-stdlib:2.0.0 compile library "},
+		"managed":    {"kotlin-stdlib:2.0.0 compile language ", "kotlin-stdlib: compile library bom b:bom", "bom:1 import bom "},
+		"both":       {"kotlin-stdlib:2.0.0 compile language ", "scala-library:2.13.12 compile language "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.Kind+" "+d.ManagedBy)
 		}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: got %q, want %q", module, got, want)

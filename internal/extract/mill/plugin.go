@@ -70,6 +70,8 @@ type pluginModule struct {
 	Exact        bool         `json:"exact"`
 	Error        string       `json:"error"`
 	Repositories []pluginRepo `json:"repositories"`
+	// BOMModules are the names of its bomModuleDeps.
+	BOMModules []string `json:"bomModules"`
 }
 
 type pluginRepo struct {

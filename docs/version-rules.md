@@ -434,7 +434,9 @@ up; update the owner instead. Exporters set `managedBy` to:
   dependencies whose version the module's `depManagement` sets),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
 * `bom ...` / `platform ...` (imported BOMs, Gradle platforms; a Mill
-  dependency without a version, `mvn"org:name"`, in a module with BOMs),
+  dependency without a version, `mvn"org:name"`, in a module with BOMs; `bom
+  module platform` names a BOM module of the same Mill build, whose rows are
+  what to update),
 * `plugin ...` (a build plugin whose constant sets the version: sbt
   dependencies set from `play.core.PlayVersion`, the modules Play's plugin
   adds, and twirl-api at sbt-twirl's `twirlVersion`, see

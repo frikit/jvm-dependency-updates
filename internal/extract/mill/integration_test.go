@@ -222,7 +222,8 @@ object app extends JavaModule {
 
 // What Mill prints for the forms of a dependency and for the tasks that not
 // every module or Mill version has: objects (#264), a missing version
-// (#265), compiler plugins, processors and depManagement (#266).
+// (#265), compiler plugins, processors and depManagement (#266), and
+// kotlinVersion, BOM modules and the BOMs of module types (#295).
 func TestIntegrationDependencyForms(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
@@ -254,21 +255,41 @@ object ks extends KotlinModule with kotlinlib.ksp.KspModule {
   def kotlinVersion = "2.0.0"; def kspVersion = "2.0.0-1.0.21"; def kspJvmTarget = "17"
   def kotlincPluginMvnDeps = Seq(mvn"org.a:kotlinc:1")
   def kotlinSymbolProcessors = Seq(mvn"org.a:ksp:1")
+  object test extends KotlinTests with TestModule.Junit4
 }
+object platform extends JavaModule with BomModule { def bomMvnDeps = Seq(mvn"org.a:bom:1") }
+object user extends JavaModule {
+  def bomModuleDeps = Seq(platform)
+  def mvnDeps = Seq(mvn"org.a:bom-managed")
+}
+FRAMEWORKS
 `
 			want := map[string][]string{
 				"app": {"slf4j-api:2.0.9 compile ", "commons-io:2.15.0 compile ", "conf:1 compile ", "cls:1 compile ", "managed:2 compile dependencyManagement",
 					"bom-managed: compile bom org.a:bom", "bom:1 import ", "managed:2 dependencyManagement "},
 				"app.test": {"bom:1 import "},
 				"sc":       {"scala3-library_3:3.3.3 compile ", "compat_2.13:1 compile ", "opt_3:1 compile ", "plugin_3.3.3:1 compiler-plugin "},
-				"ks":       {"kotlinc:1 compiler-plugin ", "ksp:1 ksp "},
+				"ks":       {"kotlin-stdlib:2.0.0 compile ", "kotlinc:1 compiler-plugin ", "ksp:1 ksp "},
+				"platform": {"bom:1 import "},
+				"user":     {"bom-managed: compile bom module platform"},
 			}
-			processors := "" // no such task in Mill 1.0.6
+			processors, frameworks := "", "" // no such tasks in Mill 1.0.6
 			if version != "1.0.6" {
 				processors = `def annotationProcessorsMvnDeps = Seq(mvn"org.a:ap:1")`
 				want["app"] = append(want["app"], "ap:1 annotationProcessor ")
+				frameworks = `object boot extends mill.javalib.spring.boot.SpringBootModule {
+  def springBootPlatformVersion = "3.5.0"
+  def mvnDeps = Seq(mvn"org.springframework.boot:spring-boot-starter")
+  object test extends JavaTests with TestModule.Junit4
+}
+object quark extends mill.javalib.quarkus.QuarkusModule {
+  def quarkusPlatformVersion = "3.31.2"; def artifactGroupId = "g"; def artifactVersion = "1"
+}
+`
+				want["boot"] = []string{"spring-boot-starter: compile bom org.springframework.boot:spring-boot-dependencies", "spring-boot-dependencies:3.5.0 import "}
+				want["quark"] = []string{"quarkus-bom:3.31.2 import "}
 			}
-			writeFiles(t, dir, map[string]string{"build.mill": strings.Replace(build, "PROCESSORS", processors, 1)})
+			writeFiles(t, dir, map[string]string{"build.mill": strings.NewReplacer("PROCESSORS", processors, "FRAMEWORKS", frameworks).Replace(build)})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
 			if err != nil {
 				t.Fatal(err)
