@@ -13,6 +13,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // session is what Maven takes from outside the POM files when it builds a
@@ -283,7 +284,7 @@ func newSession(root, known string, env sessionEnv) *session {
 	seen := map[string]bool{}
 	var profiles [][]settingsProfile
 	for _, file := range env.settingsFiles {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if file == "" || err != nil {
 			continue
 		}

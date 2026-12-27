@@ -7,6 +7,7 @@ package scripts
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -71,7 +72,7 @@ func (Extractor) Detect(dir string) bool {
 		if !e.Type().IsRegular() {
 			continue
 		}
-		if data, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && flavourOf(e.Name(), data) != none {
+		if data, err := readfile.Head(filepath.Join(dir, e.Name())); err == nil && flavourOf(e.Name(), data) != none {
 			return true
 		}
 	}
@@ -110,7 +111,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readfile.Head(path)
 		if err != nil {
 			return err
 		}

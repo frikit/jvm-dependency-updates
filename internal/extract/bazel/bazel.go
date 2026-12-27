@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"maps"
 	"net/url"
 	"os"
@@ -217,7 +218,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		if fi, err := os.Stat(file); err == nil && fi.IsDir() && name != "WORKSPACE" {
 			continue
 		}
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -462,7 +463,7 @@ func (r *reader) moduleFile(file string, optional bool) error {
 		return nil
 	}
 	r.seen[file] = true
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if optional && errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -1096,7 +1097,7 @@ var lockedSource = regexp.MustCompile(`/modules/rules_jvm_external/([^/]+)/sourc
 // bazel is the version Bazelisk picks; bazeliskStop, when Bazelisk runs
 // none, makes it a version jvmup cannot tell.
 func (r *reader) lockedVersion(file, bazel, bazeliskStop string) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Limit(file, 64<<20) // generated
 	if err != nil {
 		return
 	}
@@ -2220,7 +2221,7 @@ func (l lockFlags) diff(now lockFlags) string {
 // MODULE.bazel files in root, "" when it does (or jvmup cannot tell).
 func (r *reader) staleGraph(root, moduleHash string, overrides map[string]string) string {
 	hash := func(file string) string {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return ""
 		}

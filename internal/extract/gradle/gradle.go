@@ -16,6 +16,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -52,6 +53,10 @@ func (Extractor) Detect(dir string) bool {
 func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {
+		return nil, err
+	}
+	// Gradle would wait for a pipe without end.
+	if err := readfile.CheckIn(root, "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties"); err != nil {
 		return nil, err
 	}
 	tmp, err := extract.TempDir("jvmup-gradle-")

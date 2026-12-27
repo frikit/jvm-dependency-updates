@@ -24,7 +24,7 @@ type buildExport struct {
 }
 
 func readExport(file string) (*buildExport, error) {
-	data, err := os.ReadFile(file)
+	data, err := os.ReadFile(file) // written by jvmup.init.gradle
 	if err != nil {
 		return nil, fmt.Errorf("read Gradle export: %w", err)
 	}

@@ -13,6 +13,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -50,7 +51,7 @@ func readCoursierMirrors(goos, home string, getenv func(string) string) ([]cours
 	var mirrors []coursierMirror
 	var warnings []string
 	for _, f := range files {
-		data, err := os.ReadFile(f)
+		data, err := readfile.Read(f)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -146,7 +147,7 @@ func scalaCliConfigFile(goos, home string, getenv func(string) string) string {
 // configuration, which scala-cli sets on itself: entries key=value or
 // -Dkey=value (scala-cli config java.properties).
 func scalaCliJavaProperties(file string) ([]string, string) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if file == "" || err != nil {
 		return nil, ""
 	}
@@ -170,7 +171,7 @@ func readScalaCliMirrors(file string) ([]coursierMirror, []string) {
 	if file == "" {
 		return nil, nil
 	}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -18,6 +18,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 type Extractor struct{}
@@ -38,7 +39,7 @@ func (Extractor) Detect(dir string) bool {
 	}
 	for _, e := range entries {
 		if e.Type().IsRegular() && source(e.Name()) {
-			if data, err := os.ReadFile(filepath.Join(dir, e.Name())); err == nil && len(directives(data)) > 0 {
+			if data, err := readfile.Head(filepath.Join(dir, e.Name())); err == nil && len(directives(data)) > 0 {
 				return true
 			}
 		}
@@ -203,7 +204,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if !d.Type().IsRegular() || !source(d.Name()) {
 			return nil
 		}
-		data, err := os.ReadFile(path)
+		data, err := readfile.Head(path)
 		if err != nil {
 			return err
 		}

@@ -17,6 +17,14 @@ There are two kinds of exporter:
   (a version built with a function call, a variable defined somewhere
   `jvmup` cannot follow) are reported as unchecked with a reason.
 
+A build file must be a regular file (a link to one is fine) of at most
+4 MiB, a Bazel lock file of at most 64 MiB; jvmup does not read others, nor
+pipes that a build names for the lookups, as it would wait for them. Of a
+larger source file for scala-cli or a script the first 4 MiB are read. Values
+that build on each other stop growing too: a Starlark value that gets too
+large is reported as unchecked, and Ant and JeKa properties keep the
+references that would take a value past 64 KiB.
+
 In every reader, git, local-path and project dependencies are unchecked,
 and repository URLs lose any credentials before they appear in output.
 

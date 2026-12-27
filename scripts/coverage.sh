@@ -36,6 +36,7 @@ internal/extract/scalacli 96
 internal/extract/scripts 92
 internal/metadata 91
 internal/model 98
+internal/readfile 90
 internal/redact 98
 internal/report 98
 internal/starlark 94

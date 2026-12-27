@@ -7,6 +7,7 @@ package buck2
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,7 +44,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	cfgFile := filepath.Join(root, ".buckconfig")
-	data, err := os.ReadFile(cfgFile)
+	data, err := readfile.Read(cfgFile)
 	if err != nil {
 		return nil, err
 	}
@@ -64,7 +65,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "buck2", Root: root}
 	index := map[string]int{}
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return nil, err
 		}

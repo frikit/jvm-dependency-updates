@@ -5,8 +5,8 @@ import (
 	"encoding/xml"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"io"
-	"os"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -65,7 +65,7 @@ func toUTF8(data []byte) []byte {
 
 // readXML parses file into a tree.
 func readXML(file string) (*node, error) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, err
 	}

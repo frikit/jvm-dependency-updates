@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // coursierCredential is one entry of coursier's credentials, as sbt (1.3+),
@@ -276,7 +277,7 @@ func coursierFile(value, goos string) (string, bool, error) {
 }
 
 func readCoursierFile(path, source string) ([]coursierCredential, []string, error) {
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if err != nil {
 		return nil, nil, err
 	}

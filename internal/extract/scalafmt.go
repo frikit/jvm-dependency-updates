@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // ScalafmtConf is the scalafmt configuration file in a build root.
@@ -19,7 +20,7 @@ const ScalafmtConf = ".scalafmt.conf"
 // warning when the file cannot be read or sets no version.
 func Scalafmt(root string) (*model.Dependency, string) {
 	file := filepath.Join(root, ScalafmtConf)
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, ""
 	}

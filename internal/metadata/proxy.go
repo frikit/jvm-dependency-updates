@@ -22,6 +22,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -409,7 +410,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	// path reads an options file: one or more options a line, # comments
 	// (the sbt launcher also drops a # comment after white space).
 	path := func(file, source string) {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return
 		}
@@ -512,7 +513,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// not run on Windows) (#158, #183).
 		env("JAVA_OPTS")
 		batFile := func(name string) bool {
-			data, err := os.ReadFile(filepath.Join(projectDir, name))
+			data, err := readfile.Read(filepath.Join(projectDir, name))
 			if projectDir == "" || err != nil {
 				return false
 			}
@@ -607,7 +608,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			}
 		}
 		if projectDir != "" {
-			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
+			if data, err := readfile.Read(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
 				var opts []string
 				for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 					if strings.HasPrefix(line, "-D") {
@@ -718,7 +719,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			if f.dir == "" {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(f.dir, "gradle.properties"))
+			data, err := readfile.Read(filepath.Join(f.dir, "gradle.properties"))
 			if err != nil {
 				continue
 			}
@@ -1077,7 +1078,7 @@ func millNativeLauncher(projectDir, goos string, getenv func(string) string) boo
 	if projectDir == "" || (goos != "darwin" && goos != "linux") {
 		return false
 	}
-	script, err := os.ReadFile(filepath.Join(projectDir, "mill"))
+	script, err := readfile.Limit(filepath.Join(projectDir, "mill"), 256<<20) // may be a self-contained jar
 	if err != nil {
 		return false
 	}
@@ -1149,7 +1150,7 @@ var glibcVersion = sync.OnceValue(func() string {
 // of build.mill, build.mill.scala or build.sc.
 func pinnedMillVersion(dir string) string {
 	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
-		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+		if b, err := readfile.Read(filepath.Join(dir, f)); err == nil {
 			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
 			return strings.TrimSpace(first)
 		}
@@ -1159,7 +1160,7 @@ func pinnedMillVersion(dir string) string {
 		v, _, _ = strings.Cut(v, "#")
 		return strings.TrimSpace(strings.NewReplacer(`"`, "", "'", "").Replace(v))
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "build.mill.yaml")); err == nil {
+	if b, err := readfile.Read(filepath.Join(dir, "build.mill.yaml")); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if strings.Contains(line, "mill-version:") {
 				return value(line)
@@ -1168,7 +1169,7 @@ func pinnedMillVersion(dir string) string {
 		return ""
 	}
 	for _, f := range []string{"build.mill", "build.mill.scala", "build.sc"} {
-		b, err := os.ReadFile(filepath.Join(dir, f))
+		b, err := readfile.Read(filepath.Join(dir, f))
 		if err != nil {
 			continue
 		}

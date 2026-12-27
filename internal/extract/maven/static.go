@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -325,7 +326,7 @@ func (r *staticReader) parse(path string) (*rawPOM, error) {
 	if raw, ok := r.raws[path]; ok {
 		return raw, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%s: not found", relPath(r.root, path))
 	}

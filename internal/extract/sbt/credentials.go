@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // credentialsFile is the file, next to the model, that the injected plugin
@@ -24,7 +25,7 @@ const projectCredentialsFile = "project-credentials.json"
 // readProjectCredentials returns each project's own credentials by
 // projectKey; nil when the file cannot be read or decoded.
 func readProjectCredentials(file string) map[string][]sbtCredential {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil || len(strings.TrimSpace(string(data))) == 0 {
 		return nil
 	}
@@ -60,7 +61,7 @@ type sbtCredential struct {
 // realm at each request (#53). ok is false when the file exists but cannot
 // be read or decoded; an empty or missing file means none.
 func readCredentials(file string) (creds []model.Credential, ok bool) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, os.IsNotExist(err)
 	}

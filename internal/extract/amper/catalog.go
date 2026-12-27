@@ -2,6 +2,7 @@ package amper
 
 import (
 	"errors"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,7 +26,7 @@ type library struct {
 func readCatalog(root string) (map[string]library, error) {
 	for _, name := range []string{"libs.versions.toml", filepath.Join("gradle", "libs.versions.toml")} {
 		file := filepath.Join(root, name)
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}

@@ -12,6 +12,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"io"
 	"maps"
 	"net/url"
@@ -154,6 +155,10 @@ type rawExport struct {
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
+		return nil, err
+	}
+	// sbt would wait for a pipe without end.
+	if err := readfile.CheckIn(dir, "build.sbt", filepath.Join("project", "build.properties")); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp("", "jvmup-sbt-")
@@ -890,7 +895,7 @@ func incompleteReason(unsearched []rawUnsearched, ivy bool) string {
 // java.util.Properties does, as the sbt launcher reads it: the last
 // occurrence wins and ':' or whitespace may separate key and value.
 func readSbtVersion(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "project", "build.properties"))
+	data, err := readfile.Read(filepath.Join(dir, "project", "build.properties"))
 	if err != nil {
 		return ""
 	}

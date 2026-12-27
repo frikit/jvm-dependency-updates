@@ -12,6 +12,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 var distributionName = regexp.MustCompile(`^apache-maven-([0-9][A-Za-z0-9._+-]*)-bin\.(?:zip|tar\.gz)$`)
@@ -27,7 +28,7 @@ func wrapperDependency(root, goos string) (*model.Dependency, error) {
 		dir = root
 	}
 	file := filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties")
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

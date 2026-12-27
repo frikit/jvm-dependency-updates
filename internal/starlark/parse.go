@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unsafe"
 )
 
 // Parse reads a build file. name is used in error messages only. It fails
@@ -24,7 +25,7 @@ func Parse(name string, src []byte) (*File, error) {
 		}
 		return nil, fmt.Errorf("%s: %v", name, err)
 	}
-	p := &parser{toks: toks, src: string(src), env: map[string]Value{}, file: &File{}}
+	p := &parser{toks: toks, src: string(src), env: map[string]Value{}, file: &File{}, budget: maxGrowth, declared: map[*Call]bool{}}
 	p.statements()
 	return p.file, nil
 }
@@ -36,8 +37,46 @@ type parser struct {
 	env  map[string]Value
 	file *File
 	// depth limits nesting, so a hostile file cannot exhaust the stack.
-	depth int
+	depth    int
+	declared map[*Call]bool // calls of lists and names in file.Calls
+	// budget is what operators and methods may still make of the file's
+	// values: a = a + a doubles one with each line (#284).
+	budget int
 }
+
+const (
+	maxGrowth = 256 << 20
+	valueSize = int(unsafe.Sizeof(Value{}))
+)
+
+// grow takes n bytes of the budget, and reports whether they were left.
+func (p *parser) grow(n int) bool {
+	p.budget -= n
+	return p.budget >= 0
+}
+
+// size counts the values v holds, each as often as v names it: b = [a, a]
+// takes little memory, but whoever walks it meets a twice.
+func (v Value) size() int {
+	n := 1
+	for _, it := range v.Items {
+		n += it.size()
+	}
+	for _, e := range v.Entries {
+		n += e.Key.size() + e.Value.size()
+	}
+	if v.Call != nil {
+		for _, a := range v.Call.Args {
+			n += a.size()
+		}
+		for _, a := range v.Call.Kwargs {
+			n += a.Value.size()
+		}
+	}
+	return n
+}
+
+const tooLarge = "the file's values grow too large"
 
 // syntaxError aborts the current statement; statement() recovers it.
 type syntaxError struct{ msg string }
@@ -187,6 +226,15 @@ func (p *parser) skipBlock() {
 	p.record(start, head.line, head.text+" block", head.text != "def" && head.text != "class")
 }
 
+// declare adds a call in a list to those of the file, once: another list may
+// hold it too (b = a + [rule(...)]).
+func (p *parser) declare(c *Call) {
+	if !p.declared[c] {
+		p.declared[c] = true
+		p.file.Calls = append(p.file.Calls, c)
+	}
+}
+
 func (p *parser) statement() {
 	start, calls := p.pos, len(p.file.Calls)
 	line := p.peek().line
@@ -212,6 +260,13 @@ func (p *parser) statement() {
 		if v.Kind == CallKind {
 			v.Call.Target = t.text
 			p.file.Calls = append(p.file.Calls, v.Call)
+			p.declared[v.Call] = true
+		}
+		// Rules in a list are declared too, whatever is done with the list.
+		for _, it := range v.Items {
+			if it.Kind == CallKind {
+				p.declare(it.Call)
+			}
 		}
 		p.recordUnknown(start, v)
 		p.env[t.text] = v
@@ -243,7 +298,7 @@ func (p *parser) statement() {
 			// [rule(...), rule(...)] declares what each call does.
 			for _, it := range v.Items {
 				if it.Kind == CallKind {
-					p.file.Calls = append(p.file.Calls, it.Call)
+					p.declare(it.Call)
 				}
 				p.recordUnknown(start, it)
 			}
@@ -392,6 +447,10 @@ func (p *parser) binary(level int) Value {
 			v = p.percent(v, rhs, start)
 		case "|":
 			if v.Kind == Dict && rhs.Kind == Dict {
+				if !p.grow((len(v.Entries) + len(rhs.Entries)) * 2 * valueSize) {
+					v = p.unknown(start, tooLarge)
+					continue
+				}
 				v = Value{Kind: Dict, Line: v.Line, Entries: append(append([]Entry{}, v.Entries...), rhs.Entries...)}
 			} else {
 				v = p.unknown(start, "unsupported operator |")
@@ -453,7 +512,11 @@ func (p *parser) postfix() Value {
 			v = Value{Kind: CallKind, Call: c, Line: c.Line}
 			dotted = ""
 		case p.isOp("["):
-			v = p.index(v, start)
+			// lookup counted nothing yet: count the element, as a list of
+			// many elements that are lists grows too.
+			if v = p.index(v, start); p.budget < 0 || !p.grow(v.size()*16) {
+				v = p.unknown(start, tooLarge)
+			}
 			dotted = ""
 		default:
 			return v
@@ -515,6 +578,12 @@ func (p *parser) primary() Value {
 
 func (p *parser) lookup(t token) Value {
 	if v, ok := p.env[t.text]; ok {
+		// An element takes nothing of the rest along (postfix counts it), a
+		// method gives a string or Unknown.
+		part := p.isOp("[") || p.isOp(".")
+		if !part && (p.budget < 0 || !p.grow(v.size()*16)) {
+			return Value{Line: t.line, Unknown: tooLarge, Expr: t.text}
+		}
 		v.Line = t.line
 		return v
 	}
@@ -604,7 +673,9 @@ func (p *parser) dict() Value {
 	for !p.isOp("}") {
 		if p.accept("**") {
 			e := p.expr()
-			if e.Kind == Dict {
+			if e.Kind == Dict && !p.grow(len(e.Entries)*2*valueSize) {
+				v.Unknown = tooLarge
+			} else if e.Kind == Dict {
 				v.Entries = append(v.Entries, e.Entries...)
 			} else if v.Unknown == "" {
 				v.Unknown = "unpacking: " + e.Expr
@@ -728,6 +799,9 @@ func (p *parser) add(a, b Value, start int) Value {
 			*v = Value{Line: v.Line, Unknown: "call of " + name, Expr: name + "(...)"}
 		}
 	}
+	if !p.grow(len(a.Str) + len(b.Str) + len(a.Expr) + len(b.Expr) + (len(a.Items)+len(b.Items))*valueSize) {
+		return p.unknown(start, tooLarge)
+	}
 	switch {
 	case a.Kind == String && (b.Kind == String || b.Kind == Unknown), a.Kind == Unknown && b.Kind == String:
 		sa, ra := piece(a)
@@ -778,6 +852,9 @@ func (p *parser) percent(f, arg Value, start int) Value {
 			if s[i] == 'r' && args[0].Kind == String && r == "" {
 				text = strconv.Quote(text)
 			}
+			if !p.grow(len(text)) {
+				return p.unknown(start, tooLarge)
+			}
 			b.WriteString(text)
 			reason = joinReasons(reason, r)
 			args = args[1:]
@@ -807,6 +884,9 @@ func (p *parser) method(recv Value, name string, c *Call, start int) Value {
 				b.WriteString(recv.Str)
 			}
 			text, r := piece(it)
+			if !p.grow(len(recv.Str) + len(text)) {
+				return p.unknown(start, tooLarge)
+			}
 			b.WriteString(text)
 			reason = joinReasons(reason, r)
 		}
@@ -846,6 +926,9 @@ func (p *parser) method(recv Value, name string, c *Call, start int) Value {
 				return p.unknown(start, "missing format argument")
 			}
 			text, r := piece(arg)
+			if !p.grow(len(text)) {
+				return p.unknown(start, tooLarge)
+			}
 			b.WriteString(text)
 			reason = joinReasons(reason, r)
 		default:

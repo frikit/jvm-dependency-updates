@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
 )
@@ -149,7 +150,7 @@ func readExisting(path string) (data []byte, found bool, err error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, false, nil
 	}
-	data, err = os.ReadFile(path)
+	data, err = readfile.Read(path)
 	return data, true, err
 }
 

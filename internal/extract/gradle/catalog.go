@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 type catalogCoordinate struct {
@@ -28,7 +29,7 @@ type catalogFile struct {
 
 func readCatalog(root string) (*catalogFile, error) {
 	file := filepath.Join(root, "gradle", "libs.versions.toml")
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // gradleProperty is a Gradle project property and where it was read.
@@ -33,7 +34,7 @@ func readGradleProperties(projectDir, home string, getenv func(string) string, e
 		if f.dir == "" {
 			continue
 		}
-		data, err := os.ReadFile(filepath.Join(f.dir, "gradle.properties"))
+		data, err := readfile.Read(filepath.Join(f.dir, "gradle.properties"))
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				notes = append(notes, f.source+" cannot be read")

@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"os"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // scalaCliSource names the entries of scala-cli's configuration in
@@ -45,7 +47,7 @@ func readScalaCliCredentials(file, dir string, lookupEnv func(string) (string, b
 	if file == "" {
 		return nil, nil, nil, ""
 	}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, nil, ""
 	}
