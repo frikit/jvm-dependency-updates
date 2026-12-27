@@ -2886,14 +2886,8 @@ func decode(body io.Reader) ([]string, error) {
 	}
 	dec := xml.NewDecoder(r)
 	// Some repositories (the Gradle plugin portal) declare US-ASCII or
-	// ISO-8859-1. Coordinates and versions are ASCII, so read them as is.
-	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
-		switch strings.ToLower(charset) {
-		case "us-ascii", "ascii", "iso-8859-1", "latin1", "windows-1252", "utf8", "utf-8":
-			return input, nil
-		}
-		return nil, fmt.Errorf("unsupported charset %q", charset)
-	}
+	// ISO-8859-1.
+	dec.CharsetReader = knownCharset
 	if err := dec.Decode(&doc); err != nil {
 		switch {
 		case r.err == errMetadataSize:
