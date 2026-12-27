@@ -278,20 +278,25 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if metaErr == nil {
 		// Mill 1.x plugins are published for platform mill1 and Scala 3.
 		platform, scalaBin := "mill1", "3"
-		var deps []string
+		var deps []millDep
 		for _, k := range slices.Sorted(maps.Keys(metaValues)) {
 			switch k[strings.LastIndex(k, ".")+1:] {
 			case depsTask:
-				deps = append(deps, depStrings(metaValues[k])...)
+				ds, unread := readDeps(metaValues[k])
+				if deps = append(deps, ds...); unread > 0 {
+					p.Warnings = append(p.Warnings, unreadDeps("the Mill build plugins", unread))
+				}
 			case "repositories":
 				var rs []string
 				_ = json.Unmarshal(metaValues[k], &rs)
 				metaRepos = append(metaRepos, rs...)
 			}
 		}
-		for _, s := range deps {
-			d, ok := parseDep(s)
-			if !ok {
+		for _, d := range deps {
+			if d.unparsed != "" {
+				meta.Dependencies = append(meta.Dependencies, model.Dependency{Artifact: d.unparsed, Kind: model.KindPlugin,
+					UncheckedReason: "unparsed dependency " + d.unparsed})
+				plugins = true
 				continue
 			}
 			md := d.physical(scalaBin, scalaBin, platform)
@@ -810,16 +815,17 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		scalaVersion string
 		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
 		repos        []model.Repository
-		deps         map[string][]string // task -> dep strings
+		deps         map[string][]millDep // by task
 	}
 	mods := map[string]*acc{}
 	get := func(name string) *acc {
 		if mods[name] == nil {
-			mods[name] = &acc{deps: map[string][]string{}}
+			mods[name] = &acc{deps: map[string][]millDep{}}
 		}
 		return mods[name]
 	}
-	for key, raw := range values {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		raw := values[key]
 		mod, task := rootModule, key
 		if i := strings.LastIndex(key, "."); i >= 0 {
 			mod, task = key[:i], key[i+1:]
@@ -840,7 +846,10 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			}
 		default:
 			if _, ok := scopeOf[task]; ok {
-				a.deps[task] = depStrings(raw)
+				deps, unread := readDeps(raw)
+				if a.deps[task] = deps; unread > 0 {
+					warnings = append(warnings, unreadDeps(key, unread))
+				}
 			}
 		}
 	}
@@ -869,10 +878,9 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		}
 		testModule := isTest(n)
 		for _, task := range depTasks {
-			for _, s := range a.deps[task] {
-				d, ok := parseDep(s)
-				if !ok {
-					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, UncheckedReason: "unparsed dependency " + s})
+			for _, d := range a.deps[task] {
+				if d.unparsed != "" {
+					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: d.unparsed, UncheckedReason: "unparsed dependency " + d.unparsed})
 					continue
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
@@ -884,7 +892,7 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
-				if md.UncheckedReason == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
+				if (d.cross == "binary" || d.cross == "full") && a.scalaVersion == "" {
 					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
 				}
 				md.Source = &model.Source{File: buildFile}
@@ -1101,50 +1109,83 @@ func repositoriesTaskOverrides(dir string) []string {
 
 var overridesRepositoriesTask = regexp.MustCompile(`\bdef\s+repositoriesTask\b`)
 
-// depStrings accepts the string form of a dependency list that Mill 1.x
-// prints, and keeps the older object form as a fallback so that no other
-// shape silently loses dependencies.
-func depStrings(raw json.RawMessage) []string {
-	var ss []string
-	if json.Unmarshal(raw, &ss) == nil {
-		return ss
+// readDeps reads the list a dependency task prints, each element by its own
+// shape: the string of the dependency (parseDep), or an object for one that
+// has none, such as with .optional(), .withConfiguration(...) or
+// .withDottyCompat(...), and on Mill 1.0 .forceVersion() (Dep.unparse; the
+// same form in Mill 1.0.0, 1.0.6 and 1.4.2). unread counts the elements of
+// another form, or the value itself when it is no list.
+func readDeps(raw json.RawMessage) (deps []millDep, unread int) {
+	var elements []json.RawMessage
+	if json.Unmarshal(raw, &elements) != nil {
+		return nil, 1
 	}
-	// A failed decode leaves an empty string for every object it met.
-	ss = nil
-	var objs []struct {
-		Dep struct {
-			Module struct {
-				Organization string `json:"organization"`
-				Name         string `json:"name"`
-			} `json:"module"`
-			Version string `json:"version"`
-		} `json:"dep"`
-		Cross struct {
-			Type string `json:"$type"`
-		} `json:"cross"`
-	}
-	if json.Unmarshal(raw, &objs) != nil {
-		return nil
-	}
-	for _, o := range objs {
-		sep := ":"
-		switch {
-		case strings.HasSuffix(o.Cross.Type, "Binary"):
-			sep = "::"
-		case strings.HasSuffix(o.Cross.Type, "Full"):
-			sep = ":::"
+	for _, e := range elements {
+		var s string
+		if json.Unmarshal(e, &s) == nil && s != "" {
+			d, ok := parseDep(s)
+			if !ok {
+				d = millDep{unparsed: s}
+			}
+			deps = append(deps, d)
+			continue
 		}
-		ss = append(ss, o.Dep.Module.Organization+sep+o.Dep.Module.Name+":"+o.Dep.Version)
+		type value struct {
+			Value string `json:"value"`
+		}
+		var o struct {
+			Dep struct {
+				Module struct {
+					Organization value `json:"organization"`
+					Name         value `json:"name"`
+				} `json:"module"`
+				Version *string `json:"versionConstraint"`
+			} `json:"dep"`
+			Cross struct {
+				Type       string `json:"$type"`
+				Value      string `json:"value"`
+				Platformed bool   `json:"platformed"`
+			} `json:"cross"`
+		}
+		d := millDep{}
+		if json.Unmarshal(e, &o) == nil && o.Dep.Version != nil {
+			d = millDep{group: o.Dep.Module.Organization.Value, name: o.Dep.Module.Name.Value, version: *o.Dep.Version, platform: o.Cross.Platformed}
+			switch o.Cross.Type {
+			case "Binary":
+				d.cross = "binary"
+			case "Full":
+				d.cross = "full"
+			case "Constant":
+				d.cross = "none"
+				if d.suffix = o.Cross.Value; d.suffix != "" {
+					d.cross = "constant"
+				}
+			}
+		}
+		if d.group == "" || d.name == "" || d.cross == "" {
+			unread++
+			continue
+		}
+		deps = append(deps, d)
 	}
-	return ss
+	return deps, unread
 }
 
-// millDep is a parsed Mill dependency string such as
-// "org::name:1.0", "org:::name:1.0", "org::name::1.0" or "org:name:1.0;classifier=x".
+// unreadDeps warns of the elements of a task's list that readDeps could not
+// read.
+func unreadDeps(task string, unread int) string {
+	return fmt.Sprintf("could not read %d %s of %s: Mill printed a form jvmup does not know", unread, plural(unread, "dependency", "dependencies"), task)
+}
+
+// millDep is a Mill dependency, read from a string such as
+// "org::name:1.0", "org:::name:1.0", "org::name::1.0" or "org:name:1.0;classifier=x",
+// or from an object (readDeps).
 type millDep struct {
 	group, name, version string
-	cross                string // none | binary | full
+	cross                string // none | binary | full | constant
+	suffix               string // of cross constant: "_2.13"
 	platform             bool   // "::" before the version
+	unparsed             string // the string parseDep could not read
 }
 
 func parseDep(s string) (millDep, bool) {
@@ -1198,6 +1239,8 @@ func (d millDep) physical(scalaVersion, scalaBin, platform string) model.Depende
 		artifact += "_" + scalaBin
 	case "full":
 		artifact += "_" + scalaVersion
+	case "constant":
+		artifact += d.suffix
 	}
 	md := model.Dependency{
 		Group: d.group, Artifact: artifact, Name: d.name, Version: d.version,
