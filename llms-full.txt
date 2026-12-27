@@ -6840,7 +6840,9 @@ the usual forms (`file:/C:/repo`, `file:///C:/repo`, `file://C:\repo`).
 
 Some repositories do not publish `maven-metadata.xml`. When it is missing,
 `jvmup` reads the directory listing instead and takes the child directories
-whose names start with a digit as versions.
+whose names start with a digit as versions. A repository that shows no
+listings (it answers 400, 401, 403, 405 or 410 for the folder) does not have
+the artifact, as for the build tool, which got a 404 for the metadata.
 
 ## Failing repositories
 
