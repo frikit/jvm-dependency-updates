@@ -718,7 +718,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, errors.New("jvmup cannot tell whether Leiningen sends " + req.URL.Hostname() + " direct or through " +
+		return nil, errors.New("jvmup cannot tell whether " + toolName(r.c.opts.Tool) + " sends " + req.URL.Hostname() + " direct or through " +
 			d.source + " (" + d.unreadNonProxy + " uses regular expression syntax jvmup cannot read), so it sends this repository's credentials through no proxy")
 	}
 	if d == nil || d.proxy.User == nil && d.answer == nil {

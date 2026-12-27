@@ -893,6 +893,7 @@ func TestResendOnAReusedTLSConnectionCounts(t *testing.T) {
 // A proxy's 407 makes two requests for one send of the tool's: neither is
 // a re-send of net/http's, so Maven's count is left whole (#93).
 func TestProxyChallengeIsNoResend(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_ARGS", "MAVEN_OPTS")
 	t.Setenv("MAVEN_SKIP_RC", "1")

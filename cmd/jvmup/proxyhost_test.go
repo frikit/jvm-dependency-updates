@@ -45,6 +45,8 @@ func checkModel(t *testing.T, tool, client, repoURL string) map[string]string {
 // setting. The parts of the credentials here all hold Zq9, 99917171 or
 // 40417 (#115, #142, #158, #173, #183).
 func TestProxyCredentialsNotShown(t *testing.T) {
+	// The settings of an installed Maven block external http:// repositories.
+	t.Setenv("PATH", "")
 	hosts := []string{
 		"puser:Zq9secret@proxy.example",
 		"Zq9secret@proxy.example",

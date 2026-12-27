@@ -515,6 +515,7 @@ func wireProxy(t *testing.T, challenge, want string) (*httptest.Server, func() [
 // the charset it asks for (#111; observed with Mill 1.4.1 and scala-cli
 // 1.20.0).
 func TestProxyCredentialsOnTheWire(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	const utf8Challenge, plain = `Basic realm="proxy", charset="UTF-8"`, `Basic realm="proxy"`
 	const digestFirst = `Digest realm="d", nonce="n", ` + utf8Challenge
@@ -1454,6 +1455,7 @@ func TestMavenJDKTransportWire(t *testing.T) {
 // after a Basic 407, in the charset the 407 asks for, and none on an https
 // repository's tunnel, where the JDK disables Basic (#125).
 func TestMavenJDKTransportSettingsProxy(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	unsetEnv(t, "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "MAVEN_OPTS", "MAVEN_ARGS")
 	for _, tc := range []struct {
