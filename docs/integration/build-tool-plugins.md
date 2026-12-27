@@ -135,26 +135,28 @@ cd plugins/mill && mill publishLocal
 //| - io.github.frikit::mill-jvmup::0.1.0-SNAPSHOT
 ```
 
+The plugin is built for Mill 1.4.2. Mill 1.0.6 cannot load it (its Scala is
+older): use the drop-in there, which is tested with both.
+
 ```sh
-mill --no-build-lock io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
+mill io.github.frikit.mill.jvmup.Jvmup/updates --fail-on-updates
 ```
 
-`--no-build-lock` is needed, see [nested builds](#nested-builds). For a shorter
-`mill --no-build-lock jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
+For a shorter `mill jvmupUpdates`, mix `io.github.frikit.mill.jvmup.JvmupModule`
 into the root module. Override the binary with `mill -Djvmup.binary=/path/to/jvmup ...`.
 
 Drop-in: paste `plugins/mill/drop-in/jvmup.mill` into `build.mill`, then
-`./mill --no-build-lock jvmupUpdates`.
+`./mill jvmupUpdates`.
 
 ## Nested builds
 
 `jvmup` starts the build tool again on the same build while the plugin's
-task is running. This was checked with the sbt and Gradle drop-ins and the
-Maven recipe above (sbt 1.13.2, Gradle 9.9.4, Maven 3.10.3). The plugins' own
-tests run a stand-in for `jvmup` and do not cover it.
+task is running. The integration tests run the real `jvmup` this way from
+the sbt, Gradle and Mill drop-ins and the Mill and Maven plugins.
 
-With Mill, the nested run waits for the lock on `out/` that the outer run
-holds, and never ends. Start the outer run with `--no-build-lock` (checked with
-Mill 1.4.2, with and without its daemon), and run no other Mill command in the
-build meanwhile. If you see a lock or server error, run `jvmup` directly
-instead.
+The Mill plugin and drop-in tell `jvmup` which build runs it
+(`JVMUP_MILL_BUILD`). `jvmup` then runs Mill with `--no-build-lock`: the
+outer Mill holds the lock on `out/` until the task ends, so the nested one
+would wait for it for ever. With `jvmup` 0.63 or older, start the outer run
+with `mill --no-build-lock` instead. If you see a lock or server error, run
+`jvmup` directly.

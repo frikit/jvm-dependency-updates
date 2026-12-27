@@ -163,7 +163,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
-	runs := &session{}
+	runs := &session{nested: nestedIn(dir)}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
 		stdout, stderr, err := runMill(ctx, dir, bin, log, runs, taskArgs(dir, launched, args...)...)
 		if err != nil {
@@ -536,6 +536,33 @@ func optsFlag(dir string) string {
 		}
 	}
 	return ""
+}
+
+// envBuild is the variable jvmup's Mill plugin and drop-in set for jvmup to
+// the root of the build whose task runs it.
+const envBuild = "JVMUP_MILL_BUILD"
+
+// noBuildLock runs Mill without the lock on its output folder. Every Mill
+// 1.x knows it (hidden in --help; checked with 1.0.0, 1.0.6 and 1.4.2).
+const noBuildLock = "--no-build-lock"
+
+// nestedIn reports whether a task of the build in dir runs jvmup
+// (envBuild). That Mill holds the lock on the output folder until jvmup
+// ends, so a Mill of jvmup's would wait for it for ever; its task is
+// exclusive and only waits, so nothing else writes there meanwhile (#263).
+// Any other run keeps the lock, which protects the build of the user's
+// Mill commands, also one of another build that jvmup checks from a task.
+func nestedIn(dir string) bool {
+	root := os.Getenv(envBuild)
+	if root == "" {
+		return false
+	}
+	a, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(dir)
+	return err == nil && os.SameFile(a, b)
 }
 
 // hostOS is the system jvmup runs on; tests replace it.

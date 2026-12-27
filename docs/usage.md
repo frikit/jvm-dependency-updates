@@ -265,6 +265,7 @@ failure.
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external and its resolver read them, `.bazelrc` `--repo_env` included; for Leiningen only `http_proxy`, with `http_no_proxy` or `no_proxy`, read as Leiningen reads them); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
+| `JVMUP_MILL_BUILD` | binary | set by the Mill plugin and drop-in, see [nested builds](integration/build-tool-plugins.md#nested-builds); do not set it yourself |
 
 ## Examples
 

@@ -19,8 +19,10 @@ object Jvmup extends ExternalModule {
   private[jvmup] def run(args: Seq[String], env: Map[String, String]): Result[Unit] = {
     val root = BuildCtx.workspaceRoot
     val bin = sys.props.get("jvmup.binary").orElse(env.get("JVMUP_BIN")).getOrElse("jvmup")
+    // JVMUP_MILL_BUILD: jvmup runs Mill again on this build, without waiting
+    // for the lock that this Mill holds.
     val code = os.proc(bin, "check", root, args)
-      .call(cwd = root, env = env, stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+      .call(cwd = root, env = env + ("JVMUP_MILL_BUILD" -> root.toString), stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
     code match {
       case 0 => Result.Success(())
       case 1 => Result.Failure("jvmup: updates available")

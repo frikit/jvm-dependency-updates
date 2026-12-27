@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -44,6 +45,10 @@ func scriptedMill(args []string) int {
 	}
 	if os.Getenv("JVMUP_FAKE_BAT") == "1" {
 		args = millBat(args)
+	}
+	// The answers are found without it (nestedIn); "calls" shows it.
+	if i := slices.Index(args, noBuildLock); i >= 0 {
+		args = slices.Delete(args, i, i+1)
 	}
 	// Mill 1.x stops before it runs anything when the build's mill-opts
 	// hold another flag for running without a daemon than the command line.
@@ -769,6 +774,65 @@ func TestUnknownVersionRunsWithI(t *testing.T) {
 		if !strings.HasPrefix(c, "-i ") {
 			t.Errorf("call %q without -i first", c)
 		}
+	}
+}
+
+// A task of the same build that runs jvmup holds the lock on Mill's output
+// folder until jvmup ends, so every task run then goes without the lock,
+// also one that is run again; every other run keeps it (#263).
+func TestNestedRunWithoutLock(t *testing.T) {
+	saved := hostOS
+	t.Cleanup(func() { hostOS = saved })
+	// Behind the flags Mill reads in front of a task.
+	nested := regexp.MustCompile(`^(--no-daemon |-i )?--ticker false (--no-daemon )?--no-build-lock [^ ]`)
+	for _, tc := range []struct {
+		name, goos, pin, build, opts string
+		want                         bool
+	}{
+		{"pinned", "linux", "1.4.2", ".", "", true},
+		{"windows", "windows", "1.4.2", ".", "", true},
+		{"windows, flag not read", "windows", "1.0.4", ".", "", true},
+		// Only a task of Mill 1.x sets the variable.
+		{"unknown version", "linux", "", ".", "", true},
+		{"refused flag", "linux", "", ".", "--no-daemon", true},
+		{"not nested", "linux", "1.4.2", "", "", false},
+		{"another build", "linux", "1.4.2", "..", "", false},
+		{"no such build", "linux", "1.4.2", "gone", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostOS = tc.goos
+			dir := t.TempDir()
+			files := map[string]string{"build.mill": "package build\n"}
+			if tc.opts != "" {
+				files[".mill-opts"] = tc.opts + "\n"
+			}
+			writeFiles(t, dir, files)
+			answers := map[string]string{"resolve": resolved, "show": shown, "meta": `{}`}
+			if tc.pin != "" {
+				answers["version"] = "Mill Build Tool version " + tc.pin + "\n"
+			}
+			bin, calls := scripted(t, answers)
+			t.Setenv(envBuild, "")
+			if tc.build != "" {
+				t.Setenv(envBuild, filepath.Join(dir, tc.build))
+			}
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Modules) < 3 {
+				t.Errorf("modules %q", summarize(p))
+			}
+			got := callsOf(t, calls)
+			if len(got) < 5 || got[0] != "-i --version" {
+				t.Fatalf("calls %q", got)
+			}
+			for _, c := range got[1:] {
+				if n := strings.Count(c, noBuildLock); tc.want && (n != 1 || !nested.MatchString(c)) || !tc.want && n != 0 {
+					t.Errorf("call %q, want %s: %v", c, noBuildLock, tc.want)
+				}
+			}
+		})
 	}
 }
 
