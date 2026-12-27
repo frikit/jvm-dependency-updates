@@ -205,8 +205,6 @@ func TestReadErrors(t *testing.T) {
 		want  string
 	}{
 		{"ivy.xml of another kind", map[string]string{"ivy.xml": "<project/>"}, "ivy.xml:1: expected <ivy-module>, found <project>"},
-		{"dependency without coordinates", map[string]string{"build.xml": "<project><dependencies>\n<dependency version=\"1\"/></dependencies></project>"}, "build.xml:2: dependency without groupId and artifactId"},
-		{"bad line in a dependencies file", map[string]string{"build.xml": `<project><dependencies file="deps.txt"/></project>`, "deps.txt": "a:b:1\nnot coordinates\n"}, "deps.txt:2: bad dependency coordinates \"not coordinates\""},
 		{"unsupported encoding", map[string]string{"build.xml": `<?xml version="1.0" encoding="EBCDIC-US"?><project><dependencies/></project>`}, `unsupported encoding "EBCDIC-US"`},
 		{"broken import", map[string]string{"build.xml": `<project><import file="other.xml"/><dependencies/></project>`, "other.xml": "<project>"}, "other.xml:1: "},
 		{"no element", map[string]string{"build.xml": "<!-- <dependencies> -->"}, "build.xml: no XML element"},

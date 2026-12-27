@@ -1655,6 +1655,9 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Entities**: `<!ENTITY common SYSTEM "common.xml">` and `&common;` are
+  written out, as is an entity with a text. Dependencies from such a file have
+  the line of the reference. An entity at a URL gives a warning.
 * **Properties**: a `<property>`'s value, and the values of a
   `<property file>` with the file's path, are expanded as Ant expands them,
   when Ant sets the property, and kept: outside targets with the
