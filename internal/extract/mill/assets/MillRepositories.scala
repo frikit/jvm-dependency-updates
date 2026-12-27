@@ -6,7 +6,7 @@ import coursier.ivy.IvyRepository
 import coursier.maven.MavenRepository
 import mill.*
 import mill.api.{Discover, Evaluator, ExternalModule, SelectMode}
-import mill.javalib.CoursierModule
+import mill.javalib.{CoursierModule, JavaModule}
 
 import java.nio.charset.StandardCharsets
 import java.nio.file.{Files, Paths, StandardOpenOption}
@@ -22,6 +22,9 @@ import java.nio.file.{Files, Paths, StandardOpenOption}
  * taken out again here, and the default repositories coursier would have
  * used without it are put back, so the list is the one Mill resolves with.
  * A module whose list cannot be put back that way is marked "exact": false.
+ *
+ * It writes the BOM modules each module takes versions from too (its
+ * bomModuleDeps, which is no task).
  *
  * With JVMUP_MILL_META set to "1", it also writes the repositories of the
  * meta-build (build plugins), whose `repositories` jvmup read with
@@ -78,9 +81,13 @@ object MillRepositories extends ExternalModule {
       case m: MavenRepository => ours.nonEmpty && m.root.stripSuffix("/") == ours
       case _ => false
     }
-    def entry(name: String, result: Either[String, Seq[Repository]]): String = result match {
+    def entry(
+        name: String,
+        result: Either[String, Seq[Repository]],
+        more: Seq[(String, String)] = Nil
+    ): String = result match {
       case Left(err) =>
-        obj(Seq("name" -> str(name), "error" -> str(firstLine(err))))
+        obj(Seq("name" -> str(name), "error" -> str(firstLine(err))) ++ more)
       case Right(repos) =>
         val (list, exact) =
           if (candidates.nonEmpty) restore(repos, candidates, isOurs)
@@ -89,7 +96,7 @@ object MillRepositories extends ExternalModule {
           "name" -> str(name),
           "exact" -> exact.toString,
           "repositories" -> list.map(repo(_, withAuth)).mkString("[", ",", "]")
-        ))
+        ) ++ more)
     }
     def evaluate(task: Task[Seq[Repository]]): Either[String, Seq[Repository]] =
       try {
@@ -105,7 +112,9 @@ object MillRepositories extends ExternalModule {
 
     // One module at a time, so that one failing repositoriesTask does not
     // lose the others.
-    val entries = modules.map(m => entry(m.moduleSegments.render, evaluate(m.repositoriesTask)))
+    val entries = modules.map(m =>
+      entry(m.moduleSegments.render, evaluate(m.repositoriesTask), bomModules(m))
+    )
 
     val meta =
       if (!env.get("JVMUP_MILL_META").contains("1")) Nil
@@ -149,6 +158,17 @@ object MillRepositories extends ExternalModule {
       StandardOpenOption.TRUNCATE_EXISTING
     )
     ()
+  }
+
+  /** The names of m's bomModuleDeps, if any; none for a cycle of them. */
+  def bomModules(m: CoursierModule): Seq[(String, String)] = {
+    val names = m match {
+      case j: JavaModule =>
+        try j.bomModuleDepsChecked.map(_.moduleSegments.render)
+        catch { case _: Throwable => Nil }
+      case _ => Nil
+    }
+    if (names.isEmpty) Nil else Seq("bomModules" -> names.map(str).mkString("[", ",", "]"))
   }
 
   /**

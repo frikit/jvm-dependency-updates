@@ -57,8 +57,9 @@ const (
 	compileTask = "compileMvnDeps"
 	runTask     = "runMvnDeps"
 	bomTask     = "bomMvnDeps"
-	// The BOMs a framework module adds, such as Spring Boot's. They have no
-	// rows, but set versions (bomOwner).
+	// The BOMs a module type of Mill's adds. Each takes its version from a
+	// member that the build has to set: springBootPlatformVersion,
+	// quarkusPlatformVersion, groovyVersion.
 	frameworkBOMTask = "mandatoryBomMvnDeps"
 	managementTask   = "depManagement"
 	scalacTask       = "scalacPluginMvnDeps"
@@ -69,17 +70,17 @@ const (
 )
 
 // depTasks is the order of their rows.
-var depTasks = []string{depsTask, compileTask, runTask, bomTask, managementTask,
+var depTasks = []string{depsTask, compileTask, runTask, bomTask, frameworkBOMTask, managementTask,
 	scalacTask, scaladocTask, kotlincTask, processorsTask, kspTask}
 
 // scopeOf is the scope each one gives.
-var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom",
+var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "import", frameworkBOMTask: "import",
 	managementTask: "dependencyManagement", scalacTask: "compiler-plugin", scaladocTask: "compiler-plugin", kotlincTask: "compiler-plugin",
 	processorsTask: "annotationProcessor", kspTask: "ksp"}
 
 // inheritedTasks are those whose list a test module takes over from the
 // module it belongs to (JavaTests, ScalaTests, KotlinTests).
-var inheritedTasks = []string{managementTask, scalacTask, scaladocTask, kotlincTask}
+var inheritedTasks = []string{frameworkBOMTask, managementTask, scalacTask, scaladocTask, kotlincTask}
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (_ *model.Project, err error) {
 	dir, err = filepath.Abs(dir)
@@ -219,7 +220,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err != nil {
 			return nil, err
 		}
-		want := map[string]bool{frameworkBOMTask: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
+		want := map[string]bool{"scalaVersion": true, "kotlinVersion": true, "repositories": true, "platformSuffix": true}
 		for _, task := range depTasks {
 			want[task] = true
 		}
@@ -400,6 +401,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			var w []string
 			resolved, w = resolvedModules(&pluginOutput{DefaultsError: out.DefaultsError, Modules: modules})
 			p.Warnings = append(p.Warnings, w...)
+			bomModuleOwners(p.Modules, out.Modules)
 			// Modules the plugin did not list at all (failed ones have a
 			// warning of their own) are named, since nothing else would be.
 			reported := map[string]bool{}
@@ -854,10 +856,11 @@ func parentModule(name string) string {
 
 func toModules(values map[string]json.RawMessage, buildFile string, warnings []string) ([]model.Module, []string) {
 	type acc struct {
-		scalaVersion string
-		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
-		repos        []model.Repository
-		deps         map[string][]millDep // by task
+		scalaVersion  string
+		kotlinVersion string
+		platform      string // Scala.js/Native platform suffix without "_", e.g. sjs1
+		repos         []model.Repository
+		deps          map[string][]millDep // by task
 	}
 	mods := map[string]*acc{}
 	get := func(name string) *acc {
@@ -876,6 +879,8 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		switch task {
 		case "scalaVersion":
 			_ = json.Unmarshal(raw, &a.scalaVersion)
+		case "kotlinVersion":
+			_ = json.Unmarshal(raw, &a.kotlinVersion)
 		case "platformSuffix":
 			var suffix string
 			if json.Unmarshal(raw, &suffix) == nil {
@@ -887,7 +892,7 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 				a.repos, warnings = taskRepositories(rs, warnings)
 			}
 		default:
-			if _, ok := scopeOf[task]; ok || task == frameworkBOMTask {
+			if _, ok := scopeOf[task]; ok {
 				deps, unread := readDeps(raw)
 				if a.deps[task] = deps; unread > 0 {
 					warnings = append(warnings, unreadDeps(key, unread))
@@ -956,9 +961,8 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 				if testModule && md.Scope == "compile" {
 					md.Scope = "test"
 				}
-				if task == bomTask {
+				if md.Scope == "import" {
 					md.Kind = model.KindBOM
-					md.Scope = "import"
 				}
 				// Mill takes a missing version from the module's depManagement,
 				// then from its BOMs, and without them cannot resolve it
@@ -994,6 +998,21 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			lib.Source = &model.Source{File: buildFile}
 			m.Dependencies = append([]model.Dependency{lib}, m.Dependencies...)
 		}
+		// So for the Kotlin library, which Mill adds in kotlinVersion. A
+		// Kotlin Multiplatform module has a kotlinVersion but resolves
+		// nothing: its platforms, which take it over, have the row.
+		_, resolves := a.deps[depsTask]
+		inherited = testModule && parent != nil && parent.kotlinVersion == a.kotlinVersion
+		if a.kotlinVersion != "" && resolves && !inherited && !slices.ContainsFunc(m.Dependencies, func(d model.Dependency) bool {
+			return d.Group == "org.jetbrains.kotlin" && d.Artifact == "kotlin-stdlib" && d.Version == a.kotlinVersion
+		}) {
+			lib := model.Dependency{Group: "org.jetbrains.kotlin", Artifact: "kotlin-stdlib", Version: a.kotlinVersion, Kind: model.KindScala,
+				Scope: "compile", Source: &model.Source{File: buildFile}}
+			if testModule {
+				lib.Scope = "test"
+			}
+			m.Dependencies = append([]model.Dependency{lib}, m.Dependencies...)
+		}
 		if len(m.Dependencies) > 0 {
 			out = append(out, m)
 		}
@@ -1018,6 +1037,33 @@ func bomOwner(deps map[string][]millDep, scalaVersion, platform string) string {
 		return ""
 	}
 	return "bom " + strings.Join(boms, " or ")
+}
+
+// bomModuleOwners adds the BOM modules a module names in bomModuleDeps, as
+// jvmup's plugin reported them, to the owners of the versions it leaves
+// out: "bom module <name>". The BOM module's own rows are what to update.
+// Annotation processors and compiler plugins do not get those versions.
+func bomModuleOwners(modules []model.Module, reported []pluginModule) {
+	names := map[string][]string{}
+	for _, r := range reported {
+		for _, bom := range r.BOMModules {
+			names[cmp.Or(r.Name, rootModule)] = append(names[cmp.Or(r.Name, rootModule)], "module "+cmp.Or(bom, rootModule))
+		}
+	}
+	for _, m := range modules {
+		boms := strings.Join(names[m.Name], " or ")
+		for i := range m.Dependencies {
+			d := &m.Dependencies[i]
+			if boms == "" || d.Version != "" || d.UncheckedReason != "" || !slices.Contains([]string{"compile", "provided", "runtime", "test"}, d.Scope) {
+				continue
+			}
+			if d.ManagedBy == "" {
+				d.ManagedBy = "bom " + boms
+			} else {
+				d.ManagedBy += " or " + boms
+			}
+		}
+	}
 }
 
 // taskRepositories maps the URLs of a repositories task to the model.

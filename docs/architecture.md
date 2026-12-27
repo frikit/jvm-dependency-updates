@@ -173,8 +173,8 @@ paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`,
 `mandatoryBomMvnDeps`, `depManagement`, `scalacPluginMvnDeps`,
 `scalaDocPluginMvnDeps`, `kotlincPluginMvnDeps`,
 `annotationProcessorsMvnDeps`, `kotlinSymbolProcessors`, `scalaVersion`,
-`repositories` and `platformSuffix`, those each module has, as JSON, in one
-`{a,b}` selector. There a cross segment that holds a comma, as Mill 1.0.x
+`kotlinVersion`, `repositories` and `platformSuffix`, those each module
+has, as JSON, in one `{a,b}` selector. There a cross segment that holds a comma, as Mill 1.0.x
 names a cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every
 value of that cross module, since Mill splits the path at that comma, and
 paths too long for a command line become `{__.mvnDeps,__.scalaVersion}` and
@@ -201,8 +201,9 @@ a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for
 that run. The plugin evaluates `repositoriesTask` per module (and, for the
 meta-build, its `repositories` followed by the defaults a module of its own
 reads), takes the temporary repository out, puts back the coursier defaults
-it hid, and writes the repositories and their coursier `Authentication` to
-a 0600 file in jvmup's temp dir; the credentials go to the project's
+it hid, and writes the repositories and their coursier `Authentication`,
+and the names of each module's `bomModuleDeps` (no task either), to a 0600
+file in jvmup's temp dir; the credentials go to the project's
 `Build` (never encoded); `jvmup export` asks for them too and keeps none,
 so that they are masked in Mill's output, which is held in jvmup's temp
 dir, one file a run, until the plugin has reported them. A Mill run that
