@@ -67,11 +67,16 @@ var wordToken = regexp.MustCompile(`[A-Za-z0-9_.~-]+`)
 // maxBuildFile skips generated or vendored files that cannot be build logic.
 const maxBuildFile = 1 << 20
 
-// skippedDirs never hold build logic that Gradle reads.
+// skippedDirs never hold build logic that Gradle reads; but build may be the
+// package folder of a source, below a project's src.
 var skippedDirs = map[string]bool{".git": true, ".gradle": true, "build": true, "node_modules": true, ".idea": true, ".kotlin": true}
 
 func settingsFile(dir string) bool {
 	return regularFile(filepath.Join(dir, "settings.gradle")) || regularFile(filepath.Join(dir, "settings.gradle.kts"))
+}
+
+func buildFile(dir string) bool {
+	return regularFile(filepath.Join(dir, "build.gradle")) || regularFile(filepath.Join(dir, "build.gradle.kts"))
 }
 
 // buildDir is a directory with build files. Nested builds (buildSrc and
@@ -87,10 +92,16 @@ type buildDir struct {
 // settings file, or named buildSrc, is a nested build.
 func readBuildWords(dirs []buildDir) (buildWords, error) {
 	w := buildWords{whole: map[string]bool{}, parts: map[string]bool{}}
-	visited := map[string]bool{}
+	visited, projects := map[string]bool{}, map[string]bool{}
+	for _, dir := range dirs {
+		projects[filepath.Clean(dir.path)] = true
+	}
 	for i, dir := range dirs {
 		top := filepath.Clean(dir.path)
 		nested := map[string]bool{filepath.Dir(top): dir.nested}
+		// sources are the folders in a project's src, up to a project of
+		// its own, whose build folder is output again.
+		sources := map[string]bool{}
 		err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				if path == top {
@@ -99,10 +110,12 @@ func readBuildWords(dirs []buildDir) (buildWords, error) {
 				return nil
 			}
 			if d.IsDir() {
-				if visited[path] || (path != top && skippedDirs[d.Name()]) {
+				inSources := sources[filepath.Dir(path)]
+				if visited[path] || path != top && skippedDirs[d.Name()] && (d.Name() != "build" || !inSources) {
 					return filepath.SkipDir
 				}
 				visited[path] = true
+				sources[path] = path != top && (inSources || d.Name() == "src") && !projects[path] && !settingsFile(path) && !buildFile(path)
 				nested[path] = nested[filepath.Dir(path)] || path != top && (d.Name() == "buildSrc" || settingsFile(path))
 				return nil
 			}
