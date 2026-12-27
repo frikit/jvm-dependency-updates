@@ -464,7 +464,7 @@ func TestIntegrationCredentialsSbt(t *testing.T) {
 	// The sbt versions of testdata/sbt1-basic and sbt2-basic. sbt runs with
 	// its own folders in a temporary one (exportSbt), so each run downloads
 	// sbt and the Scala libraries again.
-	for _, version := range []string{"1.9.9", "2.1.1"} {
+	for _, version := range []string{"1.9.9", "2.1.4"} {
 		t.Run("sbt "+version, func(t *testing.T) {
 			repo := newPrivateRepo(t)
 			dir := writeBuild(t, map[string]string{

@@ -128,7 +128,7 @@ lazy val broken = project.settings(
 		warnings []string
 	}{
 		{"sbt 1", nil, full, nil},
-		{"sbt 2", map[string]string{"project/build.properties": "sbt.version=2.1.1\n"}, full, nil},
+		{"sbt 2", map[string]string{"project/build.properties": "sbt.version=2.1.4\n"}, full, nil},
 		// One project cannot be evaluated for Scala 3: it keeps its main
 		// build, and the other projects keep their Scala 3 cross builds.
 		{"broken Scala 3 setting", map[string]string{"build.sbt": "+" + broken}, full,
@@ -342,9 +342,9 @@ func TestIntegrationMultiBuild(t *testing.T) {
 		sbt, other, ivyURL, plugin string
 		names                      []string
 	}{
-		{"1.11.7", `lazy val core = project.settings(resolvers += "b" at "https://b.example.com/m2/")`, `url("https://ivy.example.com/r/")`, "sbt-scalafmt_2.12_1.0",
+		{"1.13.2", `lazy val core = project.settings(resolvers += "b" at "https://b.example.com/m2/")`, `url("https://ivy.example.com/r/")`, "sbt-scalafmt_2.12_1.0",
 			[]string{"root", "core", "bb", "core in ../BB", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
-		{"2.1.1", `lazy val core = project.settings(target := baseDirectory.value / "target-bb", resolvers += "b" at "https://b.example.com/m2/")`, `new java.net.URI("https://ivy.example.com/r/").toURL`, "sbt-scalafmt_sbt2_3",
+		{"2.1.4", `lazy val core = project.settings(target := baseDirectory.value / "target-bb", resolvers += "b" at "https://b.example.com/m2/")`, `new java.net.URI("https://ivy.example.com/r/").toURL`, "sbt-scalafmt_sbt2_3",
 			[]string{"root", "core", "bb-root", "core in ../BB", metaModule, scalafmtModule, "scalafmt (sbt-scalafmt, core)"}},
 	} {
 		t.Run(tc.sbt, func(t *testing.T) {
@@ -390,7 +390,7 @@ func TestIntegrationMultiBuildWithoutJvmPlugin(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	for _, tc := range []struct{ sbt, plugin string }{{"1.11.7", "sbt-scalafmt_2.12_1.0"}, {"2.1.1", "sbt-scalafmt_sbt2_3"}} {
+	for _, tc := range []struct{ sbt, plugin string }{{"1.13.2", "sbt-scalafmt_2.12_1.0"}, {"2.1.4", "sbt-scalafmt_sbt2_3"}} {
 		t.Run(tc.sbt, func(t *testing.T) {
 			base := t.TempDir()
 			writeFiles(t, base, map[string]string{
@@ -458,7 +458,7 @@ func TestIntegrationPlayVersion(t *testing.T) {
 		// sbt-scalafmt 2.5.0 has no sbt 2 build.
 		"project/plugins.sbt": "",
 	}
-	for _, tc := range []struct{ name, sbt string }{{"sbt 1", ""}, {"sbt 2", "sbt.version=2.1.1\n"}} {
+	for _, tc := range []struct{ name, sbt string }{{"sbt 1", ""}, {"sbt 2", "sbt.version=2.1.4\n"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			edits := maps.Clone(files)
 			if tc.sbt != "" {
@@ -537,7 +537,7 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 		"sbt 1": "object Pinned {\n  import play.core.PlayVersion._\n  def local: String = {\n    val pekkoVersion = \"1.0.0\"\n    pekkoVersion\n  }\n  val pekko = pekkoVersion\n}\n",
 		"sbt 2": "object Pinned:\n  import play.core.PlayVersion.*\n  def local: String =\n    val pekkoVersion = \"1.0.0\"\n    pekkoVersion\n  val pekko = pekkoVersion\n",
 	}
-	for _, tc := range []struct{ name, sbt, play string }{{"sbt 1", "1.11.7", "3.0.12"}, {"sbt 2", "2.1.1", "3.1.0-M9"}} {
+	for _, tc := range []struct{ name, sbt, play string }{{"sbt 1", "1.13.2", "3.0.12"}, {"sbt 2", "2.1.4", "3.1.0-M9"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			writeFiles(t, dir, map[string]string{
@@ -573,7 +573,7 @@ libraryDependencies += "org.playframework" %% "play-caffeine-cache" % "@PLAY@"
 				d := findIn(p, "web", artifact)
 				if artifact == "play-caffeine-cache_3" {
 					d = findIn(p, "lib", artifact)
-					if tc.sbt == "2.1.1" {
+					if tc.sbt == "2.1.4" {
 						// sbt 2 injects the root build.sbt's bare line into lib.
 						owner = ""
 					}
@@ -605,7 +605,7 @@ func TestIntegrationPlayProjectRef(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	for _, tc := range []struct{ name, sbt string }{{"sbt 1", "1.11.7"}, {"sbt 2", "2.1.1"}} {
+	for _, tc := range []struct{ name, sbt string }{{"sbt 1", "1.13.2"}, {"sbt 2", "2.1.4"}} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := t.TempDir()
 			writeFiles(t, base, map[string]string{

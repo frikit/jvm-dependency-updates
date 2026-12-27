@@ -138,19 +138,16 @@ jobs:
           if [ -n "$left" ]; then echo "$left"; exit 1; fi
 
   # The Gradle init script reads repository credentials through Gradle
-  # internals. setup-gradle installs the matrix version and puts it first on
-  # PATH; the tests run that gradle (the build has no wrapper), and the first
-  # step fails if another version would run.
+  # internals. This job runs those tests on the oldest supported Gradle; the
+  # integration job runs them on the latest (GRADLE_VERSION). setup-gradle
+  # puts the version first on PATH; the tests run that gradle (the build has
+  # no wrapper), and the first step fails if another version would run.
   gradle-credentials:
-    name: Gradle ${{ matrix.gradle }} credentials
-    strategy:
-      fail-fast: false
-      matrix:
-        # Lowest supported, middle and last 8.x, first and latest 9.x.
-        gradle: ["8.5", "8.10.1", "8.14.4", "9.0.0", "9.9.4"]
+    name: Gradle 8.5 credentials
     runs-on: ubuntu-latest
     env:
       JVMUP_INTEGRATION: "1"
+      GRADLE_VERSION: "8.5"
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-java@v6
@@ -159,14 +156,14 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: ${{ matrix.gradle }}
+          gradle-version: ${{ env.GRADLE_VERSION }}
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Gradle on PATH is ${{ matrix.gradle }}
+      - name: Gradle on PATH is ${{ env.GRADLE_VERSION }}
         run: |
           gradle --version | grep '^Gradle'
-          gradle --version | grep -qx "Gradle ${{ matrix.gradle }}"
+          gradle --version | grep -qx "Gradle $GRADLE_VERSION"
       # Exports real builds with each kind of credentials and looks the
       # private library up with what Gradle reported.
       - run: go test -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems' ./internal/extract/gradle/

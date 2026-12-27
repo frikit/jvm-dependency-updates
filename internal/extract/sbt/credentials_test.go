@@ -138,7 +138,7 @@ func TestIntegrationBuildCredentials(t *testing.T) {
 	}
 	repo := newAuthRepo(t)
 	direct := `credentials += Credentials("corp", "127.0.0.1", "` + itUser + `", "` + itPass + `")`
-	for _, version := range []string{"1.9.9", "2.1.1"} {
+	for _, version := range []string{"1.9.9", "2.1.4"} {
 		for _, tc := range []struct {
 			name  string
 			files map[string]string
@@ -230,7 +230,7 @@ func TestIntegrationProxyProperties(t *testing.T) {
 	options := "-Dhttps.proxyHost=global.example\n-Dhttps.proxyPort=3128 # the proxy\n-Dhttps.proxyPassword=" + password +
 		"\n-Dhttp.nonProxyHosts=*\n-DsocksNonProxyHosts=*\n-DsocksProxyVersion=4\n-Duser.name=socks-user\n-Dlmcoursier.internal.shaded.coursier.max-http-retry-after=30s\n" +
 		"-Dhttp.auth.preference=basic\n-Djdk.http.auth.tunneling.disabledSchemes=\n"
-	for _, version := range []string{"1.9.9", "2.1.1"} {
+	for _, version := range []string{"1.9.9", "2.1.4"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
 			files := map[string]string{
@@ -323,7 +323,7 @@ func TestIntegrationVerboseLogResolvedPassword(t *testing.T) {
 	}
 	const password = "env-secret-0c5e"
 	t.Setenv("JVMUP_IT_SBT_PW", password)
-	for _, version := range []string{"1.9.9", "2.1.1"} {
+	for _, version := range []string{"1.9.9", "2.1.4"} {
 		t.Run(version, func(t *testing.T) {
 			dir := t.TempDir()
 			for name, content := range map[string]string{
@@ -370,7 +370,7 @@ func TestIntegrationLoadFailureMasked(t *testing.T) {
 	}
 	const password = "load-secret-7e1f"
 	t.Setenv("JVMUP_IT_CORP_PW", password)
-	for _, version := range []string{"1.9.9", "2.1.1"} {
+	for _, version := range []string{"1.9.9", "2.1.4"} {
 		t.Run(version, func(t *testing.T) {
 			redact.ForgetSecrets()
 			t.Cleanup(redact.ForgetSecrets)
