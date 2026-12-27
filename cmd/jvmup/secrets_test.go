@@ -213,7 +213,7 @@ func TestUserWithoutPasswordKeepsCoordinates(t *testing.T) {
 	}
 	for _, args := range [][]string{{"export"}, {"check"}, {"check", "--format", "markdown"}, {"check", "-v", "--format", "json"}} {
 		r := cli(t, append(args, "--command", mvn, dir)...)
-		all := r.stdout + r.stderr
+		all := strings.ReplaceAll(r.stdout+r.stderr, `\*`, "*") // Markdown
 		if !strings.Contains(all, "no access for *** at https://") || strings.Count(strings.ReplaceAll(all, "io.jenkins.plugins", ""), "jenkins") != 0 {
 			t.Errorf("%q: exit %d\n%s", args, r.code, all)
 		}

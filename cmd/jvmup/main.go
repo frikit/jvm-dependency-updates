@@ -323,7 +323,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		// The build tool's output may quote a repository URL with its
 		// userinfo.
-		fmt.Fprintln(stderr, "jvmup:", redact.Text(err.Error()))
+		fmt.Fprintln(stderr, "jvmup:", report.Message(redact.Text(err.Error())))
 		// A JSON report is printed for every check that got this far, so a
 		// caller parses each run the same way; the exit code says it failed.
 		if sub == "check" && c.format == "json" {
@@ -356,11 +356,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	partialModel := len(p.Errors) > 0
 	if sub == "export" || c.format == "json" {
 		for _, e := range p.Errors {
-			fmt.Fprintln(stderr, "jvmup:", e)
+			fmt.Fprintln(stderr, "jvmup:", report.Message(e))
 		}
 		for _, w := range p.Warnings {
 			if !c.warned[w] {
-				fmt.Fprintln(stderr, "jvmup: warning:", w)
+				fmt.Fprintln(stderr, "jvmup: warning:", report.Visible(w))
 			}
 		}
 	}
@@ -407,7 +407,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
 	if c.format == "json" {
 		for _, w := range p.Warnings[exported:] {
-			fmt.Fprintln(stderr, "jvmup: warning:", w)
+			fmt.Fprintln(stderr, "jvmup: warning:", report.Visible(w))
 		}
 	}
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
@@ -526,12 +526,12 @@ func exportBuild(dir string, c *config, stderr io.Writer) (*model.Project, strin
 			return nil, c.tool, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
 		}
 		return nil, "", fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s%s"+
-			"run jvmup in the build root or pass its directory", dir, buildFileList("  "), subdirectoryBuilds(dir))
+			"run jvmup in the build root or pass its directory", report.Visible(dir), buildFileList("  "), subdirectoryBuilds(dir))
 	}
 	// --tool picks between builds that are present; it never runs a build
 	// tool in a folder without its files (sbt and Mill would create some).
 	if c.tool != "" && !chosen.Detect(dir) {
-		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
+		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, report.Visible(dir), buildFilesOf(c.tool))
 	}
 	// The secrets of the settings and option files the build reads are
 	// masked in its output too.
@@ -551,7 +551,7 @@ func exportBuild(dir string, c *config, stderr io.Writer) (*model.Project, strin
 		}
 	}
 	if c.progress {
-		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
+		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), report.Visible(dir))
 	}
 	ctx := context.Background()
 	// Leiningen's reader may run gpg, which has to end with jvmup.
@@ -579,6 +579,10 @@ func exportBuild(dir string, c *config, stderr io.Writer) (*model.Project, strin
 	if ctx.Err() != nil && (err == nil || partial != nil) {
 		err = fmt.Errorf("the export was stopped: %w", ctx.Err())
 	}
+	if err != nil && !slices.Contains(runsTool, chosen.Name()) {
+		// It quotes no output of a build tool: a line end is a value's.
+		err = errors.New(report.Visible(redact.Text(err.Error())))
+	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
@@ -591,18 +595,18 @@ func checkDir(dir string) error {
 	st, err := os.Stat(filepath.Clean(dir)) // "" is the current directory
 	switch {
 	case errors.Is(err, fs.ErrNotExist) && !strings.ContainsAny(dir, `/\`):
-		return fmt.Errorf("%s: no such directory, and no command (commands: check, export, version, help); nothing was checked", dir)
+		return fmt.Errorf("%s: no such directory, and no command (commands: check, export, version, help); nothing was checked", report.Visible(dir))
 	case errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("%s: no such directory; nothing was checked", dir)
+		return fmt.Errorf("%s: no such directory; nothing was checked", report.Visible(dir))
 	case err != nil:
 		// The error without the path, which it holds as it is.
 		var path *fs.PathError
 		if errors.As(err, &path) {
 			err = path.Err
 		}
-		return fmt.Errorf("%s: %w; nothing was checked", dir, err)
+		return fmt.Errorf("%s: %w; nothing was checked", report.Visible(dir), err)
 	case !st.IsDir():
-		return fmt.Errorf("%s is not a directory: pass the folder of the build; nothing was checked", dir)
+		return fmt.Errorf("%s is not a directory: pass the folder of the build; nothing was checked", report.Visible(dir))
 	}
 	return nil
 }
@@ -639,7 +643,7 @@ func subdirectoryBuilds(dir string) string {
 			visited++
 			sub := filepath.Join(rel, name)
 			if tool := detectByFiles(filepath.Join(dir, sub)); tool != "" {
-				found = append(found, fmt.Sprintf("  %s (%s)\n", filepath.Join(dir, sub), tool))
+				found = append(found, fmt.Sprintf("  %s (%s)\n", report.Visible(filepath.Join(dir, sub)), tool))
 			} else if depth < belowDepth {
 				walk(sub, depth+1)
 			}
