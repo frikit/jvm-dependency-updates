@@ -10094,6 +10094,7 @@ Plugin builds have their own tests:
 gradle --no-daemon -p plugins/gradle build
 mvn -f plugins/maven/pom.xml verify
 (cd plugins/mill && ./test.sh)
+plugins/run-jvmup.sh sbt          # jvmup itself, run by sbt; also gradle, maven, mill
 ```
 
 CI runs all of the above on pushes to `main` and on pull requests. On Linux

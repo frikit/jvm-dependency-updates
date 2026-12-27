@@ -232,3 +232,9 @@ jobs:
             maven)  mvn -B verify ;;
             mill)   ./test.sh ;;
           esac
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run jvmup itself from inside the build tool
+        timeout-minutes: 15
+        run: plugins/run-jvmup.sh ${{ matrix.tool }}

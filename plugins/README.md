@@ -13,5 +13,6 @@ for installation and usage.
 | [mill](mill/) | `io.github.frikit::mill-jvmup` (Mill 1.x) | `drop-in/jvmup.mill` |
 
 Each directory is an independent build with its own tests; CI builds and
-tests all four. Publishing them is out of scope for now: install them locally as the
+tests all four, and runs jvmup itself from inside each tool
+(`plugins/run-jvmup.sh`). Publishing them is out of scope for now: install them locally as the
 plugin READMEs describe.
