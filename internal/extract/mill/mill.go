@@ -100,6 +100,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		}
 	}
 	bin := millCommand(dir, opts.Command, runtime.GOOS)
+	if err := extract.OnPath(ctx, dir, bin); err != nil {
+		return nil, fmt.Errorf("mill showNamed: %w", err)
+	}
 	// Mill's output is held for the log until jvmup's plugin, which runs
 	// last, has reported the credentials Mill resolved, then passed on,
 	// redacted, on every way out: the build may print one jvmup does not

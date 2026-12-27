@@ -9,7 +9,10 @@ jvmup help                      print this usage (also -h, --help)
 ```
 
 Flags may come before or after the directory (`jvmup . --format json`).
-`jvmup export` takes `--tool`, `--command`, `-v` and `--model`; it exits 2
+A directory that does not exist is an error (`2`), also a mistyped command
+(`jvmup update`).
+`jvmup export` takes `--tool` (not with `--model`), `--command`, `-v` and
+`--model`; it exits 2
 on the flags that only change the check or the report (`--format`,
 `--include`, `--exclude`, `--fail-on-updates`, `--strict`,
 `--show-current`, `--pre-release`, `--concurrency`, `--timeout`,
@@ -28,7 +31,7 @@ on the flags that only change the check or the report (`--format`,
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
-| `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
+| `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin; not with a directory or `--tool` |
 | `--concurrency N` | `16` | parallel repository requests; `0` or less means the default |
 | `--timeout D` | `20s` | timeout per repository request (Go duration with its unit: `5s`, `1m`); `0` or less means the default |
 | `-v` | off | stream the build tool's output to stderr, line by line (Gradle's, sbt's and Mill's once the tool exits, when jvmup knows the credentials it resolved), without the userinfo of URLs it quotes and with credential query parameters and the values of password-like `-D` options masked (`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`; a quoted value that goes on across lines holds its lines back until it ends), and every [secret jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows) masked; see [userinfo in repository URLs](repositories-and-credentials.md#userinfo-in-repository-urls) |
@@ -36,8 +39,10 @@ on the flags that only change the check or the report (`--format`,
 
 ### Patterns
 
-`--include` and `--exclude` match `group:artifact` with shell-style globs
-(`*`, `?`, `[a-z]`). The artifact is the **physical** name, including any
+`--include` and `--exclude` match the whole `group:artifact` with shell-style
+globs (`*`, `?`, `[a-z]`), so a pattern without a `:` or a `*` matches nothing.
+An `--include` pattern that matches no dependency gives a warning, in the
+report and with `--format json` also on stderr; the exit code stays as it is. The artifact is the **physical** name, including any
 Scala suffix. The name the report shows matches too (`org.typelevel:cats-core`,
 `org.gradle:gradle` for the Gradle wrapper):
 
@@ -255,7 +260,8 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. `jvmup export --model saved.json` prints
+found, and to debug a wrong result. JSON that is not a model (no `modules`, a
+`schemaVersion` below 1, a jvmup report) is refused with exit `2`. `jvmup export --model saved.json` prints
 a saved model again as this jvmup reads it. A model with the field names of
 jvmup 0.6 (`unchecked`, a content rule's `module`) is refused with exit `2`
 and a message that names the new field: rename the fields (see

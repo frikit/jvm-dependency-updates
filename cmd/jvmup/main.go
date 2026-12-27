@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -161,6 +163,23 @@ func (l *listFlag) Set(v string) error {
 	return nil
 }
 
+// durationFlag is a flag.DurationVar whose error says that the unit is
+// missing (--timeout 5).
+type durationFlag time.Duration
+
+func (d *durationFlag) String() string { return time.Duration(*d).String() }
+func (d *durationFlag) Set(v string) error {
+	t, err := time.ParseDuration(v)
+	if err == nil {
+		*d = durationFlag(t)
+		return nil
+	}
+	if _, err := time.ParseDuration(v + "s"); err == nil {
+		return fmt.Errorf("a duration needs a unit, e.g. %ss", v)
+	}
+	return errors.New("not a duration such as 5s or 1m")
+}
+
 type config struct {
 	tool, command, modelFile, format string
 	failOnUpdates, strict, pre       bool
@@ -221,7 +240,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&c.include, "include", "only check group:artifact patterns, e.g. 'org.typelevel:*' (repeatable)")
 	fs.Var(&c.exclude, "exclude", "skip group:artifact patterns (repeatable)")
 	fs.IntVar(&c.concurrency, "concurrency", 16, "parallel repository requests")
-	fs.DurationVar(&c.timeout, "timeout", 20*time.Second, "timeout per repository request")
+	c.timeout = 20 * time.Second
+	fs.Var((*durationFlag)(&c.timeout), "timeout", "timeout per repository request, a `duration` with its unit such as 5s or 1m")
 	// Allow flags after the directory: jvmup . --format json
 	var positional []string
 	for {
@@ -230,7 +250,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				printUsage(stdout)
 				return 0
 			}
-			printUsage(stderr)
+			// The usage text would push the error off the screen.
+			fmt.Fprintln(stderr, "run jvmup --help for the usage")
 			return 2
 		}
 		if fs.NArg() == 0 {
@@ -246,6 +267,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) == 1 {
 		dir = positional[0]
+	}
+	if c.modelFile != "" && (len(positional) > 0 || c.tool != "") {
+		fmt.Fprintln(stderr, "jvmup: --model takes neither a directory nor --tool: the model holds the build and names its tool")
+		return 2
 	}
 	c.export = sub == "export"
 	if sub == "export" {
@@ -316,6 +341,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// build's credentials, for the lookups, whether an exporter wrote the
 	// model or --model read it.
 	extract.MoveUserinfo(p)
+	if p.Modules == nil {
+		// A build with nothing to report: null is no list of modules, and
+		// readModel refuses it.
+		p.Modules = []model.Module{}
+	}
 	// A Maven model read with --model has no Maven run behind it: the
 	// global settings come from the installation --command names, and
 	// net.properties from JAVA_HOME, as for a Maven that cannot start.
@@ -356,6 +386,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// makes what it lacks unchecked, unless the lookups have other
 	// credentials for it (JVMUP_REPO_<ID>_* and the like).
 	extract.QueryReasons(p, client.SendsCredentials)
+	exported := len(p.Warnings)
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -364,6 +395,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 		MetadataClient:  client,
 	})
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
+	if c.format == "json" {
+		for _, w := range p.Warnings[exported:] {
+			fmt.Fprintln(stderr, "jvmup: warning:", w)
+		}
+	}
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
 	if err := writeReport(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
 		if err != nil {
@@ -457,6 +493,9 @@ func exportCancelable(ctx context.Context, dir string, c *config, stderr io.Writ
 }
 
 func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
+	if err := checkDir(dir); err != nil {
+		return nil, c.tool, err
+	}
 	var chosen extract.Extractor
 	for _, e := range extractors {
 		if c.tool != "" && e.Name() == c.tool || c.tool == "" && e.Detect(dir) {
@@ -501,10 +540,39 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		// A build that failed or was stopped may have been cut short.
 		log.Close(err != nil || ctx.Err() != nil)
 	}
+	// The tool is not installed: that alone is said, but for a build whose
+	// files were read instead (PartialError).
+	var partial *extract.PartialError
+	var missing *exec.Error
+	if errors.Is(err, exec.ErrNotFound) && errors.As(err, &missing) && !errors.As(err, &partial) {
+		err = fmt.Errorf("%s was not found on PATH; install it, or name the executable with --command", missing.Name)
+	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
 	return p, chosen.Name(), nil
+}
+
+// checkDir reports an error for a dir that is no directory. A word without a
+// path separator may have been meant as a command.
+func checkDir(dir string) error {
+	st, err := os.Stat(filepath.Clean(dir)) // "" is the current directory
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !strings.ContainsAny(dir, `/\`):
+		return fmt.Errorf("%s: no such directory, and no command (commands: check, export, version, help); nothing was checked", dir)
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s: no such directory; nothing was checked", dir)
+	case err != nil:
+		// The error without the path, which it holds as it is.
+		var path *fs.PathError
+		if errors.As(err, &path) {
+			err = path.Err
+		}
+		return fmt.Errorf("%s: %w; nothing was checked", dir, err)
+	case !st.IsDir():
+		return fmt.Errorf("%s is not a directory: pass the folder of the build; nothing was checked", dir)
+	}
+	return nil
 }
 
 // Bounds of the search for builds below a directory without one: how deep
@@ -598,6 +666,17 @@ func readModel(path string) (*model.Project, error) {
 	}
 	if p.SchemaVersion > model.SchemaVersion {
 		return nil, fmt.Errorf("model %s: schemaVersion %d is newer than this jvmup supports (%d)", path, p.SchemaVersion, model.SchemaVersion)
+	}
+	// Anything else that is JSON would pass as a build without dependencies.
+	if p.SchemaVersion < 1 || p.Modules == nil {
+		var report struct{ Project, Results json.RawMessage }
+		if json.Unmarshal(data, &report); report.Project != nil && report.Results != nil {
+			return nil, fmt.Errorf("model %s is not a model but a jvmup report; jvmup export writes the model", path)
+		}
+		if p.SchemaVersion < 1 {
+			return nil, fmt.Errorf("model %s is not a model: schemaVersion must be %d", path, model.SchemaVersion)
+		}
+		return nil, fmt.Errorf("model %s is not a model: it has no modules (an empty list is a build without any)", path)
 	}
 	return &p, nil
 }

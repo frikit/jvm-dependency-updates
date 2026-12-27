@@ -219,6 +219,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// retiredSeen collects the retired repositories left out, for one
 	// warning each.
 	retiredSeen := map[string]string{}
+	// used holds the --include patterns that matched a dependency.
+	used := map[string]bool{}
 	var jobs []*lookup
 	var sources [][]*lookup
 	// incomplete holds, per result, its module's RepositoriesIncomplete, or
@@ -258,8 +260,13 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			if d.Name != "" && d.Name != d.Artifact {
 				names = append(names, d.Group+":"+d.Name)
 			}
-			if (len(opts.Include) > 0 && !slices.ContainsFunc(names, func(n string) bool { return matches(opts.Include, n) })) ||
-				slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
+			included := len(opts.Include) == 0
+			for _, pattern := range opts.Include {
+				if slices.ContainsFunc(names, func(n string) bool { return matches([]string{pattern}, n) }) {
+					included, used[pattern] = true, true
+				}
+			}
+			if !included || slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
 				continue
 			}
 			repos, missingFrom := m.Repositories, m.RepositoriesIncomplete
@@ -380,6 +387,13 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			crossContents = append(crossContents, crossContent)
 			declared = append(declared, repos)
 			scalaOf = append(scalaOf, row.scala)
+		}
+	}
+	// A check that a mistyped pattern leaves without rows would pass for ever.
+	for _, pattern := range opts.Include {
+		if !used[pattern] {
+			used[pattern] = true
+			p.Warnings = append(p.Warnings, fmt.Sprintf("--include %q matches no dependency of the build; a pattern matches the whole group:artifact, e.g. 'org.typelevel:*'", pattern))
 		}
 	}
 	client := opts.MetadataClient

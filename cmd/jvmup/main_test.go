@@ -343,7 +343,7 @@ func TestExportRejectsCheckFlags(t *testing.T) {
 	// The flags export uses are accepted.
 	for _, args := range [][]string{
 		{"export", "--model", path},
-		{"export", "--model", path, "-v", "--tool", "sbt", "--command", "sbt"},
+		{"export", "--model", path, "-v", "--command", "sbt"},
 		{"export", "-v", "--model", path},
 	} {
 		var out, errOut bytes.Buffer
@@ -361,9 +361,9 @@ func TestHelp(t *testing.T) {
 			t.Errorf("%v: exit %d, stdout %q, stderr %q", args, code, out.String(), errOut.String())
 		}
 	}
-	// A bad flag prints the error and the usage on stderr.
+	// A bad flag prints the error on stderr, and how to get the usage.
 	var out, errOut bytes.Buffer
-	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no-such-flag") || !strings.Contains(errOut.String(), "Usage:") {
+	if code := run([]string{"--no-such-flag"}, &out, &errOut); code != 2 || out.Len() != 0 || !strings.Contains(errOut.String(), "no-such-flag") || !strings.Contains(errOut.String(), "jvmup --help") || strings.Contains(errOut.String(), "Usage:") {
 		t.Errorf("bad flag: exit %d, stdout %q, stderr %q", code, out.String(), errOut.String())
 	}
 }

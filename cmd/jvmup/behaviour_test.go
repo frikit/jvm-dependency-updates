@@ -763,6 +763,14 @@ func TestModelInput(t *testing.T) {
 		{file("bad.json", "{"), "model " + filepath.Join(dir, "bad.json") + ": unexpected end of JSON input"},
 		{file("type.json", `{"modules":{}}`), "cannot unmarshal object"},
 		{file("newer.json", `{"schemaVersion":2,"modules":[]}`), "schemaVersion 2 is newer than this jvmup supports (1)"},
+		// JSON that is no model would pass as a build without dependencies.
+		{file("object.json", `{}`), "object.json is not a model: schemaVersion must be 1"},
+		{file("null.json", `null`), "not a model"},
+		{file("zero.json", `{"modules":[]}`), "schemaVersion must be 1"},
+		{file("negative.json", `{"schemaVersion":-1,"modules":[]}`), "schemaVersion must be 1"},
+		{file("nomodules.json", `{"schemaVersion":1,"tool":"x"}`), "not a model: it has no modules"},
+		{file("nullmodules.json", `{"schemaVersion":1,"tool":"x","modules":null}`), "not a model: it has no modules"},
+		{file("report.json", cli(t, "--model", file("m.json", `{"schemaVersion":1,"tool":"x","modules":[]}`), "--format", "json").stdout), "not a model but a jvmup report"},
 		{filepath.Join(dir, "absent.json"), "absent.json"},
 		{dir, dir},
 	} {
@@ -778,9 +786,9 @@ func TestModelInput(t *testing.T) {
 	if r := cli(t, "--model", future, "--strict"); r.code != 3 || !strings.Contains(r.stdout, "0 outdated, 0 current, 1 unchecked, 0 missing") {
 		t.Errorf("unknown fields: exit %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
-	// A model without schemaVersion is read as version 0, which this jvmup reads.
-	if r := cli(t, "--model", file("old.json", `{"modules":[]}`)); r.code != 0 {
-		t.Errorf("no schemaVersion: exit %d %s", r.code, r.stderr)
+	// An empty build is a model.
+	if r := cli(t, "--model", file("empty.json", `{"schemaVersion":1,"tool":"x","modules":[]}`), "--strict"); r.code != 0 {
+		t.Errorf("no modules: exit %d %s", r.code, r.stderr)
 	}
 
 	stdin, err := os.Open(future)
@@ -809,8 +817,109 @@ func TestVersionCommand(t *testing.T) {
 		t.Errorf("release build: %q", r.stdout)
 	}
 	// "version" after other arguments is a directory, not the command.
-	if r := cli(t, "check", "version"); r.code != 2 || !strings.Contains(r.stderr, "no supported build found in version") {
+	if r := cli(t, "check", "version"); r.code != 2 || !strings.Contains(r.stderr, "version: no such directory") {
 		t.Errorf("check version: %+v", r)
+	}
+}
+
+// A directory argument that is none is named as such, a word also with the
+// commands, and no list of build files follows.
+func TestNoSuchDirectory(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "pom.xml")
+	if err := os.WriteFile(file, []byte("<project/>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ arg, want string }{
+		{"update", "jvmup: update: no such directory, and no command (commands: check, export, version, help); nothing was checked\n"},
+		{filepath.Join(dir, "absent"), "jvmup: " + filepath.Join(dir, "absent") + ": no such directory; nothing was checked\n"},
+		{filepath.Join(file, "x"), "jvmup: " + filepath.Join(file, "x") + ": "},
+		{file, "jvmup: " + file + " is not a directory: pass the folder of the build; nothing was checked\n"},
+	} {
+		for _, args := range [][]string{{tc.arg}, {"export", tc.arg}, {"--tool", "maven", tc.arg}} {
+			if r := cli(t, args...); r.code != 2 || r.stdout != "" || !strings.HasPrefix(r.stderr, tc.want) || strings.Count(r.stderr, "\n") != 1 || !strings.HasSuffix(r.stderr, "nothing was checked\n") {
+				t.Errorf("%q: %+v", args, r)
+			}
+		}
+	}
+	var rep jsonReport
+	if r := cli(t, "--format", "json", "update"); r.code != 2 || json.Unmarshal([]byte(r.stdout), &rep) != nil || len(rep.Errors) != 1 || !strings.HasPrefix(rep.Errors[0], "update: no such directory") {
+		t.Errorf("json: %+v", r)
+	}
+}
+
+// A build tool that is not installed gets one line that names --command: it
+// printed nothing that could hold a secret.
+func TestBuildToolNotFound(t *testing.T) {
+	for _, tc := range []struct{ tool, file, content string }{
+		{"sbt", "project/build.properties", "sbt.version=1.11.7\n"},
+		{"gradle", "settings.gradle", ""},
+		{"mill", "build.mill", "//| mill-version: 1.0.6\n"},
+	} {
+		dir := writeProject(t, map[string]string{tc.file: tc.content})
+		e2eHome(t, nil)
+		t.Setenv("PATH", t.TempDir())
+		want := "jvmup: " + tc.tool + " build: " + tc.tool + " was not found on PATH; install it, or name the executable with --command\n"
+		for _, args := range [][]string{{dir}, {"-v", dir}, {"export", dir}} {
+			if r := cli(t, args...); r.code != 2 || r.stdout != "" || r.stderr != want {
+				t.Errorf("%s %q: %+v", tc.tool, args, r)
+			}
+		}
+		if r := cli(t, "--command", "jvmup-no-such-tool", dir); r.code != 2 || !strings.Contains(r.stderr, "jvmup-no-such-tool was not found on PATH") {
+			t.Errorf("%s: %+v", tc.tool, r)
+		}
+	}
+}
+
+// --model says what is checked: a directory or --tool next to it is refused
+// rather than ignored.
+func TestModelTakesNoBuild(t *testing.T) {
+	path := writeJSON(t, modelOf())
+	for _, args := range [][]string{{"--model", path, t.TempDir()}, {".", "--model", path}, {"--model", path, "--tool", "sbt"}, {"export", "--model", path, "--tool", "nosuchtool"}} {
+		if r := cli(t, args...); r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, "--model takes neither a directory nor --tool") {
+			t.Errorf("%q: %+v", args, r)
+		}
+	}
+}
+
+// Every --include pattern that matches no dependency is a warning, in the
+// report and, for JSON, on stderr; it does not change the exit code.
+func TestIncludeMatchesNothing(t *testing.T) {
+	path := writeJSON(t, modelOf(moduleOf("m", nil, dep("org.example", "lib", "1", "managedBy", "parent"))))
+	warning := func(p string) string { return "--include \"" + p + "\" matches no dependency of the build" }
+	for _, tc := range []struct {
+		flags []string
+		want  []string
+	}{
+		{[]string{"--include", "lib"}, []string{warning("lib")}},
+		{[]string{"--include", "org.example:*,lib", "--include", "org.exmaple:*,lib"}, []string{warning("lib"), warning("org.exmaple:*")}},
+		{[]string{"--include", "org.example:*,*:lib", "--exclude", "org.example:lib"}, nil},
+		{[]string{"--exclude", "other:*"}, nil},
+	} {
+		for _, format := range []string{"text", "markdown", "json"} {
+			r := cli(t, append([]string{"--model", path, "--strict", "--fail-on-updates", "--format", format}, tc.flags...)...)
+			if r.code != 0 {
+				t.Errorf("%q %s: exit %d", tc.flags, format, r.code)
+			}
+			shown := r.stdout
+			if format == "json" {
+				shown = r.stderr
+				var rep jsonReport
+				if err := json.Unmarshal([]byte(r.stdout), &rep); err != nil || len(rep.Project.Warnings) != len(tc.want) {
+					t.Errorf("%q: %v, warnings %q", tc.flags, err, rep.Project.Warnings)
+				}
+			} else if r.stderr != "" {
+				t.Errorf("%q %s: stderr %q", tc.flags, format, r.stderr)
+			}
+			if n := strings.Count(shown, "matches no dependency"); n != len(tc.want) {
+				t.Errorf("%q %s: %d warnings\n%s", tc.flags, format, n, shown)
+			}
+			for _, w := range tc.want {
+				if format != "markdown" && !strings.Contains(shown, w) {
+					t.Errorf("%q %s: no %q in\n%s", tc.flags, format, w, shown)
+				}
+			}
+		}
 	}
 }
 
@@ -937,9 +1046,21 @@ func TestConcurrencyAndTimeout(t *testing.T) {
 			t.Errorf("%v: %+v", flags, rep.Summary)
 		}
 	}
-	for _, flags := range [][]string{{"--timeout", "5"}, {"--concurrency", "1.5"}, {"--timeout"}} {
-		if r := cli(t, append([]string{"--model", path}, flags...)...); r.code != 2 || r.stdout != "" {
-			t.Errorf("%v: %+v", flags, r)
+	for _, tc := range []struct {
+		flags []string
+		want  string
+	}{
+		{[]string{"--timeout", "5"}, `invalid value "5" for flag -timeout: a duration needs a unit, e.g. 5s`},
+		{[]string{"--timeout", "soon"}, "not a duration such as 5s or 1m"},
+		{[]string{"--concurrency", "1.5"}, `invalid value "1.5" for flag -concurrency`},
+		{[]string{"--timeout"}, "flag needs an argument"},
+	} {
+		// The error and one more line, not the whole usage text.
+		if r := cli(t, append([]string{"--model", path}, tc.flags...)...); r.code != 2 || r.stdout != "" || !strings.Contains(r.stderr, tc.want) || strings.Count(r.stderr, "\n") != 2 {
+			t.Errorf("%v: %+v", tc.flags, r)
 		}
+	}
+	if r := cli(t, "help"); !strings.Contains(r.stdout, "-timeout duration") || !strings.Contains(r.stdout, "(default 20s)") {
+		t.Errorf("usage of --timeout:\n%s", r.stdout)
 	}
 }

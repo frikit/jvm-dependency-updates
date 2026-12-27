@@ -40,6 +40,11 @@ func Command(ctx context.Context, dir, name string, args ...string) *exec.Cmd {
 	return cmd
 }
 
+// OnPath returns the error of exec.LookPath (exec.ErrNotFound) when Command
+// would look the build tool name up on PATH and not find it. An exporter asks
+// before anything else: a tool that never ran has printed nothing to mask.
+func OnPath(ctx context.Context, dir, name string) error { return Command(ctx, dir, name).Err }
+
 // isRelativePath reports whether name is a relative path rather than a
 // command name to look up on PATH.
 func isRelativePath(name string) bool {
