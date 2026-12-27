@@ -184,6 +184,48 @@ func TestKotlinVersionAndFrameworkBOMs(t *testing.T) {
 	}
 }
 
+// Of mandatoryMvnDeps, which module types of Mill's fill, the entries whose
+// version the build sets have rows; not those Mill versions itself, those
+// another row shows, and those a test module takes from its parent (#297).
+func TestMandatoryDependencies(t *testing.T) {
+	js3 := noStringForm("org.scala-js", "scalajs-library", "1.16.0", `{"$type":"Constant","value":"_2.13","platformed":false}`)
+	mods := modulesFrom(t, `{
+		"s.scalaVersion":"3.3.6","s.mandatoryMvnDeps":["org.scala-lang::scala3-library:3.3.6"],
+		"s.test.scalaVersion":"3.3.6","s.test.mandatoryMvnDeps":["org.scala-lang::scala3-library:3.3.6","org.scalameta::munit::1.0.0","dev.zio::zio-test:2.1.0"],
+		"j.test.mandatoryMvnDeps":["com.github.sbt.junit:jupiter-interface:0.13.3","org.junit.platform:junit-platform-launcher:","org.junit.jupiter:junit-jupiter-api:5.12.0"],
+		"j.test.bomMvnDeps":["org.junit:junit-bom:5.12.0"],
+		"j4.test.mvnDeps":["junit:junit:4.13.1","o:v:"],"j4.test.mandatoryMvnDeps":["com.github.sbt:junit-interface:0.13.2","junit:junit:4.13.1"],
+		"tng.test.mvnDeps":["org.testng:testng:7.8.0"],"tng.test.mandatoryMvnDeps":["com.lihaoyi:mill-contrib-testng:1.4.2","org.testng:testng:7.9.0"],
+		"g.mandatoryMvnDeps":["org.apache.groovy:groovy:4.0.24"],
+		"g.test.mandatoryMvnDeps":["org.apache.groovy:groovy:4.0.24","org.spockframework:spock-core:2.3-groovy-4.0"],
+		"k.kotlinVersion":"2.1.0","k.mvnDeps":[],"k.mandatoryMvnDeps":["org.jetbrains.kotlin:kotlin-stdlib-js:2.1.0"],
+		"k.test.kotlinVersion":"2.1.0","k.test.mvnDeps":[],"k.test.mandatoryMvnDeps":["org.jetbrains.kotlin:kotlin-stdlib-js:2.1.0","org.jetbrains.kotlin:kotlin-test:2.1.0"],
+		"js2.scalaVersion":"2.13.12","js2.scalacPluginMvnDeps":["org.scala-js:::scalajs-compiler:1.16.0"],
+		"js2.mandatoryMvnDeps":["org.scala-lang:scala-library:2.13.12","org.scala-js::scalajs-library:1.16.0","org.scala-js::scalajs-scalalib:2.13.12+1.16.0"],
+		"js3.scalaVersion":"3.3.6","js3.scalacPluginMvnDeps":["o:plugin:1"],"js3.mandatoryMvnDeps":["org.scala-lang::scala3-library::3.3.6",`+js3+`],
+		"js3.test.scalaVersion":"3.3.6","js3.test.mandatoryMvnDeps":[`+js3+`,"org.scala-js:scalajs-test-bridge_2.13:1.16.0"],
+		"n.scalaVersion":"3.3.6","n.scalacPluginMvnDeps":["org.scala-native:::nscplugin:0.5.4"],"n.mandatoryMvnDeps":["org.scala-native::nativelib::0.5.4","org.scala-native::scala3lib::3.3.6+0.5.4"]}`)
+	for module, want := range map[string][]string{
+		"s":        {"scala3-library_3:3.3.6:compile"},
+		"s.test":   {"munit_3:1.0.0:test", "zio-test_3:2.1.0:test"},
+		"j.test":   {"junit-jupiter-api:5.12.0:test", "junit-bom:5.12.0:import"},
+		"j4.test":  {"junit:4.13.1:test", "v::test"},
+		"tng.test": {"testng:7.8.0:test", "testng:7.9.0:test"},
+		"g":        {"groovy:4.0.24:compile"},
+		"g.test":   {"spock-core:2.3-groovy-4.0:test"},
+		"k":        {"kotlin-stdlib:2.1.0:compile"},
+		"k.test":   nil,
+		"js2":      {"scala-library:2.13.12:compile", "scalajs-compiler_2.13.12:1.16.0:compiler-plugin"},
+		"js3":      {"scala3-library_3:3.3.6:compile", "scalajs-library_2.13:1.16.0:compile", "plugin:1:compiler-plugin"},
+		"js3.test": nil,
+		"n":        {"scala3-library_3:3.3.6:compile", "nscplugin_3.3.6:0.5.4:compiler-plugin"},
+	} {
+		if got := rows(mods[module]); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
 // Compiler plugins, annotation and symbol processors and depManagement have
 // rows of their own, which a test module does not repeat, and depManagement
 // sets the missing version of the same dependency, type and classifier

@@ -75,7 +75,14 @@ that row only when its version is not its parent's; for a Kotlin
 Multiplatform module, each platform has it. A BOM that one of Mill's
 module types adds is checked too, since its version is one the build sets:
 `springBootPlatformVersion` (`spring-boot-dependencies`),
-`quarkusPlatformVersion` (`quarkus-bom`) or `groovyVersion` (`groovy-bom`).
+`quarkusPlatformVersion` (`quarkus-bom`) or, from Groovy 4.0.26 on,
+`groovyVersion` (`groovy-bom`). So are the libraries they add in a version
+the build sets: Groovy (`groovyVersion`), those of a test framework, such as
+`munitVersion`, `scalaTestVersion`, `jupiterVersion` or `junit4Version`, and
+`scalajs-library` for `scalaJSVersion` with Scala 3. With Scala 2 that
+version is checked as the compiler plugin `scalajs-compiler`, and
+`scalaNativeVersion` as `nscplugin`. What Mill versions itself, such as
+`jupiter-interface`, is not checked.
 
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.

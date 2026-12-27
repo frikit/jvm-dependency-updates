@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -223,7 +224,8 @@ object app extends JavaModule {
 // What Mill prints for the forms of a dependency and for the tasks that not
 // every module or Mill version has: objects (#264), a missing version
 // (#265), compiler plugins, processors and depManagement (#266), and
-// kotlinVersion, BOM modules and the BOMs of module types (#295).
+// kotlinVersion, BOM modules and the BOMs of module types (#295), and the
+// libraries of test frameworks and Groovy (#297).
 func TestIntegrationDependencyForms(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
@@ -243,7 +245,7 @@ object app extends JavaModule {
   def bomMvnDeps = Seq(mvn"org.a:bom:1")
   def depManagement = Seq(mvn"org.a:managed:2", mvn"org.a:none;exclude=x:y")
   PROCESSORS
-  object test extends JavaTests with TestModule.Junit4
+  object test extends JavaTests with TestModule.Junit4 { def junit4Version = "4.13.1" }
 }
 object sc extends ScalaModule {
   def scalaVersion = "3.3.3"
@@ -267,9 +269,10 @@ FRAMEWORKS
 			want := map[string][]string{
 				"app": {"slf4j-api:2.0.9 compile ", "commons-io:2.15.0 compile ", "conf:1 compile ", "cls:1 compile ", "managed:2 compile dependencyManagement",
 					"bom-managed: compile bom org.a:bom", "bom:1 import ", "managed:2 dependencyManagement "},
-				"app.test": {"bom:1 import "},
+				"app.test": {"junit:4.13.1 test ", "bom:1 import "},
 				"sc":       {"scala3-library_3:3.3.3 compile ", "compat_2.13:1 compile ", "opt_3:1 compile ", "plugin_3.3.3:1 compiler-plugin "},
 				"ks":       {"kotlin-stdlib:2.0.0 compile ", "kotlinc:1 compiler-plugin ", "ksp:1 ksp "},
+				"sc.test":  {"munit_3:1.0.0 test "},
 				"platform": {"bom:1 import "},
 				"user":     {"bom-managed: compile bom module platform"},
 			}
@@ -285,9 +288,17 @@ FRAMEWORKS
 object quark extends mill.javalib.quarkus.QuarkusModule {
   def quarkusPlatformVersion = "3.31.2"; def artifactGroupId = "g"; def artifactVersion = "1"
 }
+object groovy extends mill.groovylib.GroovyModule {
+  def groovyVersion = "4.0.24"
+  object test extends GroovyTests with TestModule.Junit5 { def jupiterVersion = "5.11.0" }
+}
+object groovyBom extends mill.groovylib.GroovyModule { def groovyVersion = "4.0.26" }
 `
 				want["boot"] = []string{"spring-boot-starter: compile bom org.springframework.boot:spring-boot-dependencies", "spring-boot-dependencies:3.5.0 import "}
 				want["quark"] = []string{"quarkus-bom:3.31.2 import "}
+				want["groovy"] = []string{"groovy:4.0.24 compile "}
+				want["groovy.test"] = []string{"junit-jupiter-api:5.11.0 test "}
+				want["groovyBom"] = []string{"groovy:4.0.26 compile ", "groovy-bom:4.0.26 import "}
 			}
 			writeFiles(t, dir, map[string]string{"build.mill": strings.NewReplacer("PROCESSORS", processors, "FRAMEWORKS", frameworks).Replace(build)})
 			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
@@ -304,6 +315,54 @@ object quark extends mill.javalib.quarkus.QuarkusModule {
 			}
 			if !reflect.DeepEqual(got, want) || len(p.Warnings) != 0 {
 				t.Errorf("got  %q\nwant %q\nwarnings %q", got, want, p.Warnings)
+			}
+		})
+	}
+}
+
+// The paths of a build with many modules are too long for one selector
+// (maxSelector): Mill reads {__.mvnDeps,__.scalaVersion,...} instead (#266).
+func TestIntegrationManyModules(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const modules, name = 12, "moduleOfABuildWithManyModules"
+	// scalaVersion and at least nine of depTasks for each module and test.
+	if 2*modules*10*len(name) <= maxSelector {
+		t.Fatal("too few modules for the long selector")
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			bin := versionedMill(t, version)
+			dir := t.TempDir()
+			extracttest.RealMill(t, dir, bin)
+			build := "//| mill-version: " + version + "\npackage build\nimport mill.*, scalalib.*\n"
+			for i := range modules {
+				build += fmt.Sprintf(`object %s%d extends ScalaModule {
+  def scalaVersion = "3.3.3"
+  def mvnDeps = Seq(mvn"org.a::lib:%d")
+  object test extends ScalaTests with TestModule.Munit { def munitVersion = "1.0.0" }
+}
+`, name, i, i+1)
+			}
+			writeFiles(t, dir, map[string]string{"build.mill": build})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for _, m := range p.Modules {
+				got[m.Name] = rows(m)
+			}
+			for i := range modules {
+				module := fmt.Sprintf("%s%d", name, i)
+				want := []string{"scala3-library_3:3.3.3:compile", fmt.Sprintf("lib_3:%d:compile", i+1)}
+				if !reflect.DeepEqual(got[module], want) || !reflect.DeepEqual(got[module+".test"], []string{"munit_3:1.0.0:test"}) {
+					t.Errorf("%s: %q, and test %q", module, got[module], got[module+".test"])
+				}
+			}
+			if len(p.Warnings) != 0 {
+				t.Errorf("warnings %q", p.Warnings)
 			}
 		})
 	}
