@@ -1667,7 +1667,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			return nil, "", err
 		}
 		switch {
-		case own.unread && !cred.sends():
+		case own.unread && !cred.sends() && note == "":
 			note = c.settings.unreadNote(repo, own)
 		case own.refusal != "" && cred.sends():
 			note = ""
@@ -1930,7 +1930,9 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 			}
 			if !asked {
 				if hops == 0 {
-					if cred.unread {
+					if away := elsewhereNote(cred, resp.StatusCode, at); away != "" && cred.sends() && !cred.netrcHost && !sameOrigin(at, u) {
+						note = away
+					} else if cred.unread {
 						note = c.settings.unreadNote(repo, cred)
 					} else if held && cred.sends() {
 						c.heldAnswered(repo, cred, w0, resp.StatusCode)
@@ -1967,7 +1969,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// (its Authenticator answers any host; observed with rc-5 on
 				// JDK 21) (#139), but jvmup sends a repository's credentials
 				// only to the repository (SECURITY.md).
-				note = fmt.Sprintf("credentials from %s not sent: the 401 came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, at.Host)
+				note = elsewhereNote(cred, resp.StatusCode, at)
 				cred = server{}
 				break
 			}
@@ -2084,6 +2086,12 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	if cred.unread && cred.sends() && cred.originWarning != "" {
 		c.met.Store(cred.originWarning, true)
 	}
+	if note == "" && cred.sends() && !carried(resp, cred) {
+		// Sent to the repository, whose redirect led elsewhere (#278).
+		if at := effectiveURL(resp, u); !sameOrigin(at, u) {
+			note = elsewhereNote(cred, resp.StatusCode, at)
+		}
+	}
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHintFor(resp.StatusCode, repo, u, cred, note)
@@ -2115,6 +2123,35 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		}
 	}
 	return resp, hint, nil
+}
+
+// elsewhereNote says why cred, a repository's login, did not go to at, which
+// refused the request after a redirect from the repository; "" for another
+// status.
+func elsewhereNote(cred server, status int, at *url.URL) string {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
+	}
+	return fmt.Sprintf("credentials from %s not sent: the %d came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, status, at.Host)
+}
+
+// carried reports whether the request that resp answers, the last of its
+// redirects, had an Authorization header or one of cred's headers.
+func carried(resp *http.Response, cred server) bool {
+	if resp.Request == nil {
+		return true
+	}
+	for name := range resp.Request.Header {
+		if strings.EqualFold(name, "Authorization") {
+			return true
+		}
+		for h := range cred.headers {
+			if strings.EqualFold(name, h) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keptOnRedirect reports whether a redirect from u to to keeps cred, as
@@ -2199,7 +2236,14 @@ const maxCoursierHops = 20
 // Location's, or the same for one without a scheme (#120). A redirect
 // coursier does not follow (coursierFollows, redirectTarget) is the
 // answer, and unfollowed says why (unfollowedNote).
-func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _, unfollowed string, err error) {
+func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, noted, unfollowed string, err error) {
+	// The first login a redirect to another host left behind.
+	start, left := u, server{}
+	defer func() {
+		if err == nil && noted == "" && !sent.sends() && left.sends() && !sameOrigin(u, start) {
+			noted = elsewhereNote(left, resp.StatusCode, u)
+		}
+	}()
 	ctx = context.WithValue(ctx, hopsKey{}, true)
 	old := c.settings.oldHops(sc)
 	if !auth.sends() {
@@ -2234,6 +2278,9 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 				scheme = s
 			}
 			if !auth.sends() || !keptOnRedirect(auth, u, to) {
+				if !left.sends() {
+					left = auth
+				}
 				auth, _ = c.settings.autoFor(to, scheme, "", sc)
 			}
 			u, realm, realmKnown = to, "", false

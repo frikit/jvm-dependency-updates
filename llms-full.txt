@@ -4618,6 +4618,11 @@ A 401 or 403 says what happened, never the secret:
 * credentials were sent: `(credentials from settings.xml server corp were
   rejected)` (403: `have no access`), naming the source, and whether the
   tool sends some of their characters as `?`;
+* they were not sent to the host that refused, which a redirect of the
+  repository led to: `(credentials from JVMUP_REPO_CORP_PASSWORD not sent: the
+  401 came from other.example after a redirect, and jvmup sends a repository's
+  credentials only to the repository)`; they may well be right (from 0.64.0;
+  earlier versions said `were rejected`);
 * none were found: the `JVMUP_REPO_*` names to set, and any source that
   was skipped (`settings.xml server corp ignored: ${env.REPO_TOKEN} is not
   defined`, `COURSIER_CREDENTIALS ignored: entry 2 is not "host
@@ -7619,6 +7624,10 @@ credentials were sent and were refused, or, when none were found, the
 [repositories and credentials](repositories-and-credentials.md) for every
 source (sbt, coursier, `settings.xml`, Gradle properties); check the
 repository ID with `jvmup export | jq '.modules[].repositories'`.
+
+`... not sent: the 401 came from <host> after a redirect` means that the
+repository sent jvmup on to another host, which wants a login of its own; the
+repository's login never goes there, and is not known to be wrong.
 
 A repository that takes a token in a header, such as a GitLab package
 registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`

@@ -145,6 +145,10 @@ credentials were sent and were refused, or, when none were found, the
 source (sbt, coursier, `settings.xml`, Gradle properties); check the
 repository ID with `jvmup export | jq '.modules[].repositories'`.
 
+`... not sent: the 401 came from <host> after a redirect` means that the
+repository sent jvmup on to another host, which wants a login of its own; the
+repository's login never goes there, and is not known to be wrong.
+
 A repository that takes a token in a header, such as a GitLab package
 registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
