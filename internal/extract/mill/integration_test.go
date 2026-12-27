@@ -153,8 +153,8 @@ func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 }
 
 // The drop-in command runs the real jvmup, whose Mill runs on the same
-// build while the outer one holds its lock (#263): without a daemon, and with
-// one that runs it twice.
+// build while the outer one holds its lock (#263), and fails with jvmup's
+// exit code (#275): without a daemon, and with one that runs it twice.
 func TestIntegrationDropIn(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
@@ -190,18 +190,29 @@ object app extends JavaModule {
 
 ` + string(dropIn)})
 			t.Setenv("JVMUP_BIN", jvmup)
-			for _, args := range [][]string{{"--no-daemon", "jvmupUpdates"}, {"jvmupUpdates"}, {"jvmupUpdates"}} {
+			for _, tc := range []struct {
+				args []string
+				fail string
+			}{
+				{[]string{"--no-daemon", "jvmupUpdates"}, ""},
+				{[]string{"jvmupUpdates", "--fail-on-updates"}, "jvmup: updates available"},
+				{[]string{"jvmupUpdates", "--no-such-flag"}, "jvmup failed (exit 2)"},
+				{[]string{"jvmupUpdates"}, ""},
+			} {
 				// Without --no-build-lock the two wait for each other for ever.
 				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 				defer cancel()
-				cmd := extract.Command(ctx, dir, bin, args...)
+				cmd := extract.Command(ctx, dir, bin, tc.args...)
 				cmd.WaitDelay = 10 * time.Second
 				out, err := cmd.CombinedOutput()
 				if ctx.Err() != nil {
-					t.Fatalf("mill %q did not end:\n%s", args, out)
+					t.Fatalf("mill %q did not end:\n%s", tc.args, out)
 				}
-				if err != nil || !strings.Contains(string(out), "org.slf4j:slf4j-api") {
-					t.Errorf("mill %q: %v, or no report\n%s", args, err, out)
+				if (err != nil) != (tc.fail != "") || !strings.Contains(string(out), tc.fail) {
+					t.Errorf("mill %q: %v, want failure %q\n%s", tc.args, err, tc.fail, out)
+				}
+				if tc.fail != "jvmup failed (exit 2)" && !strings.Contains(string(out), "org.slf4j:slf4j-api") {
+					t.Errorf("mill %q shows no report:\n%s", tc.args, out)
 				}
 			}
 		})

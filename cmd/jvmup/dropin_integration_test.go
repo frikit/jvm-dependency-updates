@@ -13,8 +13,8 @@ import (
 )
 
 // The sbt and Gradle drop-ins and the Maven plugin run the real jvmup, which
-// starts the build tool again on the same build (#263). The plugins' own
-// tests run a stand-in;
+// starts the build tool again on the same build (#263), in the build root
+// with the documented command (#275). The plugins' own tests run a stand-in;
 // Mill's drop-in is tested in internal/extract/mill, for each Mill version.
 func TestIntegrationDropIns(t *testing.T) {
 	integrationOnly(t)
@@ -24,11 +24,13 @@ func TestIntegrationDropIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JVMUP_BIN", jvmup)
-	// updates runs the command that ends with jvmup's flags, which fails with
-	// --fail-on-updates.
+	// updates runs the command that ends with jvmup's flags, twice: with
+	// --fail-on-updates it fails, and jvmup's own export command, which is
+	// no flag, is refused as jvmup check refuses it.
 	updates := func(t *testing.T, dir, bin string, args func(flags string) []string) {
 		for flags, want := range map[string]string{
 			"--fail-on-updates": "jvmup: updates available",
+			"export":            "jvmup failed (exit 2)",
 		} {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
 			defer cancel()
@@ -41,7 +43,7 @@ func TestIntegrationDropIns(t *testing.T) {
 			if err == nil || !strings.Contains(string(out), want) {
 				t.Errorf("%s %q: %v, want failure %q\n%s", bin, args(flags), err, want, out)
 			}
-			if !strings.Contains(string(out), "org.slf4j:slf4j-api") {
+			if flags != "export" && !strings.Contains(string(out), "org.slf4j:slf4j-api") {
 				t.Errorf("%s %q shows no report:\n%s", bin, args(flags), out)
 			}
 		}
