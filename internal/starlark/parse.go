@@ -213,6 +213,7 @@ func (p *parser) statement() {
 			v.Call.Target = t.text
 			p.file.Calls = append(p.file.Calls, v.Call)
 		}
+		p.recordUnknown(start, v)
 		p.env[t.text] = v
 	case t.kind == tIdent && n.kind == tOp && augOps[n.text]:
 		p.next()
@@ -235,12 +236,32 @@ func (p *parser) statement() {
 			}
 			p.fail("assignment to a tuple, attribute or index")
 		}
-		if v.Kind == CallKind {
+		switch v.Kind {
+		case CallKind:
 			p.file.Calls = append(p.file.Calls, v.Call)
+		case List, Tuple:
+			// [rule(...), rule(...)] declares what each call does.
+			for _, it := range v.Items {
+				if it.Kind == CallKind {
+					p.file.Calls = append(p.file.Calls, it.Call)
+				}
+				p.recordUnknown(start, it)
+			}
+		default:
+			p.recordUnknown(start, v)
 		}
 	}
 	if !p.atEnd() {
 		p.fail(fmt.Sprintf("unexpected %q", p.peek().text))
+	}
+}
+
+// recordUnknown records the statement from start as skipped when v, its
+// value, could not be evaluated: a rule called in a comprehension or a
+// conditional expression is not among the file's calls.
+func (p *parser) recordUnknown(start int, v Value) {
+	if v.Kind == Unknown {
+		p.record(start, p.toks[start].line, v.Unknown, false)
 	}
 }
 
@@ -699,6 +720,14 @@ func joinReasons(a, b string) string {
 }
 
 func (p *parser) add(a, b Value, start int) Value {
+	// The value of a call such as select({...}) is not known: like a name
+	// that is not, it leaves the other side.
+	for _, v := range []*Value{&a, &b} {
+		if v.Kind == CallKind {
+			name := v.Call.Func
+			*v = Value{Line: v.Line, Unknown: "call of " + name, Expr: name + "(...)"}
+		}
+	}
 	switch {
 	case a.Kind == String && (b.Kind == String || b.Kind == Unknown), a.Kind == Unknown && b.Kind == String:
 		sa, ra := piece(a)

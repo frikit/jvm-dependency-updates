@@ -271,3 +271,49 @@ func TestDeepNesting(t *testing.T) {
 		t.Fatalf("got %v, %v", f, err)
 	}
 }
+
+// A rule called where a statement cannot be evaluated is recorded, and the
+// calls of a plain list are read (#273).
+func TestCallsInExpressions(t *testing.T) {
+	for _, tc := range []struct{ src, calls, skipped string }{
+		{`[r(name = n) for n in ["x", "y"]]`, "", "comprehension: r"},
+		{`x = [r(name = n) for n in NAMES]`, "", "comprehension: r"},
+		{`r(name = "a") if COND else None`, "", "conditional expression: r"},
+		{`COND and r(name = "a")`, "", "unsupported operator and: r"},
+		{`[r(name = "a"), m.r(name = "b")]`, "r m.r", ""},
+		{`(r(name = "a"), [r(name = n) for n in NAMES])`, "r", "comprehension: r r"},
+		{`x = [r(name = "a")]`, "", ""},
+		{`"text"`, "", ""},
+	} {
+		f, err := Parse("BUILD", []byte(tc.src+"\nlast()\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls, skipped []string
+		for _, c := range f.Calls {
+			calls = append(calls, c.Func)
+		}
+		for _, s := range f.Skipped {
+			skipped = append(skipped, s.Reason+": "+strings.Join(s.Calls, " "))
+		}
+		if got, want := strings.Join(calls, " "), strings.TrimSpace(tc.calls+" last"); got != want {
+			t.Errorf("%s: calls %q, want %q", tc.src, got, want)
+		}
+		if got := strings.Join(skipped, "|"); got != tc.skipped {
+			t.Errorf("%s: skipped %q, want %q", tc.src, got, tc.skipped)
+		}
+	}
+}
+
+// A list extended with a call keeps its known items, as with a name (#273).
+func TestAddCall(t *testing.T) {
+	f, err := Parse("BUILD", []byte("f(a = [\"x\"] + select({\"//c\": [\"y\"]}), b = \"x\" + g())\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.Calls[0].Arg("a", -1)
+	b, _ := f.Calls[0].Arg("b", -1)
+	if a.Kind != List || len(a.Items) != 1 || a.Unknown != "call of select: select(...)" || b.Kind != String || b.Str != "x${g(...)}" || b.Unknown != "call of g" {
+		t.Errorf("got %+v, %+v", a, b)
+	}
+}
