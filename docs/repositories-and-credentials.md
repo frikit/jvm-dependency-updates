@@ -12,6 +12,17 @@ implicit defaults that the exporter adds:
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies: the project's `buildscript.repositories`, to which Gradle adds the plugin repositories (those of `pluginManagement`, or the Portal) when a `plugins {}` block applies a plugin |
 
+Gradle Ivy repositories (`ivy { }`) and sbt resolvers that are neither Maven
+repositories nor in sbt's own Ivy layout (`Resolver.url` with other patterns,
+`Resolver.sftp`) are not searched. A dependency that the other repositories
+lack is then **unchecked**, not missing, and the reason names the repository:
+`missing from declared repositories; Gradle also resolves from Ivy repository
+corp, which jvmup does not search`. A Gradle one is named only where its
+content filter admits a dependency of the project, and an sbt one only where
+sbt asks it: with coursier, sbt ignores `sftp`, `ssh` and chained resolvers.
+Local ones (`flatDir`, `Resolver.file`, a `file:` URL) are left out without a
+word.
+
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
 (`content` in the model), so a dependency is looked up only in the

@@ -2211,6 +2211,17 @@ implicit defaults that the exporter adds:
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
 | Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies: the project's `buildscript.repositories`, to which Gradle adds the plugin repositories (those of `pluginManagement`, or the Portal) when a `plugins {}` block applies a plugin |
 
+Gradle Ivy repositories (`ivy { }`) and sbt resolvers that are neither Maven
+repositories nor in sbt's own Ivy layout (`Resolver.url` with other patterns,
+`Resolver.sftp`) are not searched. A dependency that the other repositories
+lack is then **unchecked**, not missing, and the reason names the repository:
+`missing from declared repositories; Gradle also resolves from Ivy repository
+corp, which jvmup does not search`. A Gradle one is named only where its
+content filter admits a dependency of the project, and an sbt one only where
+sbt asks it: with coursier, sbt ignores `sftp`, `ssh` and chained resolvers.
+Local ones (`flatDir`, `Resolver.file`, a `file:` URL) are left out without a
+word.
+
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
 (`content` in the model), so a dependency is looked up only in the
@@ -7594,6 +7605,7 @@ The reason column says why:
 | no repositories declared | the module has no repositories |
 | every declared repository is retired | all the module's repositories are addresses that no longer serve artifacts; the `Warning` line names them |
 | repository lookup failed | every repository that could have it failed |
+| missing from declared repositories; Gradle (or sbt) also resolves from … | none of the searched repositories has it, and the build has one that jvmup does not search (a Gradle `ivy { }`, an sbt resolver with patterns of its own), which may |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
 | No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
@@ -8195,9 +8207,9 @@ easiest way to see real examples.
 | `dependencies` | yes | declared dependencies, in declaration order |
 | `repositories` | no | repositories for library lookups. **Add the build tool's implicit defaults yourself** (e.g. Central). Empty means none: every dependency becomes unchecked. |
 | `pluginRepositories` | no | repositories for `plugin` and `build` dependencies; empty means "use `repositories`" |
-| `repositoriesIncomplete` | no | says why the module may also resolve from repositories that `repositories` leaves out, such as a Mill `repositoriesTask` jvmup could not read. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. It covers `plugin` and `build` dependencies too when the module has no `pluginRepositories` and no `pluginRepositoriesIncomplete`, as they are then looked up in `repositories`; otherwise those have `pluginRepositoriesIncomplete` alone when `repositoriesIncompleteLibrariesOnly` is `true` (changed in 0.13.0, see below). From 0.10.3. |
-| `repositoriesIncompleteLibrariesOnly` | no | `true` says that `repositoriesIncomplete` is about the library repositories alone, and `pluginRepositoriesIncomplete` speaks for the plugin repositories. jvmup sets it when it leaves out a library repository of a model, or searches one without the credentials of its URL. Without it, a reason covers the plugins looked up in `pluginRepositories` too. Added in 0.13.0. |
-| `pluginRepositoriesIncomplete` | no | says why `plugin` and `build` dependencies may also resolve from plugin repositories that `pluginRepositories` leaves out: the build declared them, but jvmup does not search them, such as a URL whose host a password may have given ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). One that none of the listed plugin repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`. With `pluginRepositories` empty, they are all **unchecked** with this text and are not looked up in `repositories`. jvmup sets it when it leaves out a plugin repository of a model. Added in 0.13.0. |
+| `repositoriesIncomplete` | no | says why the module may also resolve from repositories that `repositories` leaves out, such as a Mill `repositoriesTask` jvmup could not read, a Gradle Ivy repository or an sbt resolver with patterns of its own. A dependency that none of the listed repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`, not missing. It covers `plugin` and `build` dependencies too when the module has no `pluginRepositories` and no `pluginRepositoriesIncomplete`, as they are then looked up in `repositories`; otherwise those have `pluginRepositoriesIncomplete` alone when `repositoriesIncompleteLibrariesOnly` is `true` (changed in 0.13.0, see below). From 0.10.3. |
+| `repositoriesIncompleteLibrariesOnly` | no | `true` says that `repositoriesIncomplete` is about the library repositories alone, and `pluginRepositoriesIncomplete` speaks for the plugin repositories. jvmup sets it when it leaves out a library repository of a model or a Gradle Ivy repository, or searches one without the credentials of its URL. Without it, a reason covers the plugins looked up in `pluginRepositories` too. Added in 0.13.0. |
+| `pluginRepositoriesIncomplete` | no | says why `plugin` and `build` dependencies may also resolve from plugin repositories that `pluginRepositories` leaves out: the build declared them, but jvmup does not search them, such as a Gradle Ivy repository or a URL whose host a password may have given ([userinfo](../repositories-and-credentials.md#userinfo-in-repository-urls)). One that none of the listed plugin repositories has is then **unchecked** with the reason `missing from declared repositories; <this text>`. With `pluginRepositories` empty, they are all **unchecked** with this text and are not looked up in `repositories`. jvmup sets it when it leaves out a plugin repository of a model. Added in 0.13.0. |
 
 ## Dependency
 

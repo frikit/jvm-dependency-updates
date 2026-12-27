@@ -231,6 +231,50 @@ func TestIvy(t *testing.T) {
 	}
 }
 
+// The resolvers jvmup does not search are named, but those that coursier
+// ignores only where Ivy resolves (#277).
+func TestUnsearchedResolvers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.8.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const unsearched = `"repositories":[{"id":"corp","url":"https://repo.example/m2/"}],
+		"unsearched":[{"name":"patterns","ivy":false},{"name":"sftp","ivy":true}]`
+	var raw rawExport
+	if err := json.Unmarshal([]byte(`{"sbtVersion":"1.13.2",
+		"modules":[{"name":"ivy","useCoursier":false,`+unsearched+`},
+			{"name":"coursier","root":true,"useCoursier":true,`+unsearched+`},
+			{"name":"plain","useCoursier":true}],
+		"meta":{"useCoursier":true,"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],`+unsearched+`}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, nil)
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		got[m.Name] = m.RepositoriesIncomplete
+	}
+	const one = "sbt also resolves from resolver patterns, which jvmup does not search"
+	want := map[string]string{
+		"ivy":      "sbt also resolves from resolvers patterns, sftp, which jvmup does not search",
+		"coursier": one, "plain": "", metaModule: one,
+	}
+	for name, why := range want {
+		if got[name] != why {
+			t.Errorf("%s: %q, want %q", name, got[name], why)
+		}
+	}
+	n := 0
+	for name, why := range got {
+		if strings.HasPrefix(name, scalafmtModule) && why == one {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("scalafmt's repositories: %v, want one set with %q", got, one)
+	}
+}
+
 // sbt-scalafmt downloads scalafmt with coursier from the resolvers and
 // credentials of the project it formats, not the meta-build's: a resolver
 // only in build.sbt was asked for scalafmt-core, one only in

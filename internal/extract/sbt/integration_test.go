@@ -223,6 +223,52 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 	}
 }
 
+// Resolvers that jvmup does not search are named, but for local ones and
+// those sbt adds itself (#277). coursier ignores an sftp resolver.
+func TestIntegrationUnsearchedResolvers(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const pattern = `Patterns("[organisation]/[module]/[revision]/[artifact].[ext]")`
+	const resolvers = `+
+ThisBuild / resolvers += Resolver.url("corp-ivy", url("https://repo.example/ivy"))(@PATTERN@)
+ThisBuild / resolvers += Resolver.sftp("corp-sftp", "sftp.example", "/m2")
+ThisBuild / resolvers += Resolver.file("corp-file", file("repo"))(@PATTERN@)
+`
+	const ivy = "sbt also resolves from resolver corp-ivy, which jvmup does not search"
+	const both = "sbt also resolves from resolvers corp-ivy, corp-sftp, which jvmup does not search"
+	for _, tc := range []struct {
+		name, fixture, pattern, extra, project, meta string
+	}{
+		{"sbt 1 plain", "sbt1-basic", "", "", "", ""},
+		{"sbt 2 plain", "sbt2-basic", "", "", "", ""},
+		{"sbt 1", "sbt1-basic", pattern, "", ivy, ivy},
+		{"sbt 2", "sbt2-basic", "using " + pattern, "", ivy, ivy},
+		{"sbt 1 with Ivy", "sbt1-basic", pattern, "ThisBuild / useCoursier := false\n", both, ivy},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var edits map[string]string
+			if tc.pattern != "" {
+				r := strings.ReplaceAll(resolvers, "@PATTERN@", tc.pattern)
+				edits = map[string]string{"build.sbt": r + tc.extra, "project/plugins.sbt": strings.ReplaceAll(r, "ThisBuild / ", "")}
+			}
+			p, err := Extractor{}.Extract(context.Background(), copyFixture(t, tc.fixture, edits), extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range p.Modules {
+				want := tc.project
+				if m.Name == metaModule {
+					want = tc.meta
+				}
+				if m.RepositoriesIncomplete != want {
+					t.Errorf("%s: %q, want %q", m.Name, m.RepositoriesIncomplete, want)
+				}
+			}
+		})
+	}
+}
+
 // The export marks the repositories of each project that resolves with Ivy,
 // so credentials go as Ivy sends them (#22). The meta-build has its own
 // useCoursier: it resolves the plugins with coursier unless it sets
