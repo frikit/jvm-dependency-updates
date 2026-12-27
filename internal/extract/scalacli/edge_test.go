@@ -2,8 +2,10 @@ package scalacli
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
@@ -129,5 +131,26 @@ func TestRepositoryWrittenScheme(t *testing.T) {
 	b.repository("HTTP://repo.example/m2/", &model.Source{File: "p.scala", Line: 1})
 	if len(b.repos) != 1 || b.repos[0].URL != "HTTP://repo.example/m2/" {
 		t.Errorf("repos %+v", b.repos)
+	}
+}
+
+// The directives scala-cli 1.20.0 reads (#287).
+func TestDirectivesBeforeCode(t *testing.T) {
+	for _, tc := range []struct{ name, src, want string }{
+		{"header", "#!/usr/bin/env -S scala-cli shebang\n/* a block\n//> using dep block\n*/\n// a comment\n//> using dep a\n   //> using dep b\n\n/* c */ //> using dep behind\npackage x\n//> using dep late\nval s = \"\"\"\n//> using dep text\n\"\"\"\n", "6:a 7:b"},
+		{"nested comment", "/* a /* b */\n//> using dep no\n*/\n//> using dep yes\n", "4:yes"},
+		{"code behind a comment", "/* a */ package x\n//> using dep no\n", ""},
+		{"exec header", "#!/bin/sh\nexec scala \"$0\"\n!#\n//> using dep yes\n", "4:yes"},
+		{"open comment", "//> using dep yes\n/* a", "1:yes"},
+		{"byte order mark and CRLF", "\ufeff//> using dep a\r\n//> using dep b\r\n", "1:a 2:b"},
+		{"empty", "", ""},
+	} {
+		var got []string
+		for _, d := range directives([]byte(tc.src)) {
+			got = append(got, fmt.Sprintf("%d:%s", d.line, strings.Join(d.values, ",")))
+		}
+		if s := strings.Join(got, " "); s != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, s, tc.want)
+		}
 	}
 }

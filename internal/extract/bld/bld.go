@@ -509,6 +509,10 @@ func isCall(ts []token, i int) bool {
 		return true
 	}
 	prev := ts[i-1]
+	if !prev.str && prev.text == "." {
+		// jlinkOptions().module(...) is a method of another object.
+		return i > 1 && !ts[i-2].str && (ts[i-2].text == "this" || ts[i-2].text == "super")
+	}
 	return prev.str || !isIdent(rune(prev.text[0])) || prev.text == "return"
 }
 

@@ -208,7 +208,7 @@ type project struct {
 	extends                             []string
 	crossIDs                            []string
 	cross                               map[string]*project
-	deps, boms                          []*yamlite.Node
+	deps, boms, plugins                 []*yamlite.Node
 	scala, platform, js, native, kotlin field
 	test                                field
 }
@@ -250,6 +250,9 @@ func readProject(n *yamlite.Node) (*project, error) {
 		return nil, err
 	}
 	if p.boms, err = list(n.Get("boms")); err != nil {
+		return nil, err
+	}
+	if p.plugins, err = list(n.Get("scala").Get("compilerPlugins")); err != nil {
 		return nil, err
 	}
 	for _, f := range []struct {
@@ -313,6 +316,7 @@ func (a *project) union(b *project) *project {
 		cross:    map[string]*project{},
 		deps:     unionDeps(a.deps, b.deps),
 		boms:     unionDeps(a.boms, b.boms),
+		plugins:  unionDeps(a.plugins, b.plugins),
 		scala:    a.scala.or(b.scala),
 		platform: a.platform.or(b.platform),
 		js:       a.js.or(b.js),
@@ -440,8 +444,47 @@ func (b *build) addModule(name string, p *project) error {
 		}
 		m.Dependencies = append(m.Dependencies, d)
 	}
+	jvm := *p
+	jvm.platform = field{} // the compiler, and so its plugins, run on the JVM
+	for _, n := range p.plugins {
+		d, err := b.dependency(n, &jvm, "scala.compilerPlugins")
+		if err != nil {
+			return err
+		}
+		if d.Version == "" && d.UncheckedReason == "" {
+			d.UncheckedReason = "no version"
+		}
+		m.Dependencies = append(m.Dependencies, d)
+	}
+	m.Dependencies = append(m.Dependencies, b.platformLibrary(p)...)
 	b.project.Modules = append(b.project.Modules, m)
 	return nil
+}
+
+// platformLibrary is the library whose version platform.jsVersion or
+// platform.nativeVersion gives, which bleep adds to the project. Scala.js
+// publishes it for Scala 2 alone; Scala 3 uses that of 2.13.
+func (b *build) platformLibrary(p *project) []model.Dependency {
+	binary := extract.ScalaBinary(p.scala.value)
+	if binary == "" {
+		return nil
+	}
+	d := model.Dependency{}
+	switch {
+	case p.platform.value == "js" && p.js.value != "":
+		if binary == "3" {
+			binary = "2.13"
+		}
+		d = model.Dependency{Group: "org.scala-js", Name: "scalajs-library", Version: p.js.value, Scope: "platform.jsVersion", Source: b.source(p.js.line)}
+		d.Artifact = extract.ScalaArtifact(d.Name, binary, "binary", "")
+	case p.platform.value == "native" && p.native.value != "":
+		d = model.Dependency{Group: "org.scala-native", Name: "nativelib", Version: p.native.value, Scope: "platform.nativeVersion", Source: b.source(p.native.line)}
+		d.Artifact = extract.ScalaArtifact(d.Name, binary, "binary", "native"+platformBinary(p.native.value))
+	default:
+		return nil
+	}
+	d.CrossVersion = "binary"
+	return []model.Dependency{d}
 }
 
 // dependency converts one entry: a coordinate string or a map with module.

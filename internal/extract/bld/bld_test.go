@@ -295,3 +295,22 @@ func TestEndToEnd(t *testing.T) {
 }
 
 func noEnv(string) (string, bool) { return "", false }
+
+// A method of another object is none of bld's helpers (#287).
+func TestMethodsOfOtherObjects(t *testing.T) {
+	_, got := extractFiles(t, map[string]string{"bld": "#!/bin/sh\n", buildClass: `package com.example;
+public class AppBuild extends rife.bld.Project {
+    public AppBuild() {
+        jlinkOptions().module("com.example.app/com.example.Main");
+        scope(compile).include(dependency("a", "read", version(1)), this.dependency("a:own:1"));
+    }
+}
+`})
+	var all []string
+	for _, deps := range got {
+		all = append(all, deps...)
+	}
+	if text := strings.Join(all, "\n"); strings.Contains(text, "Main") || !strings.Contains(text, "a:read:1") || !strings.Contains(text, "a:own:1") {
+		t.Errorf("got %q", all)
+	}
+}
