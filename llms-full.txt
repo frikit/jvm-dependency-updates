@@ -42,7 +42,8 @@ project (sbt build)
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
   Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen,
   Clojure CLI, Ant with Ivy or Maven Resolver, scala-cli, JBang, Kotlin and
-  Groovy scripts are read from their files without running anything. See
+  Groovy scripts are read from their files without running anything (still, do
+  not check a build you do not trust: [security](SECURITY.md)). See
   [supported builds](docs/supported-builds.md) and the
   [examples repository](https://github.com/frikit/jvm-dependency-updates-examples).
 * **What you declared**, including build plugins and the build tool itself,
@@ -2656,7 +2657,8 @@ server; the versions from the bytecode of coursier 2.1.0-M7 and
 (observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
 file is the one of [scala-cli's mirrors](#coursier-mirrors) (for Pants,
 the `-Dscala-cli.config` of `[coursier].jvm_options` or the default file,
-never `SCALA_CLI_CONFIG`), a JSON document such as:
+never `SCALA_CLI_CONFIG`), but not one that [a file of the project
+names](#project-scala-cli-config), a JSON document such as:
 
 ```json
 {"repositories": {"credentials": [
@@ -5578,6 +5580,19 @@ the default file, never `SCALA_CLI_CONFIG` (see [coursier's proxy setup](#coursi
 | macOS | `~/Library/Application Support/ScalaCli/secrets/config.json` |
 | Windows | `%LOCALAPPDATA%\ScalaCli\data\secrets\config.json` |
 
+<a id="project-scala-cli-config"></a>Only your own environment, home folder
+and system files may name the file. When a file of the project names one
+(`-Dscala-cli.config` in `.scala-jvmopts`; the same in `[coursier].jvm_options`
+of `pants.toml` or the project's `.pants.rc`; `--repo_env` or `--action_env` in
+the project's `.bazelrc` or a file it imports, also through `COURSIER_OPTS`,
+the `JAVA_*` variables or `XDG_DATA_HOME`), jvmup does not read it and warns,
+although the build tool would: the file may hold logins, which may come from
+your files and variables, and proxies, and jvmup reads these builds without
+running them. To use it, name it yourself: `SCALA_CLI_CONFIG` for scala-cli,
+`common --repo_env=SCALA_CLI_CONFIG=...` in `~/.bazelrc` for Bazel,
+`~/.pants.rc` or `PANTS_COURSIER_JVM_OPTIONS` for Pants (from 0.64.0; earlier
+versions read it). Mill, which jvmup runs, keeps its `.mill-jvm-opts`.
+
 Each entry is `<to>=<from1>;<from2>`, a `maven` mirror (an exact root, or
 `*` for every Maven repository) unless it starts with `tree:`; `maven:` may
 be written. Note the order: the mirror comes first.
@@ -6315,7 +6330,8 @@ run). So `CS_MAVEN_HOME`, `MAVEN_HOME`, `SCALA_CLI_CONFIG`,
 `XDG_*` folders are not used, by coursier or by jvmup: the settings file is
 `~/.m2/settings.xml`, unless `[coursier].jvm_options` sets
 `-Dcs.maven.home` or `-Dmaven.home`; the scala-cli configuration is the
-default one, unless it sets `-Dscala-cli.config`; and the mirror and
+default one, unless it sets `-Dscala-cli.config` ([in a file of your
+own](#project-scala-cli-config)); and the mirror and
 credential files are those of coursier's default config folder, unless it
 sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
 `-Dcoursier.config-dir`.
@@ -6630,7 +6646,9 @@ another module from a stale lock file.
 
 Command-line options are not seen. `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS`
-names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
+names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set; what
+the project's `.bazelrc` sets does [not name
+one](#project-scala-cli-config).
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for

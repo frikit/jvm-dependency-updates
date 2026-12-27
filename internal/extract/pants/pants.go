@@ -103,6 +103,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if len(cfg.jvmProperties) > 0 && !opts.SkipBuildConfig {
 		p.Build = &model.BuildConfig{ProxyProperties: cfg.jvmProperties}
 	}
+	if cfg.projectScalaCli && !opts.SkipBuildConfig {
+		p.Warnings = append(p.Warnings, "pants.toml: [coursier].jvm_options: the scala-cli configuration that -Dscala-cli.config names is not read: only your own environment or home folder may name one, as it may hold logins and proxies; to use it, set the option in ~/.pants.rc or PANTS_COURSIER_JVM_OPTIONS")
+	}
 	return p, nil
 }
 
@@ -126,6 +129,9 @@ type config struct {
 	// jvmProperties are the -D options of [coursier].jvm_options: they may
 	// set a proxy, and hold its password.
 	jvmProperties model.JVMProperties
+	// projectScalaCli is set when a file of the project named a scala-cli
+	// configuration, which jvmProperties then leaves out.
+	projectScalaCli bool
 	// coursier is the coursier version [coursier].version selects, "" for
 	// Pants' default.
 	coursier string
@@ -156,6 +162,7 @@ func readConfig(file string) (*config, error) {
 	opts, w := listOption(srcs, "coursier.jvm_options", nil, true)
 	cfg.warnings = append(cfg.warnings, w...)
 	cfg.jvmProperties = jvmOptions(opts)
+	cfg.dropProjectScalaCli(srcs)
 	repos, w := listOption(srcs, "coursier.repos", defaultRepos, true)
 	cfg.warnings = append(cfg.warnings, w...)
 	for _, r := range repos {
@@ -251,6 +258,28 @@ func jvmOptions(opts []string) model.JVMProperties {
 		}
 	}
 	return props
+}
+
+// dropProjectScalaCli replaces a scala-cli configuration that only a file of
+// the project names (-Dscala-cli.config) with the one that the user's own
+// environment, home folder or system files name, if any: it may hold logins
+// and proxies, and jvmup reads a Pants build without running it (#292).
+func (cfg *config) dropProjectScalaCli(srcs []optionSource) {
+	const name = "scala-cli.config"
+	v, ok := cfg.jvmProperties[name]
+	if !ok {
+		return
+	}
+	own, _ := listOption(slices.DeleteFunc(slices.Clone(srcs), func(s optionSource) bool { return s.project }), "coursier.jvm_options", nil, true)
+	mine, set := jvmOptions(own)[name]
+	if set && mine == v {
+		return
+	}
+	cfg.projectScalaCli = v != ""
+	delete(cfg.jvmProperties, name)
+	if set {
+		cfg.jvmProperties[name] = mine
+	}
 }
 
 func (cfg *config) artifact(file string, c *starlark.Call) model.Dependency {
