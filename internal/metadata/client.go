@@ -2766,7 +2766,11 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 		}
 		return vs, err
 	case http.StatusOK:
-		return decode(resp.Body)
+		vs, err := decode(resp.Body)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = &Error{message: "metadata request timed out" + c.settings.proxyHintFor(u, repo), cause: err}
+		}
+		return vs, err
 	default:
 		if c.rjeNotFound(repo, resp, hint) {
 			return nil, nil
@@ -2846,7 +2850,36 @@ func (c *Client) rje401NotFound(resp *http.Response) bool {
 	return !entry
 }
 
-func decode(r io.Reader) ([]string, error) {
+// maxMetadata bounds a maven-metadata.xml, far above real ones (Maven
+// Central's largest are a few MiB): an answer that never ends would fill the
+// memory until the timeout (#285).
+const maxMetadata = 64 << 20
+
+var errMetadataSize = fmt.Errorf("maven-metadata.xml is larger than %d MiB", maxMetadata>>20)
+
+// metadataReader reads at most left bytes, and keeps the error that ended
+// the read, which the XML decoder may report as a syntax error.
+type metadataReader struct {
+	r    io.Reader
+	left int
+	err  error
+}
+
+func (m *metadataReader) Read(p []byte) (int, error) {
+	if m.left <= 0 {
+		m.err = errMetadataSize
+		return 0, m.err
+	}
+	n, err := m.r.Read(p[:min(len(p), m.left)])
+	m.left -= n
+	if err != nil && err != io.EOF {
+		m.err = err
+	}
+	return n, err
+}
+
+func decode(body io.Reader) ([]string, error) {
+	r := &metadataReader{r: body, left: maxMetadata}
 	var doc struct {
 		XMLName  xml.Name `xml:"metadata"`
 		Versions []string `xml:"versioning>versions>version"`
@@ -2862,6 +2895,12 @@ func decode(r io.Reader) ([]string, error) {
 		return nil, fmt.Errorf("unsupported charset %q", charset)
 	}
 	if err := dec.Decode(&doc); err != nil {
+		switch {
+		case r.err == errMetadataSize:
+			return nil, &Error{message: r.err.Error(), cause: r.err}
+		case r.err != nil:
+			return nil, &Error{message: "metadata read failed: " + redactURLs(r.err.Error()), cause: r.err}
+		}
 		return nil, &Error{message: "invalid Maven metadata XML", cause: err}
 	}
 	vs := make([]string, 0, len(doc.Versions))
@@ -2949,9 +2988,13 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		// (rjeNotFound is for the tool's): fetch decides on its status.
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBody+1))
 	if err != nil {
 		return nil, &Error{message: "listing read failed", cause: err}
+	}
+	if len(body) > maxBufferedBody {
+		// Versions after the cut would be missing without a word (#285).
+		return nil, &Error{message: fmt.Sprintf("directory listing is larger than %d MiB", maxBufferedBody>>20)}
 	}
 	// Resolve each link against the final (post-redirect) listing URL and keep
 	// only direct child directories of it, so links to sibling modules, parents
