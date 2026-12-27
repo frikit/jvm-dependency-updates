@@ -55,6 +55,9 @@ const (
 	compileTask = "compileMvnDeps"
 	runTask     = "runMvnDeps"
 	bomTask     = "bomMvnDeps"
+	// The BOMs a framework module adds, such as Spring Boot's; not in Mill
+	// 1.0.6. They have no rows, but set versions (bomOwner).
+	frameworkBOMTask = "mandatoryBomMvnDeps"
 )
 
 var depTasks = []string{depsTask, compileTask, runTask, bomTask}
@@ -199,7 +202,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err != nil {
 			return nil, err
 		}
-		want := map[string]bool{depsTask: true, compileTask: true, runTask: true, bomTask: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
+		want := map[string]bool{frameworkBOMTask: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
+		for _, task := range depTasks {
+			want[task] = true
+		}
 		var selected []string
 		for _, path := range paths {
 			// Root-module tasks have no module prefix ("mvnDeps").
@@ -845,7 +851,7 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 				a.repos, warnings = taskRepositories(rs, warnings)
 			}
 		default:
-			if _, ok := scopeOf[task]; ok {
+			if _, ok := scopeOf[task]; ok || task == frameworkBOMTask {
 				deps, unread := readDeps(raw)
 				if a.deps[task] = deps; unread > 0 {
 					warnings = append(warnings, unreadDeps(key, unread))
@@ -877,10 +883,21 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			Repositories: append([]model.Repository{model.MavenCentral}, a.repos...),
 		}
 		testModule := isTest(n)
+		// The rows without their source, to merge equal ones: the same
+		// dependency with and without a classifier.
+		seen := map[model.Dependency]bool{}
+		add := func(d model.Dependency) {
+			if !seen[d] {
+				seen[d] = true
+				d.Source = &model.Source{File: buildFile}
+				m.Dependencies = append(m.Dependencies, d)
+			}
+		}
+		boms := bomOwner(a.deps, a.scalaVersion, a.platform)
 		for _, task := range depTasks {
 			for _, d := range a.deps[task] {
 				if d.unparsed != "" {
-					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: d.unparsed, UncheckedReason: "unparsed dependency " + d.unparsed})
+					add(model.Dependency{Artifact: d.unparsed, UncheckedReason: "unparsed dependency " + d.unparsed})
 					continue
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
@@ -892,11 +909,15 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 					md.Kind = model.KindBOM
 					md.Scope = "import"
 				}
+				// Mill takes a missing version from a BOM of the module; without
+				// one it cannot resolve it (checked with 1.0.6 and 1.4.2).
+				if md.Version == "" && md.Kind != model.KindBOM {
+					md.ManagedBy = boms
+				}
 				if (d.cross == "binary" || d.cross == "full") && a.scalaVersion == "" {
 					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
 				}
-				md.Source = &model.Source{File: buildFile}
-				m.Dependencies = append(m.Dependencies, md)
+				add(md)
 			}
 		}
 		// A test module inherits its parent's Scala library; report it only
@@ -918,6 +939,25 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		}
 	}
 	return out, warnings
+}
+
+// bomOwner is the owner (model.Dependency.ManagedBy) of a version that a
+// module with the dependency lists deps leaves out: its BOMs, any of which
+// may set it, or "" when it has none.
+func bomOwner(deps map[string][]millDep, scalaVersion, platform string) string {
+	var boms []string
+	for _, task := range []string{bomTask, frameworkBOMTask} {
+		for _, d := range deps[task] {
+			md := d.physical(scalaVersion, scalaBinary(scalaVersion), platform)
+			if name := md.Group + ":" + md.Artifact; d.unparsed == "" && !slices.Contains(boms, name) {
+				boms = append(boms, name)
+			}
+		}
+	}
+	if len(boms) == 0 {
+		return ""
+	}
+	return "bom " + strings.Join(boms, " or ")
 }
 
 // taskRepositories maps the URLs of a repositories task to the model.
@@ -1178,8 +1218,8 @@ func unreadDeps(task string, unread int) string {
 }
 
 // millDep is a Mill dependency, read from a string such as
-// "org::name:1.0", "org:::name:1.0", "org::name::1.0" or "org:name:1.0;classifier=x",
-// or from an object (readDeps).
+// "org::name:1.0", "org:::name:1.0", "org::name::1.0", "org:name:" (no
+// version) or "org:name:1.0;classifier=x", or from an object (readDeps).
 type millDep struct {
 	group, name, version string
 	cross                string // none | binary | full | constant
@@ -1194,7 +1234,7 @@ func parseDep(s string) (millDep, bool) {
 		s = s[:i]
 	}
 	parts := strings.Split(s, ":")
-	if len(parts) < 3 || parts[0] == "" {
+	if len(parts) < 2 || parts[0] == "" {
 		return millDep{}, false
 	}
 	d := millDep{group: parts[0], cross: "none"}
@@ -1218,14 +1258,14 @@ func parseDep(s string) (millDep, bool) {
 	}
 	d.name = parts[i]
 	i++
-	if i < len(parts) && parts[i] == "" {
+	// No version: "org:name", which Mill prints as "org:name:".
+	if i < len(parts)-1 && parts[i] == "" {
 		d.platform = true
 		i++
 	}
-	if i >= len(parts) || parts[i] == "" {
-		return millDep{}, false
+	if i < len(parts) {
+		d.version = parts[i]
 	}
-	d.version = parts[i]
 	return d, true
 }
 

@@ -25,6 +25,11 @@ func TestParseDep(t *testing.T) {
 		{"org.scalameta:::semanticdb-scalac:4.8.0", "org.scalameta", "semanticdb-scalac", "4.8.0", "full", false},
 		{"com.goyeau::mill-scalafix::0.6.0", "com.goyeau", "mill-scalafix", "0.6.0", "binary", true},
 		{"org.lwjgl:lwjgl:3.3.1;classifier=natives-macos", "org.lwjgl", "lwjgl", "3.3.1", "none", false},
+		{"org.a:plain:", "org.a", "plain", "", "none", false},
+		{"org.a::cross:", "org.a", "cross", "", "binary", false},
+		{"org.a::platform::", "org.a", "platform", "", "binary", true},
+		{"org.a:cls:;classifier=x", "org.a", "cls", "", "none", false},
+		{"org.a:bare", "org.a", "bare", "", "none", false},
 	}
 	for _, c := range cases {
 		d, ok := parseDep(c.in)
@@ -35,7 +40,7 @@ func TestParseDep(t *testing.T) {
 			t.Errorf("%s: got %+v", c.in, d)
 		}
 	}
-	for _, bad := range []string{"", "org", "org:name", "org::::name:1"} {
+	for _, bad := range []string{"", "org", "org:", "org::", ":name:1", "org::::name:1"} {
 		if _, ok := parseDep(bad); ok {
 			t.Errorf("%q should not parse", bad)
 		}
@@ -114,6 +119,35 @@ func TestDependenciesWithoutStringForm(t *testing.T) {
 		"compat compat_2.13 constant ", "platform platform_sjs1_2.13 constant ", "last last none ", "compat compat_2.13 constant "}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A dependency without a version takes it from the BOMs of its module, also
+// those a framework module adds, and has no version without one. The rows of
+// one dependency with and without a classifier are one (#265).
+func TestVersionlessAndClassifierDependencies(t *testing.T) {
+	mods := modulesFrom(t, `{"core.scalaVersion":"2.13.12",
+		"core.mvnDeps":["o:none:","o::cross:","o:cls:;classifier=x","o:set:1"],"core.bomMvnDeps":["b:bom:2","b::scala-bom:3"],
+		"boot.mvnDeps":["o:none:"],"boot.mandatoryBomMvnDeps":["b:boot-bom:4"],
+		"plain.mvnDeps":["o:none:"],
+		"native.mvnDeps":["o:lwjgl:1","o:lwjgl:1;classifier=linux","o:lwjgl:1;classifier=macos","o:lwjgl:2;classifier=macos"],"native.runMvnDeps":["o:lwjgl:1"]}`)
+	for module, want := range map[string][]string{
+		"core": {"scala-library:2.13.12 ", "none: bom b:bom or b:scala-bom_2.13", "cross_2.13: bom b:bom or b:scala-bom_2.13",
+			"cls: bom b:bom or b:scala-bom_2.13", "set:1 ", "bom:2 ", "scala-bom_2.13:3 "},
+		"boot":   {"none: bom b:boot-bom"},
+		"plain":  {"none: "},
+		"native": {"lwjgl:1 ", "lwjgl:2 ", "lwjgl:1 "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.ManagedBy)
+			if d.UncheckedReason != "" || d.Source == nil {
+				t.Errorf("%s: %+v", module, d)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
 	}
 }
 
