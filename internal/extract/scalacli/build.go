@@ -9,7 +9,6 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
-	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type build struct {
@@ -181,8 +180,6 @@ func (b *build) add(group, name, v, cross string, platform bool, scope string, s
 		d.UncheckedReason = "full Scala version not declared"
 	case scope == "scalafix" && cross != "":
 		d.UncheckedReason = "scalafix rule: the Scala suffix depends on scalafix"
-	case strings.HasPrefix(v, "latest.") && !version.IsDynamic(v):
-		d.UncheckedReason = "dynamic version"
 	}
 	b.deps = append(b.deps, d)
 }

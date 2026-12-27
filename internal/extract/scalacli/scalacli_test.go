@@ -184,7 +184,8 @@ object Main { // > using dep not:a:directive
 //> using dep com.example::other:latest.release
 `},
 			deps: []string{
-				"com.example:lib_3:latest.stable unchecked=dynamic version",
+				// Both are left to the check, which reports them as dynamic.
+				"com.example:lib_3:latest.stable",
 				"com.example:other_3:latest.release",
 			},
 			repos: []string{

@@ -121,14 +121,15 @@ func Classify(current, candidate string) string {
 	return "patch"
 }
 
-// IsDynamic reports whether v is a range or a floating Maven/Gradle selector.
+// IsDynamic reports whether v is a range, in either bracket style, or a
+// floating Maven, Gradle or Ivy selector: latest.<status> takes any status.
 func IsDynamic(v string) bool {
 	v = strings.ToLower(strings.TrimSpace(v))
 	switch v {
-	case "+", "latest", "release", "latest.release", "latest.integration":
+	case "latest", "release":
 		return true
 	}
-	return strings.HasSuffix(v, "+") || strings.HasPrefix(v, "[") || strings.HasPrefix(v, "(")
+	return strings.HasSuffix(v, "+") || strings.HasPrefix(v, "latest.") || v != "" && strings.ContainsAny(v[:1], "[(]")
 }
 
 func trimV(v string) string {

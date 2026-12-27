@@ -299,6 +299,30 @@ func TestColorDestination(t *testing.T) {
 	}
 }
 
+// Rows that differ only in scope merge when their newest version is
+// relocated too, as each row has a relocation of its own; rows moved to
+// other coordinates do not.
+func TestRelocatedRowsMerge(t *testing.T) {
+	mk := func(scope, to string) check.Result {
+		return check.Result{Module: "app", Status: "outdated", Major: "2.0", Latest: "2.0",
+			Dependency: model.Dependency{Group: "com.example", Artifact: "moved", Version: "1.0", Scope: scope},
+			Relocation: &metadata.Relocation{Group: "org.example", Artifact: to, Version: "2.0"}}
+	}
+	r := &check.Report{Project: &model.Project{}, Results: []check.Result{mk("compile", "newlib"), mk("test", "newlib"), mk("runtime", "other")}}
+	for format, want := range map[string]string{
+		"text":     "  com.example:moved [compile, test]  1.0      -      -      -> 2.0 (moved to org.example:newlib)\n  com.example:moved [runtime]        1.0      -      -      -> 2.0 (moved to org.example:other)\n",
+		"markdown": "| com.example:moved [compile, test] | library | 1.0 | | | 2.0 (moved to org.example:newlib) | outdated |\n| com.example:moved [runtime] |",
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, MarkCoordinates(r), format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s: missing %q in\n%s", format, want, b.String())
+		}
+	}
+}
+
 func TestFailedRepositories(t *testing.T) {
 	mk := func(a, status string) check.Result {
 		return check.Result{Module: "app", Dependency: model.Dependency{Group: "org.test", Artifact: a, Version: "1"}, Status: status, FailedRepositories: []string{"private", "backup"}}

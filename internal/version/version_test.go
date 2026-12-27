@@ -66,12 +66,12 @@ func TestClassification(t *testing.T) {
 }
 
 func TestDynamicSelectors(t *testing.T) {
-	for _, v := range strings.Fields("[1,2) (,1.0] [1] 1.+ + latest.release latest.integration LATEST RELEASE") {
+	for _, v := range strings.Fields("[1,2) (,1.0] [1] ]1.0,2.0[ ]1.0,2.0] 1.+ + latest.release latest.integration latest.milestone Latest.nightly LATEST RELEASE") {
 		if !IsDynamic(v) {
 			t.Error(v)
 		}
 	}
-	for _, v := range strings.Fields("1.0 1-release 1+build.1") {
+	for _, v := range strings.Fields("1.0 1-release 1+build.1 1.0-latest.1 latest-1") {
 		if IsDynamic(v) {
 			t.Error(v)
 		}
