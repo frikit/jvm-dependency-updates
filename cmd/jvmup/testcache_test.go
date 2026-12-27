@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/metadata"
@@ -14,6 +15,10 @@ import (
 // Bazel (#94), and so do a .bazelversion or .bazeliskrc above the
 // temporary folder, which would end Bazelisk's search there (#106).
 func TestMain(m *testing.M) {
+	// The signal tests start this binary as jvmup.
+	if args, ok := os.LookupEnv("JVMUP_TEST_ARGS"); ok {
+		os.Exit(run(strings.Split(args, "\n"), os.Stdout, os.Stderr))
+	}
 	metadata.BazelrcSystemFiles = func() []string { return nil }
 	// No .mvn folder above a test's folder, and no MAVEN_BASEDIR (#179).
 	mavenBase, err := testcache.MavenBase()
