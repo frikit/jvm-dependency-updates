@@ -73,7 +73,8 @@ var cacheProperties = []string{"-Dsbt.coursier.home=", "-Dcoursier.cache=", "-Dc
 // sbt: its boot folder (the launcher's sbt and Scala, and sbt.boot.lock),
 // its Ivy home (.sbt.ivy.lock, the local repository, Ivy's cache) and its
 // global base (global settings and plugins), by default ~/.sbt/boot,
-// ~/.ivy2 and ~/.sbt/1.0 (or 2) under the JVM's user.home (#155).
+// ~/.ivy2 and ~/.sbt/1.0 (sbt 2: ~/.config/sbt/2) under the JVM's
+// user.home (#155).
 var sbtFolders = []struct{ property, dir string }{
 	{"sbt.boot.directory", "sbt-boot"}, {"sbt.ivy.home", "ivy2"}, {"sbt.global.base", "sbt-global"},
 }

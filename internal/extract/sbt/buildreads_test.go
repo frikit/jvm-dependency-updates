@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -40,6 +41,9 @@ func TestReadBuild(t *testing.T) {
 	dir, home, global := t.TempDir(), t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	for _, name := range []string{"SBT_CONFIG_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
+		t.Setenv(name, "")
+	}
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("JDK_JAVA_OPTIONS", "")
 	t.Setenv("JAVA_OPTS", "-Dfrom.java.opts=1 -Dfrom.late=0")
@@ -109,6 +113,59 @@ ThisBuild / version := sys.env("ROOT_ENV") + sys.props("root.prop")`,
 		t.Fatal(err)
 	}
 	check("without .sbtopts", true, "")
+}
+
+// The folders of sbt's global settings, as sbt 2.0.0 and 2.1.4 choose them;
+// ~/.sbt/1.0 is sbt 1's (#294).
+func TestGlobalBases(t *testing.T) {
+	home := filepath.Join("h", "me")
+	sbt1 := []string{filepath.Join(home, ".sbt", "1.0"), filepath.Join(home, ".sbt", "2")}
+	config := filepath.Join(home, ".config", "sbt", "2")
+	all := map[string]string{"SBT_CONFIG_HOME": "cfg", "XDG_CONFIG_HOME": "xdg", "LOCALAPPDATA": "local"}
+	without := func(names ...string) map[string]string {
+		env := maps.Clone(all)
+		for _, n := range names {
+			delete(env, n)
+		}
+		return env
+	}
+	for _, tc := range []struct {
+		name, base, goos string
+		env              map[string]string
+		want             []string
+	}{
+		{"default", "", "darwin", nil, append(slices.Clone(sbt1), config)},
+		{"XDG_CONFIG_HOME", "", "linux", without("SBT_CONFIG_HOME"), append(slices.Clone(sbt1), filepath.Join("xdg", "sbt", "2"))},
+		{"LOCALAPPDATA is for Windows", "", "darwin", without("SBT_CONFIG_HOME", "XDG_CONFIG_HOME"), append(slices.Clone(sbt1), config)},
+		{"Windows", "", "windows", without("SBT_CONFIG_HOME"), append(slices.Clone(sbt1), filepath.Join("local", "sbt", "2"))},
+		{"Windows without LOCALAPPDATA", "", "windows", without("SBT_CONFIG_HOME", "LOCALAPPDATA"), append(slices.Clone(sbt1), config)},
+		{"SBT_CONFIG_HOME", "", "linux", all, append(slices.Clone(sbt1), filepath.Join("cfg", "2"))},
+		{"sbt.global.base", "base", "linux", all, []string{"base"}},
+	} {
+		if got := globalBases(tc.base, home, tc.goos, func(n string) string { return tc.env[n] }); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// What the global settings and plugins of sbt 2 read is masked when sbt
+// fails before it reports its credentials (#294).
+func TestReadBuildGlobalSbt2(t *testing.T) {
+	home := t.TempDir()
+	for name, value := range map[string]string{"HOME": home, "USERPROFILE": home, "SBT_CONFIG_HOME": "", "XDG_CONFIG_HOME": "", "LOCALAPPDATA": "",
+		"SBT_OPTS": "", "JAVA_OPTS": "", "JAVA_TOOL_OPTIONS": "", "JDK_JAVA_OPTIONS": "", "_JAVA_OPTIONS": ""} {
+		t.Setenv(name, value)
+	}
+	writeTree(t, home, map[string]string{
+		".config/sbt/2/global.sbt":         `val x = sys.env("GLOBAL_ENV")`,
+		".config/sbt/2/plugins/Glob.scala": `object Glob { sys.env("PLUGIN_ENV") }`,
+		".sbt/1.0/global.sbt":              `val x = sys.env("SBT1_ENV")`,
+	})
+	r := readBuild(t.TempDir())
+	slices.Sort(r.env)
+	if want := []string{"GLOBAL_ENV", "PLUGIN_ENV", "SBT1_ENV"}; !slices.Equal(r.env, want) {
+		t.Errorf("env %q, want %q", r.env, want)
+	}
 }
 
 // The passwords of the credentials files SBT_CREDENTIALS and the build

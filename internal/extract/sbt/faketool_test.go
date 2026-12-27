@@ -174,7 +174,8 @@ func hermetic(t *testing.T) {
 	for _, name := range []string{"HOME", "USERPROFILE"} {
 		t.Setenv(name, home)
 	}
-	for _, name := range []string{"SBT_CREDENTIALS", "SBT_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+	for _, name := range []string{"SBT_CREDENTIALS", "SBT_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+		"SBT_CONFIG_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
 		t.Setenv(name, "")
 	}
 }
