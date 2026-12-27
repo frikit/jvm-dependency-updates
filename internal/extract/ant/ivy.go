@@ -1,6 +1,7 @@
 package ant
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -149,6 +150,7 @@ func (s *ivySettings) read(file string) error {
 	if err != nil {
 		return err
 	}
+	s.warnings = append(s.warnings, root.warnings...)
 	s.walk(file, root, false)
 	return nil
 }
@@ -487,6 +489,9 @@ func readIvy(file string, p *props) ([]model.Dependency, error) {
 	root, err := readXML(file)
 	if err != nil {
 		return nil, err
+	}
+	if len(root.warnings) > 0 {
+		return nil, errors.New(root.warnings[0])
 	}
 	if root.name != "ivy-module" {
 		return nil, fmt.Errorf("%s:%d: expected <ivy-module>, found <%s>", file, root.line, root.name)

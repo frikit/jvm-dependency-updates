@@ -23,6 +23,8 @@ type node struct {
 	// offset is where the element starts in its file: the order of
 	// elements within one file.
 	offset int64
+	// warnings are what of the file could not be read, on its root element.
+	warnings []string
 }
 
 func (n *node) attr(name string) string { return n.attrs[name] }
@@ -48,19 +50,29 @@ func singleByte(label string) bool {
 	return false
 }
 
-// readXML parses file into a tree. Single-byte encodings, common in Ant
-// builds, are converted up front so that offsets and lines stay exact.
-func readXML(file string) (*node, error) {
-	data, err := os.ReadFile(file)
-	if err != nil {
-		return nil, err
-	}
+// toUTF8 converts a document in a single-byte encoding, common in Ant
+// builds, up front, so that offsets and lines stay exact.
+func toUTF8(data []byte) []byte {
 	if m := encodingDecl.FindSubmatch(data); m != nil && singleByte(string(m[1])) && !utf8.Valid(data) {
 		var b strings.Builder
 		for _, c := range data {
 			b.WriteRune(rune(c))
 		}
-		data = []byte(b.String())
+		return []byte(b.String())
+	}
+	return data
+}
+
+// readXML parses file into a tree.
+func readXML(file string) (*node, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return nil, err
+	}
+	written := toUTF8(data)
+	data, source, warnings, err := expandEntities(file, written)
+	if err != nil {
+		return nil, err
 	}
 	d := xml.NewDecoder(bytes.NewReader(data))
 	d.CharsetReader = func(label string, r io.Reader) (io.Reader, error) {
@@ -71,7 +83,8 @@ func readXML(file string) (*node, error) {
 	}
 	root := &node{}
 	cur := root
-	lineAt := lineCounter(data)
+	count := lineCounter(written)
+	lineAt := func(off int64) int { return count(source(off)) }
 	for {
 		off := d.InputOffset()
 		token, err := d.Token()
@@ -81,10 +94,9 @@ func readXML(file string) (*node, error) {
 		if err != nil {
 			var syntax *xml.SyntaxError
 			if errors.As(err, &syntax) {
-				return nil, fmt.Errorf("%s:%d: %s", file, syntax.Line, syntax.Msg)
+				err = errors.New(syntax.Msg)
 			}
-			line, _ := d.InputPos()
-			return nil, fmt.Errorf("%s:%d: %v", file, line, err)
+			return nil, fmt.Errorf("%s:%d: %v", file, lineAt(d.InputOffset()), err)
 		}
 		switch t := token.(type) {
 		case xml.StartElement:
@@ -110,6 +122,7 @@ func readXML(file string) (*node, error) {
 	if len(root.children) == 0 {
 		return nil, fmt.Errorf("%s: no XML element", file)
 	}
+	root.children[0].warnings = warnings
 	return root.children[0], nil
 }
 
