@@ -10,9 +10,11 @@ pluginManagement {
 
 dependencyResolutionManagement {
     repositories {
-        exclusiveContent {
-            forRepository { google() }
-            filter { includeGroupAndSubgroups 'com.android' }
+        // Not an exclusiveContent: Gradle 8.5 then gives the other
+        // repositories an include rule in place of the exclude rule, and
+        // asks them for nothing else.
+        google {
+            content { includeGroupAndSubgroups 'com.android' }
         }
         exclusiveContent {
             forRepository {
@@ -49,7 +51,9 @@ dependencyResolutionManagement {
                 onlyForConfigurations 'compileClasspath'
             }
         }
-        mavenCentral()
+        mavenCentral {
+            content { excludeGroupAndSubgroups 'com.android' }
+        }
     }
 }
 
