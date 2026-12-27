@@ -1,7 +1,7 @@
 package jeka
 
 import (
-	"os"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -90,7 +90,7 @@ func (x *extractor) launcherProp(dir, key string) string {
 		return v
 	}
 	for d := dir; ; {
-		data, _ := os.ReadFile(filepath.Join(d, propertiesFile))
+		data, _ := readfile.Read(filepath.Join(d, propertiesFile))
 		if v := launcherLine(data, key); v != "" {
 			return v
 		}

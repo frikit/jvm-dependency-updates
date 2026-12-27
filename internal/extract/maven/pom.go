@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 type coordinate struct {
@@ -63,6 +64,7 @@ type pom struct {
 	Plugins            []entry      `xml:"build>plugins>plugin"`
 	ManagedPlugins     []entry      `xml:"build>pluginManagement>plugins>plugin"`
 	Extensions         []entry      `xml:"build>extensions>extension"`
+	Reporting          []entry      `xml:"reporting>plugins>plugin"`
 	Repositories       []repository `xml:"repositories>repository"`
 	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
 	Profiles           []profile    `xml:"profiles>profile"`
@@ -76,6 +78,7 @@ type profile struct {
 	Managed        []entry `xml:"dependencyManagement>dependencies>dependency"`
 	Plugins        []entry `xml:"build>plugins>plugin"`
 	ManagedPlugins []entry `xml:"build>pluginManagement>plugins>plugin"`
+	Reporting      []entry `xml:"reporting>plugins>plugin"`
 }
 
 func effectiveProjects(r io.Reader) ([]pom, error) {
@@ -155,7 +158,7 @@ func readProject(root, base, known string, r io.Reader) (*model.Project, error) 
 	var visit func(path string, top bool) error
 	visit = func(path string, top bool) error {
 		m, err := func() (modulePOM, error) {
-			data, err := os.ReadFile(path)
+			data, err := readfile.Read(path)
 			if err != nil {
 				return modulePOM{}, err
 			}

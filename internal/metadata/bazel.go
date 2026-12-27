@@ -22,6 +22,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -45,6 +46,9 @@ type bazelSetup struct {
 	// coursier, and of coursier: jvmup's own with the --repo_env (and,
 	// before Bazel 9, --action_env) options of the .bazelrc files.
 	lookupEnv func(string) (string, bool)
+	// ownEnv is lookupEnv without what the project's rc files set to name a
+	// scala-cli configuration (scalaCliConfig), nil when Bazel stops first.
+	ownEnv func(string) (string, bool)
 	// warnings are .bazelrc problems, and stop why Bazelisk or Bazel stops
 	// at those files, or jvmup at the repository environment they give
 	// ("" when none does): every lookup then fails. Bazel reads the lock
@@ -112,6 +116,7 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 	b.version = version
 	rc := loadBazelrc(opts.ProjectDir, home, version, os.LookupEnv)
 	env := rc.repoEnv(b.major, os.LookupEnv)
+	own := rc.withoutProjectConfig().repoEnv(b.major, os.LookupEnv)
 	if b.major == -1 && rc.stop == "" {
 		// Bazel before 8 reads non-ASCII values as ISO-8859-1.
 		for _, name := range bazelEnvNames {
@@ -128,9 +133,9 @@ func newBazelSetup(opts Options, home string) *bazelSetup {
 		b.warnings = append([]string{versionWarning}, b.warnings...)
 	}
 	if b.major > 0 && b.major < 8 {
-		env = bazelLatin1Env(env)
+		env, own = bazelLatin1Env(env), bazelLatin1Env(own)
 	}
-	b.lookupEnv = env
+	b.lookupEnv, b.ownEnv = env, own
 	b.outputBase = bazelOutputBase(opts.ProjectDir, rc, os.Getenv, runtime.GOOS)
 	b.overrideCoursier()
 	return b
@@ -179,7 +184,7 @@ func (b *bazelSetup) archiveNetrcStop() string {
 			file = filepath.Join(b.outputBase, rel)
 		}
 		var data []byte
-		data, err = os.ReadFile(file)
+		data, err = readfile.Read(file)
 		text = string(data)
 	} else {
 		home := "HOME"
@@ -522,7 +527,7 @@ func bazelVersionSelector(projectDir, home string, lookupEnv func(string) (strin
 // one bufio.Scanner line, without its "\n" or a "\r" before it and not
 // trimmed otherwise, an error past the scanner's 64 KiB.
 func firstLine(file string) (string, error) {
-	f, err := os.Open(file)
+	f, err := readfile.Open(file)
 	if err != nil {
 		return "", fmt.Errorf("could not read %s: %v", file, err)
 	}
@@ -574,7 +579,7 @@ func bazeliskConfig(projectDir, home string, lookupEnv func(string) (string, boo
 // = are skipped. A missing file has no values.
 func readBazeliskrc(file string) (map[string]string, error) {
 	values := map[string]string{}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, fs.ErrNotExist) {
 		return values, nil
 	}
@@ -712,6 +717,9 @@ type bazelrcLine struct {
 	command, config string
 	args            []string
 	file            string
+	// project is set for a line of the workspace's own files, and of those
+	// they import.
+	project bool
 }
 
 // maxBazelrcFiles and maxBazelrcBytes cap the rc files jvmup reads, imports
@@ -757,8 +765,8 @@ func readBazelrc(files []string, workspace, version string) *bazelrc {
 	rc := &bazelrc{platform: bazelPlatform(runtime.GOOS), version: version}
 	var stack []string
 	count, size := 0, 0
-	var read func(file string, optional bool)
-	read = func(file string, optional bool) {
+	var read func(file string, optional, project bool)
+	read = func(file string, optional, project bool) {
 		if rc.stop != "" {
 			return
 		}
@@ -782,6 +790,7 @@ func readBazelrc(files []string, workspace, version string) *bazelrc {
 			return
 		}
 		size += len(data)
+		project = project || inFolder(workspace, file)
 		stack = append(stack, file)
 		defer func() { stack = stack[:len(stack)-1] }()
 		for _, words := range bazelrcWords(data) {
@@ -798,7 +807,7 @@ func readBazelrc(files []string, workspace, version string) *bazelrc {
 				// does not define corp (rc_file.cc).
 				if len(words) > 1 {
 					cmd, config, _ := strings.Cut(command, ":")
-					rc.lines = append(rc.lines, bazelrcLine{command: cmd, config: config, args: words[1:], file: file})
+					rc.lines = append(rc.lines, bazelrcLine{command: cmd, config: config, args: words[1:], file: file, project: project})
 				}
 				continue
 			}
@@ -843,11 +852,11 @@ func readBazelrc(files []string, workspace, version string) *bazelrc {
 					continue
 				}
 			}
-			read(path, command != "import")
+			read(path, command != "import", project)
 		}
 	}
 	for _, f := range files {
-		read(filepath.Clean(f), true)
+		read(filepath.Clean(f), true, false)
 	}
 	return rc
 }
@@ -886,7 +895,7 @@ func bazelHasConditionalImport(version string) bool {
 
 // readFileLimit reads file, or fails with errTooLarge past limit bytes.
 func readFileLimit(file string, limit int) ([]byte, error) {
-	f, err := os.Open(file)
+	f, err := readfile.Open(file)
 	if err != nil {
 		return nil, err
 	}
@@ -1571,7 +1580,7 @@ func (s *settings) bazelProxies(opts Options, home string) error {
 			allowBasicTunnelling(props, "coursier")
 		}
 	} else {
-		cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv("bazel", opts.ProjectDir, home, b.coursierGetenv))
+		cli := s.scalaCliConfig("bazel", opts.ProjectDir, home, b.coursierGetenv)
 		notes, err := coursierProxySetup(props, home, opts.ProjectDir, b.lookupEnv, cli)
 		if err != nil {
 			return fmt.Errorf("%s stops when it starts: %w", setupToolName("bazel"), err)

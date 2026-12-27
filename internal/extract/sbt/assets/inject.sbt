@@ -15,7 +15,7 @@ Compile / sourceGenerators += Def.task {
   def obj(fields: Seq[(String, String)]): String = fields.map { case (k, v) => q(k) + ":" + v }.mkString("{", ",", "}")
   val sv = scalaVersion.value
   val sbv = scalaBinaryVersion.value
-  val deps = libraryDependencies.value.map { m =>
+  def module(m: ModuleID): String = {
     val physical =
       try CrossVersion(m.crossVersion, sv, sbv).map(f => f(m.name)).getOrElse(m.name)
       catch { case _: Throwable => m.name }
@@ -29,6 +29,10 @@ Compile / sourceGenerators += Def.task {
       "attributes" -> obj(m.extraAttributes.toSeq.map { case (k, v) => (k, q(v)) })
     ))
   }
+  val deps = libraryDependencies.value.map(module)
+  // As JvmupJson.overrides: sbt adds scripted-plugin itself.
+  val overrides = dependencyOverrides.value.toSeq
+    .filterNot(m => m.organization == "org.scala-sbt" && m.name == "scripted-plugin").map(module)
   val ivyStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)"
   // As sbt's fullResolvers: sbt.override.build.repos=true replaces the
   // build's resolvers with the repositories file.
@@ -46,6 +50,20 @@ Compile / sourceGenerators += Def.task {
       }
     case _ => Nil
   }
+  // As JvmupJson.unsearched.
+  def iBiblio(c: Class[_]): Boolean =
+    c != null && (c.getName == "org.apache.ivy.plugins.resolver.IBiblioResolver" || iBiblio(c.getSuperclass))
+  val unsearched = used.flatMap {
+    case _: MavenRepository => Nil
+    case r: URLRepository =>
+      val ps = r.patterns.ivyPatterns ++ r.patterns.artifactPatterns
+      val searched = !r.patterns.isMavenCompatible && r.patterns.ivyPatterns.headOption.exists(p => p.contains(ivyStyle) && p.indexOf("[organisation]") > 0)
+      if (searched || ps.isEmpty || ps.forall(_.startsWith("file:"))) Nil
+      else Seq((r.name, r.patterns.ivyPatterns.size != 1 || r.patterns.artifactPatterns.size != 1))
+    case r if r.name == "inter-project" || r.getClass.getSimpleName == "FileRepository" => Nil
+    case r: RawRepository => Seq((r.name, !iBiblio(r.resolver.getClass)))
+    case r => Seq((r.name, true))
+  }.map { case (name, ivy) => obj(Seq("name" -> q(name), "ivy" -> ivy.toString)) }
   // The meta-build's own useCoursier (sbt 1.3 to 1.x), looked up by name:
   // sbt 2 has no Ivy. The build's useCoursier does not reach it.
   val bs = buildStructure.value
@@ -61,7 +79,9 @@ Compile / sourceGenerators += Def.task {
     "scalaBinaryVersion" -> q(sbv),
     "sbtBinaryVersion" -> q(sbtBinaryVersion.value),
     "dependencies" -> deps.mkString("[", ",", "]"),
-    "repositories" -> repos.mkString("[", ",", "]")
+    "overrides" -> overrides.mkString("[", ",", "]"),
+    "repositories" -> repos.mkString("[", ",", "]"),
+    "unsearched" -> unsearched.mkString("[", ",", "]")
   ))
   val out = (Compile / sourceManaged).value / "jvmup" / "JvmupMeta.scala"
   // Base64 keeps the generated literal free of any quoting or escape issue.

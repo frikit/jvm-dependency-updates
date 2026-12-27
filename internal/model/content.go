@@ -22,10 +22,7 @@ func fullMatch(pattern, value string) (bool, error) {
 	c, ok := patterns.Load(pattern)
 	if !ok {
 		var v compiled
-		if strings.Contains(pattern, "&&") {
-			// Java reads [a-z&&[^b]] as a class intersection; Go as literal characters.
-			v.err = errors.New("class intersection")
-		} else {
+		if v.err = readDifferently(pattern); v.err == nil {
 			v.re, v.err = regexp.Compile(`\A(?:` + pattern + `)\z`)
 		}
 		c, _ = patterns.LoadOrStore(pattern, v)
@@ -35,6 +32,49 @@ func fullMatch(pattern, value string) (bool, error) {
 		return false, fmt.Errorf("cannot evaluate the regular expression %q", pattern)
 	}
 	return v.re.MatchString(value), nil
+}
+
+// readDifferently returns an error for a Java regular expression that Go's
+// regexp package takes for another one: a class intersection ([a-z&&[^b]]),
+// a class in a class ([a-c[x-z]], and [[:alpha:]], which is that in Java
+// and a POSIX class in Go), and a backslash before a digit (\0141 is one
+// octal escape in Java, of up to three digits in Go; \12 is a back
+// reference in Java). Text in \Q...\E is the same in both.
+func readDifferently(pattern string) error {
+	if strings.Contains(pattern, "&&") {
+		return errors.New("class intersection")
+	}
+	class := -1 // where the content of the class starts, -1 outside
+	for i := 0; i < len(pattern); i++ {
+		switch c := pattern[i]; {
+		case c == '\\':
+			i++
+			switch {
+			case i == len(pattern):
+			case pattern[i] == 'Q':
+				end := strings.Index(pattern[i:], `\E`)
+				if end < 0 {
+					return nil
+				}
+				i += end + 1
+			case pattern[i] >= '0' && pattern[i] <= '9':
+				return errors.New("octal escape or back reference")
+			}
+		case class < 0:
+			if c == '[' {
+				class = i + 1
+				if strings.HasPrefix(pattern[class:], "^") {
+					i, class = i+1, class+1
+				}
+			}
+		case c == '[':
+			return errors.New("class in a class")
+		case c == ']' && i > class:
+			// The first character of a class is itself.
+			class = -1
+		}
+	}
+	return nil
 }
 
 // Matches reports whether the rule matches group:module. A regular

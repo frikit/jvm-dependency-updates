@@ -178,6 +178,7 @@ templates:
 				"mylib@js3": {
 					"org.scala-lang:scala3-library_3:3.7.1 language @28",
 					"org.typelevel:cats-core_sjs1_3:2.13.0 @6",
+					"org.scala-js:scalajs-library_2.13:1.19.0 platform.jsVersion @31",
 				},
 				"mylib-test@jvm213": {
 					"org.scala-lang:scala-library:2.13.18 language @23",
@@ -187,6 +188,7 @@ templates:
 				"mylib-test@js3": {
 					"org.scala-lang:scala3-library_3:3.7.1 language @28",
 					"org.scalameta:munit_sjs1_3:1.0.0 test @11",
+					"org.scala-js:scalajs-library_2.13:1.19.0 platform.jsVersion @31",
 				},
 				"bleep build": {"build.bleep:bleep-core_3:1.0.0-M16 build @1"},
 			},
@@ -229,6 +231,7 @@ projects:
 				"native": {
 					"org.scala-lang:scala3-library_3:3.7.1 language @5",
 					"com.lihaoyi:utest_native0.5_3:0.8.9 @10",
+					"org.scala-native:nativelib_native0.5_3:0.5.8 platform.nativeVersion @8",
 				},
 				"js": {
 					"org.scala-lang:scala3-library_3:3.7.1 language @13",
@@ -313,7 +316,7 @@ func TestRepositories(t *testing.T) {
 projects:
   a: {}
 `, []model.Repository{
-			{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven"},
+			{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven", URLUserinfo: true},
 			{ID: "company", URL: "https://artifactory.example.com/libs-release"},
 			{ID: "https://ivy.example.com/releases", URL: "https://ivy.example.com/releases", Layout: "ivy"},
 			{ID: "https://repo1.maven.org/maven2/", URL: "https://repo1.maven.org/maven2/"},
@@ -323,6 +326,7 @@ projects:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractYAML(t, tc.yaml)
+			extract.MoveUserinfo(p)
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Fatal(got)
 			}
@@ -438,3 +442,37 @@ func TestScalafmtVersion(t *testing.T) {
 }
 
 func noEnv(string) (string, bool) { return "", false }
+
+// Compiler plugins run on the JVM, whatever the project's platform, and
+// come from templates too (#287).
+func TestCompilerPlugins(t *testing.T) {
+	p := extractYAML(t, `$version: 1.0.0-M16
+projects:
+  a:
+    extends: base
+    platform:
+      name: js
+      jsVersion: 1.19.0
+    scala:
+      compilerPlugins: org.example::plain:1.0
+      version: 2.13.16
+templates:
+  base:
+    scala:
+      compilerPlugins:
+        - org.typelevel:::kind-projector:0.13.3
+        - org.example::none
+`)
+	want := []string{
+		"org.scala-lang:scala-library:2.13.16 language @10",
+		"org.example:plain_2.13:1.0 scala.compilerPlugins @9",
+		"org.typelevel:kind-projector_2.13.16:0.13.3 scala.compilerPlugins @15",
+		"org.example:none_2.13: scala.compilerPlugins @16 unchecked(no version)",
+		"org.scala-js:scalajs-library_2.13:1.19.0 platform.jsVersion @7",
+	}
+	for _, m := range p.Modules {
+		if got := render(m); m.Name == "a" && !reflect.DeepEqual(got, want) {
+			t.Errorf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+		}
+	}
+}

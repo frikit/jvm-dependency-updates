@@ -16,6 +16,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -409,7 +410,7 @@ func stops(stop evalStop) string {
 // cd as a command) (#164).
 func unreadConfig(base string) evalResult {
 	var r evalResult
-	data, _ := os.ReadFile(filepath.Join(base, ".mvn", "jvm.config"))
+	data, _ := readfile.Read(filepath.Join(base, ".mvn", "jvm.config"))
 	for _, line := range strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' || r == '\r' }) {
 		line, _, _ = strings.Cut(line, "#")
 		for _, w := range strings.Fields(line) {
@@ -781,7 +782,7 @@ func wrapperMain(script string) bool {
 	if script == "" || script == wrapperLauncher {
 		return false
 	}
-	data, err := os.ReadFile(script)
+	data, err := readfile.Read(script)
 	return err == nil && strings.Contains(string(data), wrapperMainClass)
 }
 
@@ -1473,7 +1474,7 @@ func jvmConfig(dir string, env mavenEnv) (string, bool) {
 		return "", false
 	}
 	base := env.baseDir(dir)
-	data, err := os.ReadFile(filepath.Join(base, ".mvn", "jvm.config"))
+	data, err := readfile.Read(filepath.Join(base, ".mvn", "jvm.config"))
 	if err != nil {
 		return "", false
 	}
@@ -1733,7 +1734,7 @@ func readsMvnDir(mavenVersion string) bool {
 // -s the value " ci.xml". Earlier versions split the whole file at white
 // space, comments too. The arguments then go through Maven's CleanArgument.
 func mavenConfigArgs(file, mavenVersion string) []string {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil || !readsMvnDir(mavenVersion) {
 		return nil
 	}
@@ -1922,7 +1923,7 @@ func wrapperGlobalSettings(dir, runDir, home string, env mavenEnv) string {
 // dir is the wrapper's folder, runDir the folder Maven runs in ("" for
 // dir), home the user's home.
 func wrapperInstallation(dir, runDir, home string, env mavenEnv) string {
-	data, err := os.ReadFile(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties"))
+	data, err := readfile.Read(filepath.Join(dir, ".mvn", "wrapper", "maven-wrapper.properties"))
 	if err != nil {
 		return ""
 	}
@@ -1945,7 +1946,7 @@ func wrapperInstallation(dir, runDir, home string, env mavenEnv) string {
 	// alone (#153, #167, #179).
 	var cmd []byte
 	if env.goos == "windows" {
-		cmd, _ = os.ReadFile(filepath.Join(dir, "mvnw.cmd"))
+		cmd, _ = readfile.Read(filepath.Join(dir, "mvnw.cmd"))
 	}
 	script, jar := wrapperFolders(data, props, env.wrapperGetenv(), cmd)
 	if env.goos == "windows" {

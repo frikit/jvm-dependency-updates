@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -84,21 +85,29 @@ func Write(w io.Writer, r *check.Report, format string, opts Options) error {
 		fmt.Fprintln(&buf)
 	}
 	note := func(label, message string) {
-		if format == "markdown" {
-			message = escape(message)
-		}
 		fmt.Fprintf(&buf, "%s: %s\n", label, message)
 		if format == "markdown" {
 			fmt.Fprintln(&buf)
 		}
 	}
+	line, lines := Visible, Message
+	if format == "markdown" {
+		line, lines = escape, markdownMessage
+	}
+	var exporter []string
 	if r.Project != nil {
 		for _, warning := range r.Project.Warnings {
-			note("Warning", warning)
+			note("Warning", line(warning))
 		}
+		exporter = r.Project.Errors
 	}
 	for _, message := range r.Errors {
-		note("Error", message)
+		// The exporter's may quote the build tool's output.
+		if slices.Contains(exporter, message) {
+			note("Error", lines(message))
+		} else {
+			note("Error", line(message))
+		}
 	}
 	fmt.Fprintf(&buf, "%d outdated", counts.Outdated)
 	if format != "markdown" && distinct < counts.Outdated {
@@ -164,10 +173,12 @@ func summarize(r *check.Report) (summary, int) {
 
 // collapse merges declarations for a module only in the human-readable view.
 func collapse(rows []check.Result) []check.Result {
-	// Result holds a slice, so the map key carries it joined.
+	// Result holds a slice and a pointer, so the map key carries the one
+	// joined and what the other points to.
 	type rowKey struct {
 		row        check.Result
 		incomplete string
+		relocation metadata.Relocation
 	}
 	var merged []check.Result
 	indices := make(map[string]int)
@@ -182,8 +193,13 @@ func collapse(rows []check.Result) []check.Result {
 		if row.Status == "managed" {
 			key.Dependency.ManagedBy = d.ManagedBy
 		}
-		key.FailedRepositories = nil
-		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.FailedRepositories, "\x00")})
+		id := rowKey{incomplete: strings.Join(row.FailedRepositories, "\x00")}
+		if row.Relocation != nil {
+			id.relocation = *row.Relocation
+		}
+		key.FailedRepositories, key.Relocation = nil, nil
+		id.row = key
+		k := fmt.Sprintf("%#v", id)
 		i, ok := indices[k]
 		if !ok {
 			i = len(merged)
@@ -245,29 +261,31 @@ func publicRepos(repos []model.Repository) []model.Repository {
 
 // dependency names a row: its coordinate, plus the Scala versions it belongs
 // to when its module is cross-built and not every Scala version declares it.
-func dependency(r check.Result) string {
-	s := coordinate(r.Dependency)
+// Its values go through show (Visible, escape); the brackets of the scope do
+// not.
+func dependency(r check.Result, show func(string) string) string {
+	s := coordinate(r.Dependency, show)
 	if len(r.ScalaVersions) > 0 {
-		s += " (Scala " + strings.Join(r.ScalaVersions, ", ") + ")"
+		s += " (Scala " + show(strings.Join(r.ScalaVersions, ", ")) + ")"
 	}
 	return s
 }
 
-func coordinate(d model.Dependency) string {
+func coordinate(d model.Dependency, show func(string) string) string {
 	name := d.Name
 	if name == "" {
 		name = d.Artifact
 	}
 	scope := ""
 	if d.Scope != "" {
-		scope = " [" + d.Scope + "]"
+		scope = " [" + show(d.Scope) + "]"
 	}
 	// Gradle plugin markers (<id>:<id>.gradle.plugin) read better as the plugin id.
 	// Either may be marked (MarkCoordinates) on its own.
 	if redact.Shown(d.Artifact) == redact.Shown(d.Group)+".gradle.plugin" {
-		return d.Group + scope
+		return show(d.Group) + scope
 	}
-	return d.Group + ":" + name + scope
+	return show(d.Group+":"+name) + scope
 }
 
 func heading(name string, color bool) string {
@@ -278,7 +296,7 @@ func heading(name string, color bool) string {
 }
 
 func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
-	fmt.Fprintln(b, heading(name, color))
+	fmt.Fprintln(b, heading(Visible(name), color))
 	var libs, plugins, unchecked, missing, managed []check.Result
 	for _, r := range rows {
 		switch {
@@ -312,7 +330,7 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 		fmt.Fprintln(tw, "  Dependency\tCurrent\tOwner")
 		for _, r := range managed {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, r.Dependency.ManagedBy)
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r, Visible), Visible(r.Dependency.Version), Visible(r.Dependency.ManagedBy))
 		}
 		tw.Flush()
 	}
@@ -331,7 +349,7 @@ func textModule(b *bytes.Buffer, name string, rows []check.Result, color bool) {
 		fmt.Fprintln(b, "  "+heading(group.title, color))
 		tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 		for _, r := range group.rows {
-			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r), r.Dependency.Version, withIncomplete(r.Reason, r))
+			fmt.Fprintf(tw, "  %s\t%s\t%s\n", dependency(r, Visible), Visible(r.Dependency.Version), Visible(withIncomplete(r.Reason, r)))
 		}
 		tw.Flush()
 	}
@@ -356,7 +374,7 @@ func arrow(v string) string {
 	if v == "" {
 		return "-"
 	}
-	return "-> " + v
+	return "-> " + Visible(v)
 }
 
 // moved notes the new coordinates next to the version that is a relocation.
@@ -390,21 +408,15 @@ func textRows(b *bytes.Buffer, rows []check.Result) {
 	tw := tabwriter.NewWriter(b, 0, 4, 2, ' ', 0)
 	fmt.Fprintln(tw, "  Dependency\tCurrent\tPatch\tMinor\tMajor")
 	for _, r := range rows {
-		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", dependency(r), r.Dependency.Version,
+		fmt.Fprintf(tw, "  %s\t%s\t%s\t%s\t%s", dependency(r, Visible), Visible(r.Dependency.Version),
 			arrow(offered(r, r.Patch)), arrow(offered(r, r.Minor)), arrow(offered(r, r.Major)))
 		if note := incomplete(r); note != "" {
-			fmt.Fprintf(tw, "\t%s", note)
+			fmt.Fprintf(tw, "\t%s", Visible(note))
 		}
 		fmt.Fprintln(tw)
 	}
 	tw.Flush()
 }
-
-var markdownEscapes = strings.NewReplacer("\\", "\\\\", "|", "\\|", "\r\n", " ", "\n", " ", "\r", " ", "<", "&lt;", ">", "&gt;")
-
-// escape masks the secrets jvmup knows (redact.Values) and escapes s for
-// Markdown. The mask comes first: an escaped secret no longer matches it.
-func escape(s string) string { return markdownEscapes.Replace(redact.Values(s)) }
 
 func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 	fmt.Fprintf(b, "## %s\n\n", escape(name))
@@ -428,7 +440,7 @@ func markdown(b *bytes.Buffer, name string, rows []check.Result) {
 		fmt.Fprintln(b, "| Dependency | Current | Owner |")
 		fmt.Fprintln(b, "| --- | --- | --- |")
 		for _, r := range managed {
-			markdownRow(b, dependency(r), r.Dependency.Version, r.Dependency.ManagedBy)
+			markdownRow(b, dependency(r, escape), r.Dependency.Version, r.Dependency.ManagedBy)
 		}
 	}
 }
@@ -446,11 +458,14 @@ func markdownRows(b *bytes.Buffer, rows []check.Result) {
 		if r.Reason != "" {
 			status += ": " + r.Reason
 		}
-		markdownRow(b, dependency(r), kind, r.Dependency.Version, offered(r, r.Patch), offered(r, r.Minor), offered(r, r.Major), withIncomplete(status, r))
+		markdownRow(b, dependency(r, escape), kind, r.Dependency.Version, offered(r, r.Patch), offered(r, r.Minor), offered(r, r.Major), withIncomplete(status, r))
 	}
 }
 
-func markdownRow(b *bytes.Buffer, cells ...string) {
+// markdownRow writes the row of a dependency, which is escaped already, and
+// the other cells.
+func markdownRow(b *bytes.Buffer, dependency string, cells ...string) {
+	fmt.Fprint(b, "| ", dependency, " ")
 	for _, cell := range cells {
 		fmt.Fprint(b, "| ")
 		if cell != "" {

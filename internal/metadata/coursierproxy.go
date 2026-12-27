@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -173,7 +174,7 @@ var errEncoding = errors.New("unsupported encoding")
 // name as written (with any prefix), untrimmed, with entities and CDATA
 // decoded.
 func readSetupProxyFile(file string) ([]map[string]string, error) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, err
 	}
@@ -380,7 +381,7 @@ func coursierProxyNoAuth(props map[string]jvmProperty, host, port string) string
 // cannot be read); skip says why jvmup does not use a proxy coursier would
 // (it does not run command: secrets).
 func readScalaCliProxy(file, projectDir string, lookupEnv func(string) (string, bool)) (m map[string]string, skip string, err error) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, "", nil
 	}
@@ -474,7 +475,7 @@ func scalaCliSecret(v, projectDir string, lookupEnv func(string) (string, bool))
 		if !filepath.IsAbs(f) && projectDir != "" {
 			f = filepath.Join(projectDir, f)
 		}
-		data, err := os.ReadFile(f)
+		data, err := readfile.Read(f)
 		if err != nil {
 			return "", errors.New("names a file that cannot be read")
 		}

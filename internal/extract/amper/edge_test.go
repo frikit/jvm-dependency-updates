@@ -1,8 +1,8 @@
 package amper
 
 import (
+	"context"
 	"encoding/json"
-	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/model"
 )
 
 func TestErrorsEdgeCases(t *testing.T) {
@@ -118,7 +119,7 @@ func TestExpandBraces(t *testing.T) {
 		"close}":      {"close}"},
 		"{}":          {""},
 	} {
-		if got := expandBraces(in); !reflect.DeepEqual(got, want) {
+		if got, ok := expandBraces(in); !ok || !reflect.DeepEqual(got, want) {
 			t.Errorf("expandBraces(%q) = %q, want %q", in, got, want)
 		}
 	}
@@ -181,4 +182,11 @@ func FuzzCatalogLibraries(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestTooManyAlternatives(t *testing.T) {
+	dir := write(t, map[string]string{"project.yaml": "modules:\n  - \"" + strings.Repeat("{a,b}", 40) + "\"\n"})
+	if _, err := (Extractor{}).Extract(context.Background(), dir, extract.Options{}); err == nil || !strings.Contains(err.Error(), "project.yaml: line 2: more than 1000 alternatives in a path") {
+		t.Errorf("error %v", err)
+	}
 }

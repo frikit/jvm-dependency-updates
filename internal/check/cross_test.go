@@ -319,3 +319,34 @@ func TestCrossMissingFromIncompleteRepositories(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// The release of a pre-release, which Maven sorts below 1.0-dev, is offered
+// to a cross-built row only when every artifact has it, and wins over later
+// pre-releases of itself.
+func TestCrossReleaseOfPreRelease(t *testing.T) {
+	const notPublished = "newer versions are not published for every Scala version, e.g. 1.0 is not published as com.example:lib_"
+	for _, tc := range []struct {
+		current, main, cross  string
+		pre                   bool
+		status, patch, reason string
+	}{
+		{"1.0-dev", "1.0-dev 1.0", "1.0-dev", false, "unchecked", "", notPublished + "3"},
+		{"1.0-dev", "1.0-dev", "1.0-dev 1.0", false, "unchecked", "", notPublished + "2.13"},
+		{"1.0-dev", "1.0-dev 1.0", "1.0-dev 1.0-dev2", false, "unchecked", "", notPublished + "3"},
+		{"1.0-dev", "1.0-dev 1.0-dev2 1.0", "1.0-dev 1.0-dev2", false, "outdated", "1.0-dev2", ""},
+		{"1.0-dev", "1.0-dev 1.0-dev2 1.0", "1.0-dev 1.0 1.0-dev2", false, "outdated", "1.0", ""},
+		{"1.0", "1.0 1.0-dev2", "1.0", true, "current", "", ""},
+		{"1.0", "1.0 1.0-dev2", "1.0 1.0-dev2", true, "current", "", ""},
+	} {
+		permutations(strings.Fields(tc.main), func(main []string) {
+			m := model.Module{Name: "core", ScalaVersion: "2.13.12", Repositories: repos("central"),
+				Dependencies: []model.Dependency{scalaDep("com.example", "lib", "lib_2.13", tc.current)},
+				CrossBuilds:  []model.CrossBuild{{ScalaVersion: "3.3.1", Dependencies: []model.Dependency{scalaDep("com.example", "lib", "lib_3", tc.current)}}}}
+			r := Run(t.Context(), &model.Project{Modules: []model.Module{m}}, Options{AllowPreRelease: tc.pre,
+				MetadataClient: versions(map[string][]string{"lib_2.13": main, "lib_3": strings.Fields(tc.cross)})}).Results[0]
+			if r.Status != tc.status || r.Patch != tc.patch || r.Latest != tc.patch || r.Reason != tc.reason {
+				t.Errorf("%s in %v and %s: %+v", tc.current, main, tc.cross, r)
+			}
+		})
+	}
+}

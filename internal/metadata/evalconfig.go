@@ -1,7 +1,7 @@
 package metadata
 
 import (
-	"os"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"path/filepath"
 	"strings"
 	"unicode/utf8"
@@ -41,7 +41,7 @@ func (e mavenEnv) evalConfig(dir string) (text string, known, found bool) {
 		return "", true, false
 	}
 	base := projectBaseDir(dir)
-	data, err := os.ReadFile(filepath.Join(base, ".mvn", "jvm.config"))
+	data, err := readfile.Read(filepath.Join(base, ".mvn", "jvm.config"))
 	if err != nil {
 		return "", true, false
 	}

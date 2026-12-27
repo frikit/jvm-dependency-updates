@@ -11,6 +11,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // wrapperModuleName names the module that holds the Gradle wrapper version.
@@ -26,7 +27,7 @@ var distributionName = regexp.MustCompile(`^gradle-([0-9][A-Za-z0-9._+-]*)-(?:bi
 // nil when the build has no wrapper.
 func wrapperModule(root string) (*model.Module, error) {
 	file := filepath.Join(root, "gradle", "wrapper", "gradle-wrapper.properties")
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}

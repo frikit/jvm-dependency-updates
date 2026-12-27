@@ -3,6 +3,7 @@ package starlark
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 // arg parses src, finds the first call to fn and returns its argument.
@@ -269,5 +270,105 @@ func TestDeepNesting(t *testing.T) {
 	f, err := Parse("BUILD", []byte(src))
 	if err != nil || len(f.Calls) != 1 {
 		t.Fatalf("got %v, %v", f, err)
+	}
+}
+
+// A rule called where a statement cannot be evaluated is recorded, and the
+// calls of a plain list are read (#273).
+func TestCallsInExpressions(t *testing.T) {
+	for _, tc := range []struct{ src, calls, skipped string }{
+		{`[r(name = n) for n in ["x", "y"]]`, "", "comprehension: r"},
+		{`x = [r(name = n) for n in NAMES]`, "", "comprehension: r"},
+		{`r(name = "a") if COND else None`, "", "conditional expression: r"},
+		{`COND and r(name = "a")`, "", "unsupported operator and: r"},
+		{`[r(name = "a"), m.r(name = "b")]`, "r m.r", ""},
+		{`(r(name = "a"), [r(name = n) for n in NAMES])`, "r", "comprehension: r r"},
+		{`x = [r(name = "a")]`, "r", ""},
+		{"x = [r(name = 'a')]\ny = x + [s(name = 'b')]\ny += x\n[x[0]]", "r s", ""},
+		{`"text"`, "", ""},
+	} {
+		f, err := Parse("BUILD", []byte(tc.src+"\nlast()\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var calls, skipped []string
+		for _, c := range f.Calls {
+			calls = append(calls, c.Func)
+		}
+		for _, s := range f.Skipped {
+			skipped = append(skipped, s.Reason+": "+strings.Join(s.Calls, " "))
+		}
+		if got, want := strings.Join(calls, " "), strings.TrimSpace(tc.calls+" last"); got != want {
+			t.Errorf("%s: calls %q, want %q", tc.src, got, want)
+		}
+		if got := strings.Join(skipped, "|"); got != tc.skipped {
+			t.Errorf("%s: skipped %q, want %q", tc.src, got, tc.skipped)
+		}
+	}
+}
+
+// A list extended with a call keeps its known items, as with a name (#273).
+func TestAddCall(t *testing.T) {
+	f, err := Parse("BUILD", []byte("f(a = [\"x\"] + select({\"//c\": [\"y\"]}), b = \"x\" + g())\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, _ := f.Calls[0].Arg("a", -1)
+	b, _ := f.Calls[0].Arg("b", -1)
+	if a.Kind != List || len(a.Items) != 1 || a.Unknown != "call of select: select(...)" || b.Kind != String || b.Str != "x${g(...)}" || b.Unknown != "call of g" {
+		t.Errorf("got %+v, %+v", a, b)
+	}
+}
+
+// Values that double with each line stop growing, and the rest of the file
+// is read (#284).
+func TestGrowth(t *testing.T) {
+	for _, line := range []string{
+		"a = a + a", "a += a", "a = [a, a]", "a = (a, a)", "a = {'x': a, 'y': a}", "a = f(a, x = a)",
+		"a = '%s%s' % (a, a)", "a = '{}{}'.format(a, a)", "a = a.join([a, a, a])",
+		"d = d | {len(d): 1}", "d = {**d, **d}", "l = l + l", "l = [l, l]", "l = '%s' % l + '%s' % l",
+	} {
+		src := "a = 'xxxxxxxxxxxxxxxx'\nd = {'k': 1, 'l': 2}\nl = ['x', 'y']\nok = 'fine'\n" + strings.Repeat(line+"\n", 200) + "last(v = 'read')\n"
+		start := time.Now()
+		f, err := Parse("BUILD", []byte(src))
+		if err != nil {
+			t.Fatal(line, err)
+		}
+		if took := time.Since(start); took > 20*time.Second {
+			t.Errorf("%s took %v", line, took)
+		}
+		c := f.Calls[len(f.Calls)-1]
+		if v, _ := c.Arg("v", -1); c.Func != "last" || v.Str != "read" {
+			t.Errorf("%s: last call %+v", line, c)
+		}
+	}
+	// An element of a large value takes nothing of the rest along.
+	table := "v = {" + strings.Repeat("'other': '1', ", 5000) + "'lib': '2.0'}\n" + strings.Repeat("f(version = v['lib'])\n", 5000)
+	if f, err := Parse("BUILD", []byte(table)); err != nil {
+		t.Error(err)
+	} else if v, _ := f.Calls[4999].Arg("version", -1); v.Str != "2.0" {
+		t.Errorf("version %+v", v)
+	}
+	// Elements that are lists themselves count: without that, the last line
+	// walks a value of 10^10 entries.
+	nested := "a = [['s']]\n" + strings.Repeat("a = [["+strings.Repeat("a[0], ", 10)+"]]\n", 10)
+	start := time.Now()
+	f, err := Parse("BUILD", []byte(nested+"f(x = a)\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.Calls[0].Arg("x", -1); v.Unknown != tooLarge {
+		t.Error("a list of lists has no limit")
+	}
+	if d := time.Since(start); d > 30*time.Second {
+		t.Errorf("took %v", d)
+	}
+	// Values of the size builds have are not affected.
+	src := "l = [" + strings.Repeat("'com.example:lib:1.0',", 3000) + "]\n" + strings.Repeat("f(deps = l + ['x'])\n", 100)
+	if f, err = Parse("BUILD", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+	if v, _ := f.Calls[99].Arg("deps", -1); len(v.Items) != 3001 || v.Unknown != "" {
+		t.Errorf("%d items, unknown %q", len(v.Items), v.Unknown)
 	}
 }

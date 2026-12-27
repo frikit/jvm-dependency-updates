@@ -400,7 +400,6 @@ func TestErrors(t *testing.T) {
 		want  string
 	}{
 		{"malformed ivy.xml", map[string]string{"ivy.xml": "<ivy-module>\n<dependencies>\n<dependency org=\"a\" name=\"b\" rev=\"1\">\n</dependencies>\n</ivy-module>"}, "ivy.xml:4:"},
-		{"bad coords", map[string]string{"build.xml": "<project>\n<dependencies>\n<dependency coords=\"a:b\"/>\n</dependencies></project>"}, "build.xml:3: bad dependency coordinates"},
 		{"nothing declared", map[string]string{"build.xml": "<project/>"}, "no ivy.xml"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -33,9 +33,15 @@ func Parse(text string) []Entry {
 		// A line ending in an odd number of backslashes continues on the next
 		// one, without that line's leading white space. At the end of the
 		// text the backslash is dropped.
-		for continued(line) && i+1 < len(lines) {
-			i++
-			line = line[:len(line)-1] + strings.TrimLeft(lines[i], " \t\f")
+		if continued(line) && i+1 < len(lines) {
+			var b strings.Builder
+			for continued(line) && i+1 < len(lines) {
+				i++
+				b.WriteString(line[:len(line)-1])
+				line = strings.TrimLeft(lines[i], " \t\f")
+			}
+			b.WriteString(line)
+			line = b.String()
 		}
 		if continued(line) {
 			line = line[:len(line)-1]

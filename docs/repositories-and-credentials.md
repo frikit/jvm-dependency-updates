@@ -10,7 +10,18 @@ implicit defaults that the exporter adds:
 | sbt | `resolvers` / `fullResolvers` (Central by default) | the meta-build's resolvers, including Ivy-layout ones |
 | Mill | each module's `repositoriesTask`, as Mill resolves it: coursier's defaults, `repositories` and repositories added in code (local Ivy repositories such as `ivy2Local` are left out) | the meta-build's: its `repositories` (the `//\| repositories:` header) and coursier's defaults |
 | Maven | `<repositories>` from the effective POM (Central by default) | `<pluginRepositories>` |
-| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies are looked up only when `buildscript.repositories` are the same repositories, and are unchecked otherwise |
+| Gradle | `repositories {}` of each project, or `dependencyResolutionManagement.repositories` in settings | `pluginManagement.repositories` (Gradle Plugin Portal by default). `buildscript { classpath }` dependencies: the project's `buildscript.repositories`, to which Gradle adds the plugin repositories (those of `pluginManagement`, or the Portal) when a `plugins {}` block applies a plugin |
+
+Gradle Ivy repositories (`ivy { }`) and sbt resolvers that are neither Maven
+repositories nor in sbt's own Ivy layout (`Resolver.url` with other patterns,
+`Resolver.sftp`) are not searched. A dependency that the other repositories
+lack is then **unchecked**, not missing, and the reason names the repository:
+`missing from declared repositories; Gradle also resolves from Ivy repository
+corp, which jvmup does not search`. A Gradle one is named only where its
+content filter admits a dependency of the project, and an sbt one only where
+sbt asks it: with coursier, sbt ignores `sftp`, `ssh` and chained resolvers.
+Local ones (`flatDir`, `Resolver.file`, a `file:` URL) are left out without a
+word.
 
 Gradle content filters (`content { includeGroup(...) }`, `mavenContent {
 releasesOnly() }`, `exclusiveContent { }`) are exported with each repository
@@ -23,7 +34,9 @@ version rules (`includeVersion`, `excludeVersionByRegex`, ...) for the modules
 they name, and `onlyForConfigurations`, `notForConfigurations` or
 `onlyForAttribute` for every module the repository admits. A regular
 expression that Go's `regexp` cannot read the way Java does (lookaround,
-class intersection) does the same. A dependency no repository admits is
+class intersection, a class in a class such as `[a-c[x-z]]` or
+`[[:alpha:]]`, octal escapes, back references) does the same. A dependency
+no repository admits is
 unchecked ("excluded from every declared repository by content filters").
 
 A coordinate is never sent to a repository the build does not use. If no
@@ -42,15 +55,16 @@ Run `jvmup export` to see exactly which repositories each module uses.
 ## Credentials
 
 For each repository, credentials are looked up in this order; a later source
-overrides an earlier one, but source 2 never replaces a login that the build
-tool reads itself:
+overrides an earlier one, but source 2, and source 4 for a build tool that
+does not read `settings.xml`, never replace a login that the build tool reads
+itself:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
 | 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | builds that resolve with coursier (Mill, scala-cli, bleep, Pants, Bazel's coursier resolver) and models of other tools jvmup does not know |
-| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
+| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | Maven, the Clojure CLI, JBang, Kotlin scripts and Ant, which read the file, but not the repositories Ivy reads in Ant and Groovy Grape; every other build only [within limits](#servers-other-tools) |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
@@ -369,7 +383,8 @@ server; the versions from the bytecode of coursier 2.1.0-M7 and
 (observed with sbt 1.9.9); sbt-scalafmt's scalafmt-dynamic reads them. The
 file is the one of [scala-cli's mirrors](#coursier-mirrors) (for Pants,
 the `-Dscala-cli.config` of `[coursier].jvm_options` or the default file,
-never `SCALA_CLI_CONFIG`), a JSON document such as:
+never `SCALA_CLI_CONFIG`), but not one that [a file of the project
+names](#project-scala-cli-config), a JSON document such as:
 
 ```json
 {"repositories": {"credentials": [
@@ -523,11 +538,43 @@ Wagon waits for that 401 anew for each file, and so does Maven
 [Maven's retries](#maven)). In two cases jvmup sends them with the first
 request although Maven waits for the 401: when it does not know the version
 of Maven, and for 4.0.0-alpha-1 and alpha-2. Only the tool's own
-credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
-other sources the tool never reads go with the first request. For a
+credentials wait: `JVMUP_REPO_<ID>_*` and an sbt credentials file, which
+the tool never reads, go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
 `JVMUP_REPO_<ID>_PASSWORD`: jvmup sends them as Basic authentication with
 the first request.
+
+<a id="servers-other-tools"></a>**Build tools that do not read `settings.xml`.**
+Only Maven, the Clojure CLI, JBang, Kotlin scripts and the Maven Resolver Ant
+Tasks send a server's login themselves. For every other build tool (sbt, Mill,
+Gradle, scala-cli, bleep, Pants, Bazel, Leiningen, Amper, JeKa, bld, Buck2 and
+Please), and for a model of a tool jvmup does not know, only jvmup matches the
+server's `<id>` to the repository, whose URL the build chooses. So the whole
+login, `<httpHeaders>` included, is held back (from 0.64.0; earlier versions
+sent it with the first request):
+
+* It goes only after a 401 that asks for Basic authentication; a server with
+  headers and no username answers any 401. A 403 or 404 gets nothing.
+* It never goes over plain `http://`, except to this machine (`localhost`,
+  `127.0.0.1`, `::1`), also when the settings declare that URL.
+* It goes only to the origins (scheme, host and port) that the settings
+  declare for the ID, by the rule of [credentials bound to
+  origins](#credentials-bound-to-origins): those of the mirrors with that ID,
+  of the repositories of the active profiles, and the server's
+  `<repositoryOrigins>`. `central` is bound to Maven Central
+  (`https://repo.maven.apache.org`) unless the settings declare another. For
+  an ID with no origin the login goes, and the report warns.
+  `maven.repository.credentialScope` counts only in an active profile of the
+  settings, not in a file of the project.
+* It never replaces a login that the build tool has itself: the user and
+  password in the repository's URL when the tool sends them, coursier's entry
+  for the URL, a `~/.netrc` entry that Bazel's resolver reads, sbt's own.
+
+When it is held back, the error of the lookup (401, 403), or a warning when the
+repository answers only 404, says why. `JVMUP_REPO_<ID>_USERNAME` and
+`_PASSWORD` name the repository on purpose: together they go with the first
+request, over `http://` too, without anything of the server; one of them alone
+completes the server's login, which waits as above.
 
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
@@ -1166,8 +1213,9 @@ as Maven sends it, and a 401 or 403 names the variable (earlier jvmup
 versions ignored the whole server entry). An undefined variable in a
 header name still makes jvmup ignore the entry, as for a username: Maven
 would send that name as written, which is not a valid HTTP header name.
-Headers are read from Maven's effective settings and from the files, and
-like the username and password they apply to every build.
+Headers are read from Maven's effective settings and from the files. For a
+build tool that does not read `settings.xml` they wait like the username and
+password (see [above](#servers-other-tools)).
 
 Wagon's legacy `<configuration><httpConfiguration>` headers, those of
 `<all>` and of `<get>` requests, are sent too when Maven reaches
@@ -1204,7 +1252,7 @@ one.
 </server>
 ```
 
-**Credentials bound to origins (Maven 3.10 and 4).** Maven 3.10 sends a server's
+<a id="credentials-bound-to-origins"></a>**Credentials bound to origins (Maven 3.10 and 4).** Maven 3.10 sends a server's
 username and password only to the origins (scheme, host and port) declared
 for its ID: those of the mirrors with that ID, of the repositories and
 plugin repositories of the settings profiles that `<activeProfiles>` names
@@ -1290,7 +1338,9 @@ The export does not say whether a repository declares
 `<name>Username` / `<name>Password` whenever both exist.
 
 Gradle properties override a `settings.xml` server with the same ID, because
-they are what Gradle itself sends; `JVMUP_REPO_*` overrides both.
+they are what Gradle itself sends; `JVMUP_REPO_*` overrides both. Gradle does
+not read `settings.xml`, so such a server's login waits (see
+[above](#servers-other-tools)).
 
 **Credentials set in the build script** (`credentials { username =
 providers.gradleProperty("artifactoryUser").get() }`, or from
@@ -1480,8 +1530,9 @@ nothing:
   another port. When declarations with the same name and URL get different
   credentials, none is used, and the export warns, naming the repository:
   give it a name of its own.
-  A `buildscript` repository's credentials apply to the plugin repository
-  with the same URL.
+  A `buildscript` classpath whose repositories have the same URLs and
+  filters as the plugin repositories is looked up in those, with the
+  `buildscript` repositories' credentials.
 
 **sbt** reports `allCredentials` (sbt 1.3 and later), which is what sbt's
 own `update` sends: the `credentials` of `ThisBuild`, the root project and
@@ -2293,6 +2344,11 @@ A 401 or 403 says what happened, never the secret:
 * credentials were sent: `(credentials from settings.xml server corp were
   rejected)` (403: `have no access`), naming the source, and whether the
   tool sends some of their characters as `?`;
+* they were not sent to the host that refused, which a redirect of the
+  repository led to: `(credentials from JVMUP_REPO_CORP_PASSWORD not sent: the
+  401 came from other.example after a redirect, and jvmup sends a repository's
+  credentials only to the repository)`; they may well be right (from 0.64.0;
+  earlier versions said `were rejected`);
 * none were found: the `JVMUP_REPO_*` names to set, and any source that
   was skipped (`settings.xml server corp ignored: ${env.REPO_TOKEN} is not
   defined`, `COURSIER_CREDENTIALS ignored: entry 2 is not "host
@@ -2615,8 +2671,7 @@ URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. The model never carries the userinfo
 of a repository URL either, whichever build tool it comes from (sbt,
 Gradle and Maven models used to keep it, and `jvmup export` printed it):
-one rule (but for the readers of bleep, Pants, Amper, bld, Please, Buck2 and
-JeKa files, which drop it; see the table below) takes it out of every
+one rule takes it out of every
 repository and plugin repository URL of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
@@ -2694,9 +2749,10 @@ whose `from` is the URL with its query still stands in for the
 repository, and gets none of the query.
 
 A user and password written into the URL (`https://user:pass@host/m2`) go
-to that repository as the tool sends them, whether jvmup exported the
-build or read a model with the userinfo still in its URLs (observed on the
-wire):
+to that repository as the tool sends them, or not at all, whether jvmup read
+the build or a model with the userinfo still in its URLs (observed on the
+wire, but for the rows that say otherwise). When a repository refuses a request
+without them, the error says that the tool does not send them:
 
 | Tool | Userinfo |
 |---|---|
@@ -2710,7 +2766,10 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
-| bleep, Pants, Amper, bld, Please, Buck2 | not sent: jvmup drops it when it reads the build's files (what these tools do with it was not checked; a model that still has it sends it). Give the login as `JVMUP_REPO_<ID>_*` or in the tool's own credential source |
+| Pants (2.33.2, 2.34.0) | as written, UTF-8, with the first request: Pants hands the URL to coursier (from the source of Pants and coursier 2.1.24) |
+| Please (17.37.1, java-rules 0.4.5) | percent-decoded, UTF-8, with the first request (from the source, and Go's `net/http` observed) |
+| bleep (1.0.0-RC1, 1.0.0-RC2) | not sent, only the login of its own configuration (from the source, with coursier 2.1.26) |
+| Amper (0.10.0), bld (3.0.1), Buck2 (2026-12-26) | not sent (from the source, and the HTTP clients they use observed: the JDK's `HttpClient` and `HttpURLConnection` on JDK 21, hyper 1.13.1) |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI
@@ -2781,15 +2840,15 @@ asks for Digest authentication. A Digest challenge without a `nonce`,
 which they cannot answer, gets Basic (observed with Leiningen 2.13.1,
 Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging server;
 Kotlin scripts use the same maven-resolver transport, from its source).
-Leiningen's `:username` and `:password` and a `settings.xml` server's
-username and password wait for the 401 in the same way, and jvmup holds
+Leiningen's `:username` and `:password` and, for the Clojure CLI and JBang, a
+`settings.xml` server's username and password wait for the 401 in the same way, and jvmup holds
 them back as the tools do: they go after a 401 that asks for Basic
 authentication, not to one that offers Digest too, and not after a 403,
 a 404 or a 401 without a challenge; a `settings.xml` server's
 `<httpHeaders>` go with the first request (observed with Leiningen
 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
-server). `JVMUP_REPO_<ID>_*`, an sbt credentials file and the other
-sources the tool never reads still go with the first request, also to a
+server). `JVMUP_REPO_<ID>_*` and an sbt credentials file, which the tool
+never reads, still go with the first request, also to a
 repository that offers Digest.
 Once a 401 was answered, the Clojure CLI and JBang send the credentials
 at once with each later request to that repository, other files and
@@ -3082,8 +3141,10 @@ its own when that is 6 characters or more.
 
 The build definition is, for sbt, the `.sbt` files of the
 build and of its subprojects' folders (`core/build.sbt`), `project/` and
-the global settings and plugins (`~/.sbt/1.0`, `~/.sbt/2`, or
-`sbt.global.base`); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
+the global settings and plugins (`sbt.global.base`, or `~/.sbt/1.0` for
+sbt 1 and, for sbt 2, the folder `2` in `SBT_CONFIG_HOME`, in `sbt` of
+`XDG_CONFIG_HOME` (`LOCALAPPDATA` on Windows) or in `~/.config/sbt`, the
+first that is set); for Gradle, its `.gradle` and `.kts` files, `buildSrc`,
 the builds that its settings scripts include by a literal path
 (`includeBuild("build-logic")`, also nested ones), with all the `.kt`,
 `.groovy` and `.java` sources of an included build such as its convention
@@ -3123,15 +3184,25 @@ jvmup: sbt failed before it reported the repository credentials it resolved; its
 A secret the build reads another way (a name it builds at run time, a file
 it reads, a plugin that reads the environment) may still show then (seen
 with sbt 1.9.9 and 2.1.1 and Gradle 9.9.4). Each is masked as written,
-percent-encoded (upper- or lower-case hex)
+percent-encoded (upper- or lower-case hex; as a query, a path or a URL's user
+information, and with every reserved character escaped, a space as `%20` or
+`+`, as Java's `URLEncoder` writes it too)
 and percent-decoded (a query value with `+` as a space too),
-escaped as JSON, in base64, and as the Basic authentication of its user
+escaped as JSON or as XML, in base64, and as the Basic authentication of its user
 (of `token:` for a token given as the user alone) in each charset a build tool sends it in (UTF-8; ISO-8859-1, as Maven 3.9
 and later and Ivy send it, with `?` for a character above U+00FF, and as
 Gradle does, with `?` for U+0080 to U+009F too; and US-ASCII with `?` for
 every other character), and a value on several lines by each of its lines. A value shorter than 6
-bytes is left alone, since it would mask ordinary words, and so is a
-`${...}` placeholder.
+bytes is left alone, since it would mask ordinary words, but the Basic
+authentication made from it is masked; a `${...}` placeholder is left alone
+too.
+
+In the path of a URL, the value of a session or credential parameter
+(`/;jsessionid=...`, `;token=...` and the other names masked in a query) is
+`***` in messages and in the report's repository URLs. A model that
+`jvmup export` writes keeps it, as part of the URL that the lookups ask. For
+a repository whose ID is its URL, the names of `JVMUP_REPO_<ID>_*` leave the
+value out (`..._JSESSIONID__USERNAME`).
 
 ## Mirrors
 
@@ -3166,9 +3237,13 @@ never mirrored. `${env.NAME}` and `${user.home}` are expanded in a mirror's
 lookup with an error; the mirrored repository is not used in its place.
 
 **Maven's rule** (repository ID). `mirrorOf` supports an exact ID, `*`,
-`external:*` (anything that is not `file:` or localhost) and `!id`
-exclusions, with comma-separated lists. An exact ID match wins over a
-wildcard.
+`external:*` (anything that is not `file:` or localhost), `external:http:*`
+(of these, only `http://`) and `!id` exclusions, with comma-separated lists.
+An exact ID match wins over a wildcard. A mirror whose `mirrorOfLayouts`
+leaves out `default` is not used. A repository whose mirror is `blocked`
+fails with an error, as in Maven 3.8.1 and later, whose own settings block
+external `http://` repositories so (JBang and the Clojure CLI refuse it too, Ant's
+Resolver tasks do not).
 
 **coursier's rule** (sbt, scala-cli, bleep). coursier repositories have no
 ID, so `mirrorOf` names a repository by its root URL
@@ -3253,6 +3328,19 @@ the default file, never `SCALA_CLI_CONFIG` (see [coursier's proxy setup](#coursi
 | macOS | `~/Library/Application Support/ScalaCli/secrets/config.json` |
 | Windows | `%LOCALAPPDATA%\ScalaCli\data\secrets\config.json` |
 
+<a id="project-scala-cli-config"></a>Only your own environment, home folder
+and system files may name the file. When a file of the project names one
+(`-Dscala-cli.config` in `.scala-jvmopts`; the same in `[coursier].jvm_options`
+of `pants.toml` or the project's `.pants.rc`; `--repo_env` or `--action_env` in
+the project's `.bazelrc` or a file it imports, also through `COURSIER_OPTS`,
+the `JAVA_*` variables or `XDG_DATA_HOME`), jvmup does not read it and warns,
+although the build tool would: the file may hold logins, which may come from
+your files and variables, and proxies, and jvmup reads these builds without
+running them. To use it, name it yourself: `SCALA_CLI_CONFIG` for scala-cli,
+`common --repo_env=SCALA_CLI_CONFIG=...` in `~/.bazelrc` for Bazel,
+`~/.pants.rc` or `PANTS_COURSIER_JVM_OPTIONS` for Pants (from 0.64.0; earlier
+versions read it). Mill, which jvmup runs, keeps its `.mill-jvm-opts`.
+
 Each entry is `<to>=<from1>;<from2>`, a `maven` mirror (an exact root, or
 `*` for every Maven repository) unless it starts with `tree:`; `maven:` may
 be written. Note the order: the mirror comes first.
@@ -3305,8 +3393,10 @@ With a proxy it can use, jvmup takes the one the build tool would:
   its effective settings). As in Maven, an https repository uses the first
   `https` proxy, else the first `http` one (`http` is the default
   `protocol`); an http repository uses the first `http` proxy. A proxy whose
-  `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
-  skipped for the next. Its `username` and `password` are sent to the
+  `nonProxyHosts` names the host is skipped for the next. As in Maven, its
+  entries are separated by `|` alone, `*` matches any text and `.` a dot, and
+  the rest is a regular expression; an entry with a space or a line break
+  beside its `|` names no host. Its `username` and `password` are sent to the
   proxy, decrypted if it is encrypted (see [encrypted
   passwords](#4-maven-settingsxml-servers)): by Wagon (Maven 3.8, and
   later with `maven.resolver.transport=wagon`) with every request; by the
@@ -3990,7 +4080,8 @@ run). So `CS_MAVEN_HOME`, `MAVEN_HOME`, `SCALA_CLI_CONFIG`,
 `XDG_*` folders are not used, by coursier or by jvmup: the settings file is
 `~/.m2/settings.xml`, unless `[coursier].jvm_options` sets
 `-Dcs.maven.home` or `-Dmaven.home`; the scala-cli configuration is the
-default one, unless it sets `-Dscala-cli.config`; and the mirror and
+default one, unless it sets `-Dscala-cli.config` ([in a file of your
+own](#project-scala-cli-config)); and the mirror and
 credential files are those of coursier's default config folder, unless it
 sets `-Dcoursier.mirrors`, `-Dcoursier.mirrors.extra` or
 `-Dcoursier.config-dir`.
@@ -4305,7 +4396,9 @@ another module from a stale lock file.
 
 Command-line options are not seen. `-Dscala-cli.config` in
 `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS`, `COURSIER_OPTS` or `_JAVA_OPTIONS`
-names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set.
+names the scala-cli configuration when `SCALA_CLI_CONFIG` is not set; what
+the project's `.bazelrc` sets does [not name
+one](#project-scala-cli-config).
 
 * `https_proxy` (else `HTTPS_PROXY`) sets `https.proxyHost`, its port, user
   and password; `http_proxy` (else `HTTP_PROXY`) the `http.` ones, for
@@ -4479,7 +4572,9 @@ the usual forms (`file:/C:/repo`, `file:///C:/repo`, `file://C:\repo`).
 
 Some repositories do not publish `maven-metadata.xml`. When it is missing,
 `jvmup` reads the directory listing instead and takes the child directories
-whose names start with a digit as versions.
+whose names start with a digit as versions. A repository that shows no
+listings (it answers 400, 401, 403, 405 or 410 for the folder) does not have
+the artifact, as for the build tool, which got a 404 for the metadata.
 
 ## Failing repositories
 

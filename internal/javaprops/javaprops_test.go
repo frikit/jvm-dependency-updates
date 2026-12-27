@@ -2,6 +2,7 @@ package javaprops
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -75,5 +76,14 @@ func TestDecode(t *testing.T) {
 				t.Errorf("UTF8 = %+q, want %+q", got, tc.utf8Want)
 			}
 		})
+	}
+}
+
+// Reading a value continued over many lines takes time linear in them (#284).
+func TestManyContinuedLines(t *testing.T) {
+	const n = 1 << 20
+	m := Map("a=" + strings.Repeat("x\\\n", n) + "y\nb=\\\\\\\n  c\\\n")
+	if len(m["a"]) != n+1 || m["b"] != `\c` {
+		t.Errorf("a has %d characters, b is %q", len(m["a"]), m["b"])
 	}
 }

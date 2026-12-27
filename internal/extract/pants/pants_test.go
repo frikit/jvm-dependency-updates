@@ -422,6 +422,57 @@ func TestJVMOptions(t *testing.T) {
 	}
 }
 
+// A scala-cli configuration that only a file of the project names is left
+// out with a warning; the user's own files and variables may name one (#292).
+func TestScalaCliConfigOfProject(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	const build = "jvm_artifact(name = \"a\", group = \"g\", artifact = \"a\", version = \"1\")\n"
+	const project = "[coursier]\njvm_options = ['-Dscala-cli.config=project.json', '-Dcoursier.mirrors=m']\n"
+	for _, tc := range []struct {
+		name  string
+		files map[string]string
+		home  string
+		env   string
+		want  string
+		warns bool
+	}{
+		{name: "pants.toml", files: map[string]string{"pants.toml": project}, warns: true},
+		{name: ".pants.rc", files: map[string]string{"pants.toml": "", ".pants.rc": project}, warns: true},
+		{name: "~/.pants.rc", files: map[string]string{"pants.toml": ""}, home: "[coursier]\njvm_options = ['-Dscala-cli.config=mine.json']\n", want: "mine.json"},
+		{name: "~/.pants.rc adds", files: map[string]string{"pants.toml": project}, home: "[coursier]\njvm_options.add = ['-Dscala-cli.config=mine.json']\n", want: "mine.json"},
+		{name: "the variable", files: map[string]string{"pants.toml": project}, env: "+['-Dscala-cli.config=mine.json']", want: "mine.json"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			write(t, dir, tc.files)
+			write(t, dir, map[string]string{"BUILD": build})
+			os.Remove(filepath.Join(home, ".pants.rc"))
+			if tc.home != "" {
+				write(t, home, map[string]string{".pants.rc": tc.home})
+			}
+			if tc.env != "" {
+				t.Setenv("PANTS_COURSIER_JVM_OPTIONS", tc.env)
+			}
+			p, err := Extractor{}.Extract(t.Context(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := ""
+			if p.Build != nil {
+				got = p.Build.ProxyProperties["scala-cli.config"]
+			}
+			if got != tc.want {
+				t.Errorf("configuration %q, want %q", got, tc.want)
+			}
+			if warned := strings.Contains(strings.Join(p.Warnings, "\n"), "-Dscala-cli.config names is not read"); warned != tc.warns {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+		})
+	}
+}
+
 // Pants layers pants.toml (or PANTS_CONFIG_FILES), the rc files and the
 // PANTS_* variables (Pants 2.34, src/rust/options): a later source edits
 // the lists of an earlier one; a bare string adds one item.

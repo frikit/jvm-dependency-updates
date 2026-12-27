@@ -5,16 +5,18 @@
 #
 # The Mill exporter loads internal/extract/mill/assets/jvmup-mill.jar into
 # the build with --import, to read the repositories each module resolves
-# with. The jar is compiled from MillRepositories.scala next to it, against
-# Mill 1.0.6 with that Mill's Scala version: Mill keeps plugins binary
-# compatible within 1.x, so it runs on every later Mill 1.x (it was checked
-# on 1.0.0, 1.0.6, 1.3.1, 1.4.1 and 1.4.2). The coursier of Mill 1.0.0 has no
+# with. The jar is compiled by Mill 1.4.2 from MillRepositories.scala next to
+# it, against the libraries of Mill 1.0.6 with that Mill's Scala version:
+# Mill keeps plugins binary compatible within 1.x, so it runs on every later
+# Mill 1.x (it was checked on 1.0.0, 1.0.6, 1.3.1, 1.4.1 and 1.4.2). The
+# coursier of Mill 1.0.0 has no
 # CoursierEnv, which the plugin uses to put back the default repositories;
 # there that part fails and jvmup falls back unless COURSIER_REPOSITORIES
 # is set.
 #
-# The script also records the source's SHA-256 in jvmup-mill.jar.sha256; a
-# unit test fails when the source changed and the jar was not rebuilt.
+# The script also records the SHA-256 of the source and of the jar in
+# jvmup-mill.jar.sha256; a unit test, which the release runs too, fails when
+# one of them changed without the other.
 #
 #   scripts/build-mill-plugin.sh --check
 #
@@ -37,7 +39,8 @@ assets="$root/internal/extract/mill/assets"
 # /private/tmp; --check ignores that prefix.
 work=/tmp/jvmup-mill-plugin-build
 rm -rf "$work"
-mkdir -p "$work"
+# Without -p: fails when another user of the machine made it meanwhile.
+mkdir -m 700 "$work"
 trap 'rm -rf "$work"' EXIT
 
 mkdir -p "$work/plugin/src/jvmup"
@@ -88,10 +91,6 @@ if $check; then
 	exit 0
 fi
 cp "$built" "$assets/jvmup-mill.jar"
-if command -v sha256sum >/dev/null 2>&1; then
-	sum=$(sha256sum "$assets/MillRepositories.scala")
-else
-	sum=$(shasum -a 256 "$assets/MillRepositories.scala")
-fi
-echo "${sum%% *}" > "$assets/jvmup-mill.jar.sha256"
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$@"; else shasum -a 256 "$@"; fi; }
+(cd "$assets" && sha256 MillRepositories.scala jvmup-mill.jar > jvmup-mill.jar.sha256)
 echo "wrote $assets/jvmup-mill.jar"

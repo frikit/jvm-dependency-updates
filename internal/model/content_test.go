@@ -1,6 +1,9 @@
 package model
 
-import "testing"
+import (
+	"strconv"
+	"testing"
+)
 
 func TestContentRules(t *testing.T) {
 	for _, tc := range []struct {
@@ -35,6 +38,37 @@ func TestContentRules(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+// Java 21 answers as want says; "error" where Go's regexp would answer
+// differently, which leaves the module undecided (#289).
+func TestFullMatchAsJava(t *testing.T) {
+	for _, tc := range []struct{ pattern, value, want string }{
+		{`com\.[a-c[x-z]]`, "com.x", "error"},
+		{`[[:alpha:]]`, "b", "error"},
+		{`[^a[b]]`, "c", "error"},
+		{`[]a[b]]`, "a", "error"},
+		{`com\.\0141`, "com.a", "error"},
+		{`(a)\1`, "aa", "error"},
+		{`(a)\12`, "aa2", "error"},
+		{`[a-z&&[^b]]`, "a", "error"},
+		{`[]a]+`, "]a", "true"},
+		{`[^]a]`, "b", "true"},
+		{`[^]a]`, "]", "false"},
+		{`[a\[]`, "[", "true"},
+		{`[a\]b]c[d]`, "]cd", "true"},
+		{`\Qa[b[\0\E[c]`, `a[b[\0c`, "true"},
+		{`\\0`, `\0`, "true"},
+		{`com\.example(\..*)?`, "com.example.lib", "true"},
+	} {
+		got := "error"
+		if ok, err := fullMatch(tc.pattern, tc.value); err == nil {
+			got = strconv.FormatBool(ok)
+		}
+		if got != tc.want {
+			t.Errorf("%s with %q: %s, want %s", tc.pattern, tc.value, got, tc.want)
+		}
 	}
 }
 

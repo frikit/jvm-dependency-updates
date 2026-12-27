@@ -12,6 +12,13 @@ a few mixed forms differently, such as `1.0.0-rc.1` against `1.0-rc1`): `1.0-RC1
 1.0-SNAPSHOT < 1.0 < 1.0-sp`. Only versions of the same physical artifact are
 compared (`cats-core_2.13` and `cats-core_3` are different artifacts).
 
+One thing differs from Maven: a [pre-release](#pre-releases) always comes
+before its release. Maven sorts names it does not know, such as `preview`,
+`eap`, `ea`, `snap` or `dev`, above the release (`4.0.0-preview2 > 4.0.0`).
+`jvmup` puts `dev` below every other pre-release and the other names between
+a milestone and a release candidate; Gradle and coursier, too, have `dev`
+first, and the others before a release candidate.
+
 Maven's order is not transitive for some strings that mix letters into
 numbers (`0a0 < 0 < a`, yet `0a0 > a`; also `1alpha00-a1- < 1 < 1.a-RC`,
 yet `1alpha00-a1- > 1.a-RC`). `jvmup` keeps Maven's answers rather than invent
@@ -34,7 +41,7 @@ three columns:
 
 Versions that share `major.minor.patch` with the current one (for example
 `1.0.0-M10 → 1.0.0`) count as a patch step. A leading `v` (`v1.2.3`) is
-ignored when classifying.
+ignored: `v1.2.4` is newer than `1.2.3`.
 
 ## Pre-releases
 
@@ -47,18 +54,37 @@ A stable version is never offered a pre-release unless you pass
 * `a<n>` / `b<n>` anywhere after the version's first number (`1.0a1`, `3.0.1-b12`);
 * git-describe builds such as `1.2.3-4-gabc1234`.
 
-A current pre-release is offered later pre-releases and its own release
-(`0.11.10-dev → 0.11.10`).
+A current pre-release is offered later pre-releases and its own release; the
+release wins over the pre-releases of itself (`3.0.0-SNAP4 → 3.0.0`, not
+`3.0.0-SNAP13`). With `--pre-release`, a release is never offered a
+pre-release of itself. A git-describe build comes after the release it names,
+so it is not offered that release.
 
 ## Flavours
 
 A trailing qualifier that names a distribution stays put: `32.0.0-jre` only
 moves to `*-jre`, `-android` to `*-android`. Build stamps such as Jetty's
-`v20231009` and git-describe suffixes are not flavours.
+`v20231009`, revision stamps (`rev20230822`), the commit hash of a Jenkins
+plugin (`1429.v7a_1b_efb_a_f7c5`, `1.2-rc123.0a1b2c3d4e5f`) and git-describe suffixes are not flavours,
+and no part of a hash counts as the name of a pre-release.
 
 If the only newer versions are hidden by the flavour rule, the dependency is
 reported as **unchecked** with "newer versions use a different qualifier",
 never as current.
+
+## Google API client libraries
+
+A version of a `google-api-services-*` library names the API, the revision of
+its description and the client: `v3-rev20230822-2.0.0`. `jvmup` offers only
+versions of the same API, as `v2` and `v3` (or `v1` and `beta`) are different
+ones published side by side: on the newest `v2-` version the dependency is
+current, whatever `v3-` has. An update has a later revision or client, and
+neither is older. The columns and pre-releases go by the client version, and
+of several versions in a column the one with the latest revision is shown:
+
+```
+com.google.apis:google-api-services-drive  v3-rev20230822-2.0.0  -> v3-rev20261011-2.0.0  -> v3-rev20261211-2.9.4  -
+```
 
 ## Date-numbered releases
 
@@ -430,9 +456,13 @@ up; update the owner instead. Exporters set `managedBy` to:
 
 * `parent <group:artifact>` (Maven parent POM),
 * `dependencyManagement` (Maven `<dependencyManagement>`, Gradle
-  versionless declarations under a dependency-management plugin),
+  versionless declarations under a dependency-management plugin, Mill
+  dependencies whose version the module's `depManagement` sets),
 * `pluginManagement` (Maven `<pluginManagement>`, for plugins),
-* `bom ...` / `platform ...` (imported BOMs, Gradle platforms),
+* `bom ...` / `platform ...` (imported BOMs, Gradle platforms; a Mill
+  dependency without a version, `mvn"org:name"`, in a module with BOMs; `bom
+  module platform` names a BOM module of the same Mill build, whose rows are
+  what to update),
 * `plugin ...` (a build plugin whose constant sets the version: sbt
   dependencies set from `play.core.PlayVersion`, the modules Play's plugin
   adds, and twirl-api at sbt-twirl's `twirlVersion`, see
@@ -447,8 +477,9 @@ checked and the report points at the declaration.
 ## Dynamic versions
 
 Selectors are reported as **unchecked** ("dynamic version"): ranges
-(`[1.0,2.0)`, `(1.0,]`), trailing `+` (`1.+`, `0.11+`), `latest.release`,
-`latest.integration`, `LATEST`, `RELEASE`.
+(`[1.0,2.0)`, `(1.0,]`, `]1.0,2.0[`), trailing `+` (`1.+`, `0.11+`), `latest.`
+and any status (`latest.release`, `latest.integration`, `latest.milestone`),
+`LATEST`, `RELEASE`.
 
 ## Statuses
 

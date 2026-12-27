@@ -152,6 +152,7 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 	add(raw.Plugins, eff.Plugins, model.KindPlugin, "")
 	add(raw.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
 	add(raw.Extensions, eff.Extensions, model.KindBuildDep, "")
+	add(versioned(raw.Reporting), eff.Reporting, model.KindPlugin, "")
 	for _, p := range raw.Profiles {
 		a := m.activeProfile(p)
 		add(a.Dependencies, eff.Dependencies, model.KindLibrary, "")
@@ -159,8 +160,16 @@ func (m modulePOM) export(local map[coordinate]bool, byGAV map[coordinate]module
 		add(a.imports, nil, model.KindBOM, "")
 		add(a.Plugins, eff.Plugins, model.KindPlugin, "")
 		add(a.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin, "")
+		add(versioned(a.Reporting), eff.Reporting, model.KindPlugin, "")
 	}
 	return module
+}
+
+// versioned returns the <reporting> plugins that give a version. The site
+// plugin takes that of the others from <build> or, failing that, the newest
+// one; the effective POM has none.
+func versioned(reporting []entry) []entry {
+	return slices.DeleteFunc(slices.Clone(reporting), func(e entry) bool { return strings.TrimSpace(e.Version) == "" })
 }
 
 // activeProfile returns the declarations of a profile that are in the
@@ -183,7 +192,8 @@ func (m modulePOM) activeProfile(p profile) (active struct {
 	active.Managed = m.activeEntries(managed, eff.Managed, model.KindLibrary)
 	active.Plugins = m.activeEntries(p.Plugins, eff.Plugins, model.KindPlugin)
 	active.ManagedPlugins = m.activeEntries(p.ManagedPlugins, eff.ManagedPlugins, model.KindPlugin)
-	evidence := len(active.Dependencies)+len(active.Managed)+len(active.Plugins)+len(active.ManagedPlugins) > 0
+	active.Reporting = m.activeEntries(p.Reporting, eff.Reporting, model.KindPlugin)
+	evidence := len(active.Dependencies)+len(active.Managed)+len(active.Plugins)+len(active.ManagedPlugins)+len(active.Reporting) > 0
 	active.imports = m.activeImports(imports, evidence)
 	return active
 }

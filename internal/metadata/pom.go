@@ -15,8 +15,10 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -123,7 +125,7 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 		if err != nil {
 			return nil, err
 		}
-		f, err := os.Open(filepath.Join(root, filepath.Join(parts...)))
+		f, err := readfile.Open(filepath.Join(root, filepath.Join(parts...)))
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
@@ -165,6 +167,64 @@ func (c *Client) readPOM(ctx context.Context, repo model.Repository, parts []str
 	return decodePOM(io.LimitReader(body, 4<<20))
 }
 
+// xmlCharset is a CharsetReader for documents whose names, coordinates and
+// versions are ASCII. encoding/xml refuses what is not UTF-8, so a document
+// that declares another charset is read as ISO-8859-1: right for that one,
+// and for the ASCII part of the others (ISO-8859-15) (#281).
+func xmlCharset(charset string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(charset) {
+	case "utf-8", "utf8":
+		return input, nil
+	case "windows-1252", "cp1252":
+		return &latin1Reader{r: input, windows: true}, nil
+	}
+	return &latin1Reader{r: input}, nil
+}
+
+// knownCharset is xmlCharset for documents of which every character counts:
+// it refuses the charsets xmlCharset does not know.
+func knownCharset(charset string, input io.Reader) (io.Reader, error) {
+	switch strings.ToLower(charset) {
+	case "us-ascii", "ascii", "iso-8859-1", "latin1", "windows-1252", "cp1252", "utf8", "utf-8":
+		return xmlCharset(charset, input)
+	}
+	return nil, fmt.Errorf("unsupported charset %q", charset)
+}
+
+// windows1252 are its characters 0x80 to 0x9f, where it differs from
+// ISO-8859-1; the five it does not define stay control characters.
+var windows1252 = []rune("€\u0081‚ƒ„…†‡ˆ‰Š‹Œ\u008dŽ\u008f\u0090‘’“”•–—˜™š›œ\u009džŸ")
+
+// latin1Reader gives the UTF-8 of an ISO-8859-1 or windows-1252 text.
+type latin1Reader struct {
+	r       io.Reader
+	windows bool
+	in      [2048]byte
+	out     []byte // not read yet
+	err     error
+}
+
+func (l *latin1Reader) Read(p []byte) (int, error) {
+	for len(l.out) == 0 {
+		if l.err != nil {
+			return 0, l.err
+		}
+		var n int
+		n, l.err = l.r.Read(l.in[:])
+		l.out = l.out[:0]
+		for _, b := range l.in[:n] {
+			c := rune(b)
+			if l.windows && 0x80 <= b && b < 0xa0 {
+				c = windows1252[b-0x80]
+			}
+			l.out = utf8.AppendRune(l.out, c)
+		}
+	}
+	n := copy(p, l.out)
+	l.out = l.out[n:]
+	return n, nil
+}
+
 func decodePOM(r io.Reader) (*pomDoc, error) {
 	type gav struct {
 		Group    string `xml:"groupId"`
@@ -190,7 +250,7 @@ func decodePOM(r io.Reader) (*pomDoc, error) {
 		Profiles []xmlProfile `xml:"profiles>profile"`
 	}
 	dec := xml.NewDecoder(r)
-	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) { return input, nil }
+	dec.CharsetReader = xmlCharset
 	// POMs may use entities such as &nbsp; in descriptions.
 	dec.Strict = false
 	if err := dec.Decode(&doc); err != nil {

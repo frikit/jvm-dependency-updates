@@ -25,6 +25,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	jvmversion "github.com/frikit/jvm-dependency-updates/internal/version"
 	"github.com/frikit/jvm-dependency-updates/internal/yamlite"
@@ -49,17 +50,42 @@ func (Extractor) Detect(dir string) bool {
 	return false
 }
 
-// Dependency tasks (Mill 1.x names) and the scope each one gives.
+// Dependency tasks (Mill 1.x names). Not every module has each, nor does
+// every Mill 1.x: annotationProcessorsMvnDeps and mandatoryBomMvnDeps are
+// not in 1.0.6.
 const (
 	depsTask    = "mvnDeps"
 	compileTask = "compileMvnDeps"
 	runTask     = "runMvnDeps"
-	bomTask     = "bomMvnDeps"
+	// What a module type of Mill's adds: the library of a test framework
+	// (munitVersion, jupiterVersion), Groovy (groovyVersion), and others
+	// that have no row (mandatoryRow).
+	mandatoryTask = "mandatoryMvnDeps"
+	bomTask       = "bomMvnDeps"
+	// The BOMs a module type of Mill's adds. Each takes its version from a
+	// member that the build has to set: springBootPlatformVersion,
+	// quarkusPlatformVersion, groovyVersion.
+	frameworkBOMTask = "mandatoryBomMvnDeps"
+	managementTask   = "depManagement"
+	scalacTask       = "scalacPluginMvnDeps"
+	scaladocTask     = "scalaDocPluginMvnDeps" // by default those of scalacTask
+	kotlincTask      = "kotlincPluginMvnDeps"
+	processorsTask   = "annotationProcessorsMvnDeps"
+	kspTask          = "kotlinSymbolProcessors"
 )
 
-var depTasks = []string{depsTask, compileTask, runTask, bomTask}
+// depTasks is the order of their rows.
+var depTasks = []string{depsTask, compileTask, runTask, mandatoryTask, bomTask, frameworkBOMTask, managementTask,
+	scalacTask, scaladocTask, kotlincTask, processorsTask, kspTask}
 
-var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "bom"}
+// scopeOf is the scope each one gives.
+var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", mandatoryTask: "compile", bomTask: "import", frameworkBOMTask: "import",
+	managementTask: "dependencyManagement", scalacTask: "compiler-plugin", scaladocTask: "compiler-plugin", kotlincTask: "compiler-plugin",
+	processorsTask: "annotationProcessor", kspTask: "ksp"}
+
+// inheritedTasks are those whose list a test module takes over from the
+// module it belongs to (JavaTests, ScalaTests, KotlinTests).
+var inheritedTasks = []string{mandatoryTask, frameworkBOMTask, managementTask, scalacTask, scaladocTask, kotlincTask}
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (_ *model.Project, err error) {
 	dir, err = filepath.Abs(dir)
@@ -74,7 +100,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			break
 		}
 	}
+	// Mill would wait for a pipe without end.
+	if err := readfile.Check(buildFile); err != nil {
+		return nil, err
+	}
 	bin := millCommand(dir, opts.Command, runtime.GOOS)
+	if err := extract.OnPath(ctx, dir, bin); err != nil {
+		return nil, fmt.Errorf("mill showNamed: %w", err)
+	}
 	// Mill's output is held for the log until jvmup's plugin, which runs
 	// last, has reported the credentials Mill resolved, then passed on,
 	// redacted, on every way out: the build may print one jvmup does not
@@ -163,7 +196,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			return nil, fmt.Errorf("Mill %s does not read %s (%s); rename it to build.mill", version, name, where)
 		}
 	}
-	runs := &session{}
+	runs := &session{nested: nestedIn(dir)}
 	run := func(args ...string) (map[string]json.RawMessage, error) {
 		stdout, stderr, err := runMill(ctx, dir, bin, log, runs, taskArgs(dir, launched, args...)...)
 		if err != nil {
@@ -199,7 +232,10 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		if err != nil {
 			return nil, err
 		}
-		want := map[string]bool{depsTask: true, compileTask: true, runTask: true, bomTask: true, "scalaVersion": true, "repositories": true, "platformSuffix": true}
+		want := map[string]bool{"scalaVersion": true, "kotlinVersion": true, "repositories": true, "platformSuffix": true}
+		for _, task := range depTasks {
+			want[task] = true
+		}
 		var selected []string
 		for _, path := range paths {
 			// Root-module tasks have no module prefix ("mvnDeps").
@@ -278,20 +314,25 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if metaErr == nil {
 		// Mill 1.x plugins are published for platform mill1 and Scala 3.
 		platform, scalaBin := "mill1", "3"
-		var deps []string
+		var deps []millDep
 		for _, k := range slices.Sorted(maps.Keys(metaValues)) {
 			switch k[strings.LastIndex(k, ".")+1:] {
 			case depsTask:
-				deps = append(deps, depStrings(metaValues[k])...)
+				ds, unread := readDeps(metaValues[k])
+				if deps = append(deps, ds...); unread > 0 {
+					p.Warnings = append(p.Warnings, unreadDeps("the Mill build plugins", unread))
+				}
 			case "repositories":
 				var rs []string
 				_ = json.Unmarshal(metaValues[k], &rs)
 				metaRepos = append(metaRepos, rs...)
 			}
 		}
-		for _, s := range deps {
-			d, ok := parseDep(s)
-			if !ok {
+		for _, d := range deps {
+			if d.unparsed != "" {
+				meta.Dependencies = append(meta.Dependencies, model.Dependency{Artifact: d.unparsed, Kind: model.KindPlugin,
+					UncheckedReason: "unparsed dependency " + d.unparsed})
+				plugins = true
 				continue
 			}
 			md := d.physical(scalaBin, scalaBin, platform)
@@ -372,6 +413,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 			var w []string
 			resolved, w = resolvedModules(&pluginOutput{DefaultsError: out.DefaultsError, Modules: modules})
 			p.Warnings = append(p.Warnings, w...)
+			bomModuleOwners(p.Modules, out.Modules)
 			// Modules the plugin did not list at all (failed ones have a
 			// warning of their own) are named, since nothing else would be.
 			reported := map[string]bool{}
@@ -538,6 +580,33 @@ func optsFlag(dir string) string {
 	return ""
 }
 
+// envBuild is the variable jvmup's Mill plugin and drop-in set for jvmup to
+// the root of the build whose task runs it.
+const envBuild = "JVMUP_MILL_BUILD"
+
+// noBuildLock runs Mill without the lock on its output folder. Every Mill
+// 1.x knows it (hidden in --help; checked with 1.0.0, 1.0.6 and 1.4.2).
+const noBuildLock = "--no-build-lock"
+
+// nestedIn reports whether a task of the build in dir runs jvmup
+// (envBuild). That Mill holds the lock on the output folder until jvmup
+// ends, so a Mill of jvmup's would wait for it for ever; its task is
+// exclusive and only waits, so nothing else writes there meanwhile (#263).
+// Any other run keeps the lock, which protects the build of the user's
+// Mill commands, also one of another build that jvmup checks from a task.
+func nestedIn(dir string) bool {
+	root := os.Getenv(envBuild)
+	if root == "" {
+		return false
+	}
+	a, err := os.Stat(root)
+	if err != nil {
+		return false
+	}
+	b, err := os.Stat(dir)
+	return err == nil && os.SameFile(a, b)
+}
+
 // hostOS is the system jvmup runs on; tests replace it.
 var hostOS = runtime.GOOS
 
@@ -578,6 +647,11 @@ func commasLost(version string) bool {
 	return hostOS == "windows" && version == ""
 }
 
+// maxSelector is the longest selector of exact paths. cmd.exe, which runs
+// mill.bat, takes a command line of 8191 characters, Linux an argument of
+// 128 KiB, and a large build has thousands of paths.
+const maxSelector = 6000
+
 // showSelectors are the selectors of the showNamed runs that show the task
 // paths: one, {a,b} for more than one path, or, when the commas would be
 // lost (commasLost), one for each task name, __.<name>, which selects every
@@ -587,7 +661,8 @@ func commasLost(version string) bool {
 // module of two axes with a comma ("core[2.13,jvm].mvnDeps"), which splits
 // the path in two inside {a,b} ("Parsing exception Position 1:3", Mill
 // 1.0.0 and 1.0.6): there such a cross segment becomes [__], every value
-// of the cross module, which selects the same tasks of each.
+// of the cross module, which selects the same tasks of each. A list longer
+// than maxSelector becomes {__.<name>,__.<name>}.
 // Space-separated selectors do not do: Mill 1.4.1 takes the second for an
 // argument of the first and Mill 1.0 shows only the first, and of
 // "showNamed a + showNamed b" Mill prints only the first's output.
@@ -608,7 +683,20 @@ func showSelectors(paths []string, commasLost bool) []string {
 			// Mill does not read a brace of one path.
 			return selected
 		}
-		return []string{"{" + strings.Join(selected, ",") + "}"}
+		selector := "{" + strings.Join(selected, ",") + "}"
+		if len(selector) > maxSelector {
+			var names []string
+			for _, path := range paths {
+				if name := "__." + taskName(path); !slices.Contains(names, name) {
+					names = append(names, name)
+				}
+			}
+			if len(names) == 1 {
+				return names
+			}
+			selector = "{" + strings.Join(names, ",") + "}"
+		}
+		return []string{selector}
 	}
 	byName := map[string][]string{}
 	var names []string
@@ -683,7 +771,7 @@ func launcherOptions(dir, name string) []string {
 func readLauncherOptions(dir, name string) (opts, unread []string) {
 	read := func(f string) ([]byte, bool) {
 		path := filepath.Join(dir, filepath.FromSlash(f))
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		// Only a file that is there counts, as Mill's launcher asks
 		// Files.exists first: a .config that is a file (ENOTDIR), or a
 		// folder that cannot be searched (EACCES), hides it from Mill too
@@ -780,19 +868,21 @@ func parentModule(name string) string {
 
 func toModules(values map[string]json.RawMessage, buildFile string, warnings []string) ([]model.Module, []string) {
 	type acc struct {
-		scalaVersion string
-		platform     string // Scala.js/Native platform suffix without "_", e.g. sjs1
-		repos        []model.Repository
-		deps         map[string][]string // task -> dep strings
+		scalaVersion  string
+		kotlinVersion string
+		platform      string // Scala.js/Native platform suffix without "_", e.g. sjs1
+		repos         []model.Repository
+		deps          map[string][]millDep // by task
 	}
 	mods := map[string]*acc{}
 	get := func(name string) *acc {
 		if mods[name] == nil {
-			mods[name] = &acc{deps: map[string][]string{}}
+			mods[name] = &acc{deps: map[string][]millDep{}}
 		}
 		return mods[name]
 	}
-	for key, raw := range values {
+	for _, key := range slices.Sorted(maps.Keys(values)) {
+		raw := values[key]
 		mod, task := rootModule, key
 		if i := strings.LastIndex(key, "."); i >= 0 {
 			mod, task = key[:i], key[i+1:]
@@ -801,6 +891,8 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		switch task {
 		case "scalaVersion":
 			_ = json.Unmarshal(raw, &a.scalaVersion)
+		case "kotlinVersion":
+			_ = json.Unmarshal(raw, &a.kotlinVersion)
 		case "platformSuffix":
 			var suffix string
 			if json.Unmarshal(raw, &suffix) == nil {
@@ -813,7 +905,10 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			}
 		default:
 			if _, ok := scopeOf[task]; ok {
-				a.deps[task] = depStrings(raw)
+				deps, unread := readDeps(raw)
+				if a.deps[task] = deps; unread > 0 {
+					warnings = append(warnings, unreadDeps(key, unread))
+				}
 			}
 		}
 	}
@@ -841,35 +936,78 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			Repositories: append([]model.Repository{model.MavenCentral}, a.repos...),
 		}
 		testModule := isTest(n)
+		// The rows without their source, to merge equal ones: the same
+		// dependency with and without a classifier.
+		seen := map[model.Dependency]bool{}
+		add := func(d model.Dependency) {
+			if !seen[d] {
+				seen[d] = true
+				d.Source = &model.Source{File: buildFile}
+				m.Dependencies = append(m.Dependencies, d)
+			}
+		}
+		boms := bomOwner(a.deps, a.scalaVersion, a.platform)
+		// The versions of depManagement, which Mill takes before a BOM's.
+		managed := map[managedKey]string{}
+		for _, d := range a.deps[managementTask] {
+			if md := d.physical(a.scalaVersion, scalaBin, a.platform); d.version != "" {
+				managed[d.managedKey(md)] = d.version
+			}
+		}
+		parent := mods[parentModule(n)]
 		for _, task := range depTasks {
-			for _, s := range a.deps[task] {
-				d, ok := parseDep(s)
-				if !ok {
-					m.Dependencies = append(m.Dependencies, model.Dependency{Artifact: s, UncheckedReason: "unparsed dependency " + s})
+			for _, d := range a.deps[task] {
+				if testModule && parent != nil && slices.Contains(inheritedTasks, task) && slices.Contains(parent.deps[task], d) &&
+					(d.cross == "none" || a.scalaVersion == parent.scalaVersion) {
 					continue
 				}
+				if d.unparsed != "" {
+					add(model.Dependency{Artifact: d.unparsed, UncheckedReason: "unparsed dependency " + d.unparsed})
+					continue
+				}
+				if task == managementTask && d.version == "" {
+					continue // it only sets exclusions
+				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
+				if task == mandatoryTask && (!mandatoryRow(d, a.kotlinVersion, a.deps[scalacTask]) ||
+					slices.ContainsFunc(m.Dependencies, func(o model.Dependency) bool {
+						return o.Group == md.Group && o.Artifact == md.Artifact && o.Version == md.Version
+					})) {
+					continue
+				}
 				md.Scope = scopeOf[task]
 				if testModule && md.Scope == "compile" {
 					md.Scope = "test"
 				}
-				if task == bomTask {
+				if md.Scope == "import" {
 					md.Kind = model.KindBOM
-					md.Scope = "import"
 				}
-				if md.UncheckedReason == "" && md.CrossVersion != "none" && a.scalaVersion == "" {
+				// Mill takes a missing version from the module's depManagement,
+				// then from its BOMs, and without them cannot resolve it
+				// (checked with 1.0.6 and 1.4.2). Annotation processors get the
+				// BOMs only, compiler plugins neither (JavaModule, ScalaModule
+				// and KotlinModule of both).
+				if md.Version == "" {
+					switch task {
+					case depsTask, compileTask, runTask:
+						if v := managed[d.managedKey(md)]; v != "" {
+							md.Version, md.ManagedBy = v, "dependencyManagement"
+						} else {
+							md.ManagedBy = boms
+						}
+					case processorsTask, kspTask:
+						md.ManagedBy = boms
+					}
+				}
+				if (d.cross == "binary" || d.cross == "full") && a.scalaVersion == "" {
 					md.UncheckedReason = "Scala cross-versioned dependency in a module without scalaVersion"
 				}
-				md.Source = &model.Source{File: buildFile}
-				m.Dependencies = append(m.Dependencies, md)
+				add(md)
 			}
 		}
 		// A test module inherits its parent's Scala library; report it only
 		// when the test module's scalaVersion differs.
-		inherited := false
-		if parent := mods[parentModule(n)]; testModule && parent != nil {
-			inherited = parent.scalaVersion == a.scalaVersion
-		}
+		inherited := testModule && parent != nil && parent.scalaVersion == a.scalaVersion
 		if lib, ok := scalaLibrary(a.scalaVersion, m.Dependencies); ok && !inherited {
 			lib.Scope = "compile"
 			if testModule {
@@ -878,11 +1016,104 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 			lib.Source = &model.Source{File: buildFile}
 			m.Dependencies = append([]model.Dependency{lib}, m.Dependencies...)
 		}
+		// So for the Kotlin library, which Mill adds in kotlinVersion. A
+		// Kotlin Multiplatform module has a kotlinVersion but resolves
+		// nothing: its platforms, which take it over, have the row.
+		_, resolves := a.deps[depsTask]
+		inherited = testModule && parent != nil && parent.kotlinVersion == a.kotlinVersion
+		if a.kotlinVersion != "" && resolves && !inherited && !slices.ContainsFunc(m.Dependencies, func(d model.Dependency) bool {
+			return d.Group == "org.jetbrains.kotlin" && d.Artifact == "kotlin-stdlib" && d.Version == a.kotlinVersion
+		}) {
+			lib := model.Dependency{Group: "org.jetbrains.kotlin", Artifact: "kotlin-stdlib", Version: a.kotlinVersion, Kind: model.KindScala,
+				Scope: "compile", Source: &model.Source{File: buildFile}}
+			if testModule {
+				lib.Scope = "test"
+			}
+			m.Dependencies = append([]model.Dependency{lib}, m.Dependencies...)
+		}
 		if len(m.Dependencies) > 0 {
 			out = append(out, m)
 		}
 	}
 	return out, warnings
+}
+
+// mandatoryRow reports whether the entry d of a module's mandatoryMvnDeps
+// has a row: only when the build sets its version and no other row shows
+// it (checked with the source of Mill 1.0.6 and 1.4.2). kotlinVersion is the
+// module's, scalacPlugins its compiler plugins.
+func mandatoryRow(d millDep, kotlinVersion string, scalacPlugins []millDep) bool {
+	if d.unparsed != "" {
+		return true
+	}
+	if d.version == "" {
+		return false // managed by a BOM, such as junit-platform-launcher
+	}
+	switch d.group {
+	case "org.scala-lang":
+		return d.name != "scala-library" && d.name != "scala3-library" // scalaVersion
+	case "org.jetbrains.kotlin":
+		return d.version != kotlinVersion
+	case "org.scala-native":
+		return false // scalaNativeVersion: the compiler plugin's row
+	case "org.scala-js":
+		// scalaJSVersion: the compiler plugin's row, which Scala 3 has not.
+		return d.name == "scalajs-library" &&
+			!slices.ContainsFunc(scalacPlugins, func(p millDep) bool { return p.group == d.group && p.name == "scalajs-compiler" })
+	case "com.github.sbt":
+		return d.name != "junit-interface" // Mill's own version, as the next two
+	case "com.github.sbt.junit":
+		return d.name != "jupiter-interface"
+	case "com.lihaoyi":
+		return d.name != "mill-contrib-testng"
+	}
+	return true
+}
+
+// bomOwner is the owner (model.Dependency.ManagedBy) of a version that a
+// module with the dependency lists deps leaves out: its BOMs, any of which
+// may set it, or "" when it has none.
+func bomOwner(deps map[string][]millDep, scalaVersion, platform string) string {
+	var boms []string
+	for _, task := range []string{bomTask, frameworkBOMTask} {
+		for _, d := range deps[task] {
+			md := d.physical(scalaVersion, scalaBinary(scalaVersion), platform)
+			if name := md.Group + ":" + md.Artifact; d.unparsed == "" && !slices.Contains(boms, name) {
+				boms = append(boms, name)
+			}
+		}
+	}
+	if len(boms) == 0 {
+		return ""
+	}
+	return "bom " + strings.Join(boms, " or ")
+}
+
+// bomModuleOwners adds the BOM modules a module names in bomModuleDeps, as
+// jvmup's plugin reported them, to the owners of the versions it leaves
+// out: "bom module <name>". The BOM module's own rows are what to update.
+// Annotation processors and compiler plugins do not get those versions.
+func bomModuleOwners(modules []model.Module, reported []pluginModule) {
+	names := map[string][]string{}
+	for _, r := range reported {
+		for _, bom := range r.BOMModules {
+			names[cmp.Or(r.Name, rootModule)] = append(names[cmp.Or(r.Name, rootModule)], "module "+cmp.Or(bom, rootModule))
+		}
+	}
+	for _, m := range modules {
+		boms := strings.Join(names[m.Name], " or ")
+		for i := range m.Dependencies {
+			d := &m.Dependencies[i]
+			if boms == "" || d.Version != "" || d.UncheckedReason != "" || !slices.Contains([]string{"compile", "provided", "runtime", "test"}, d.Scope) {
+				continue
+			}
+			if d.ManagedBy == "" {
+				d.ManagedBy = "bom " + boms
+			} else {
+				d.ManagedBy += " or " + boms
+			}
+		}
+	}
 }
 
 // taskRepositories maps the URLs of a repositories task to the model.
@@ -1064,7 +1295,7 @@ func repositoriesTaskOverrides(dir string) []string {
 		if !strings.HasSuffix(name, ".mill") && !(strings.HasPrefix(rel, "mill-build/") && strings.HasSuffix(name, ".scala")) {
 			return nil
 		}
-		if b, err := os.ReadFile(path); err == nil && overridesRepositoriesTask.Match(b) {
+		if b, err := readfile.Read(path); err == nil && overridesRepositoriesTask.Match(b) {
 			files = append(files, rel)
 		}
 		return nil
@@ -1074,59 +1305,102 @@ func repositoriesTaskOverrides(dir string) []string {
 
 var overridesRepositoriesTask = regexp.MustCompile(`\bdef\s+repositoriesTask\b`)
 
-// depStrings accepts the string form of a dependency list that Mill 1.x
-// prints, and keeps the older object form as a fallback so that no other
-// shape silently loses dependencies.
-func depStrings(raw json.RawMessage) []string {
-	var ss []string
-	if json.Unmarshal(raw, &ss) == nil {
-		return ss
+// readDeps reads the list a dependency task prints, each element by its own
+// shape: the string of the dependency (parseDep), or an object for one that
+// has none, such as with .optional(), .withConfiguration(...) or
+// .withDottyCompat(...), and on Mill 1.0 .forceVersion() (Dep.unparse; the
+// same form in Mill 1.0.0, 1.0.6 and 1.4.2). unread counts the elements of
+// another form, or the value itself when it is no list.
+func readDeps(raw json.RawMessage) (deps []millDep, unread int) {
+	var elements []json.RawMessage
+	if json.Unmarshal(raw, &elements) != nil {
+		return nil, 1
 	}
-	// A failed decode leaves an empty string for every object it met.
-	ss = nil
-	var objs []struct {
-		Dep struct {
-			Module struct {
-				Organization string `json:"organization"`
-				Name         string `json:"name"`
-			} `json:"module"`
-			Version string `json:"version"`
-		} `json:"dep"`
-		Cross struct {
-			Type string `json:"$type"`
-		} `json:"cross"`
-	}
-	if json.Unmarshal(raw, &objs) != nil {
-		return nil
-	}
-	for _, o := range objs {
-		sep := ":"
-		switch {
-		case strings.HasSuffix(o.Cross.Type, "Binary"):
-			sep = "::"
-		case strings.HasSuffix(o.Cross.Type, "Full"):
-			sep = ":::"
+	for _, e := range elements {
+		var s string
+		if json.Unmarshal(e, &s) == nil && s != "" {
+			d, ok := parseDep(s)
+			if !ok {
+				d = millDep{unparsed: s}
+			}
+			deps = append(deps, d)
+			continue
 		}
-		ss = append(ss, o.Dep.Module.Organization+sep+o.Dep.Module.Name+":"+o.Dep.Version)
+		type value struct {
+			Value string `json:"value"`
+		}
+		var o struct {
+			Dep struct {
+				Module struct {
+					Organization value `json:"organization"`
+					Name         value `json:"name"`
+				} `json:"module"`
+				Version     *string `json:"versionConstraint"`
+				Publication struct {
+					Type       value `json:"type"`
+					Classifier value `json:"classifier"`
+				} `json:"publication"`
+			} `json:"dep"`
+			Cross struct {
+				Type       string `json:"$type"`
+				Value      string `json:"value"`
+				Platformed bool   `json:"platformed"`
+			} `json:"cross"`
+		}
+		d := millDep{}
+		if json.Unmarshal(e, &o) == nil && o.Dep.Version != nil {
+			d = millDep{group: o.Dep.Module.Organization.Value, name: o.Dep.Module.Name.Value, version: *o.Dep.Version, platform: o.Cross.Platformed,
+				classifier: o.Dep.Publication.Classifier.Value, typ: o.Dep.Publication.Type.Value}
+			switch o.Cross.Type {
+			case "Binary":
+				d.cross = "binary"
+			case "Full":
+				d.cross = "full"
+			case "Constant":
+				d.cross = "none"
+				if d.suffix = o.Cross.Value; d.suffix != "" {
+					d.cross = "constant"
+				}
+			}
+		}
+		if d.group == "" || d.name == "" || d.cross == "" {
+			unread++
+			continue
+		}
+		deps = append(deps, d)
 	}
-	return ss
+	return deps, unread
 }
 
-// millDep is a parsed Mill dependency string such as
-// "org::name:1.0", "org:::name:1.0", "org::name::1.0" or "org:name:1.0;classifier=x".
+// unreadDeps warns of the elements of a task's list that readDeps could not
+// read.
+func unreadDeps(task string, unread int) string {
+	return fmt.Sprintf("could not read %d %s of %s: Mill printed a form jvmup does not know", unread, plural(unread, "dependency", "dependencies"), task)
+}
+
+// millDep is a Mill dependency, read from a string such as
+// "org::name:1.0", "org:::name:1.0", "org::name::1.0", "org:name:" (no
+// version) or "org:name:1.0;classifier=x", or from an object (readDeps).
 type millDep struct {
 	group, name, version string
-	cross                string // none | binary | full
+	cross                string // none | binary | full | constant
+	suffix               string // of cross constant: "_2.13"
 	platform             bool   // "::" before the version
+	classifier, typ      string
+	unparsed             string // the string parseDep could not read
+}
+
+// managedKey is what depManagement manages a version by.
+type managedKey struct{ group, artifact, typ, classifier string }
+
+func (d millDep) managedKey(md model.Dependency) managedKey {
+	return managedKey{md.Group, md.Artifact, cmp.Or(d.typ, "jar"), d.classifier}
 }
 
 func parseDep(s string) (millDep, bool) {
-	s = strings.TrimSpace(s)
-	if i := strings.Index(s, ";"); i >= 0 {
-		s = s[:i]
-	}
+	s, attributes, _ := strings.Cut(strings.TrimSpace(s), ";")
 	parts := strings.Split(s, ":")
-	if len(parts) < 3 || parts[0] == "" {
+	if len(parts) < 2 || parts[0] == "" {
 		return millDep{}, false
 	}
 	d := millDep{group: parts[0], cross: "none"}
@@ -1150,14 +1424,22 @@ func parseDep(s string) (millDep, bool) {
 	}
 	d.name = parts[i]
 	i++
-	if i < len(parts) && parts[i] == "" {
+	// No version: "org:name", which Mill prints as "org:name:".
+	if i < len(parts)-1 && parts[i] == "" {
 		d.platform = true
 		i++
 	}
-	if i >= len(parts) || parts[i] == "" {
-		return millDep{}, false
+	if i < len(parts) {
+		d.version = parts[i]
 	}
-	d.version = parts[i]
+	for _, a := range strings.Split(attributes, ";") {
+		switch k, v, _ := strings.Cut(a, "="); k {
+		case "classifier":
+			d.classifier = v
+		case "type":
+			d.typ = v
+		}
+	}
 	return d, true
 }
 
@@ -1171,6 +1453,8 @@ func (d millDep) physical(scalaVersion, scalaBin, platform string) model.Depende
 		artifact += "_" + scalaBin
 	case "full":
 		artifact += "_" + scalaVersion
+	case "constant":
+		artifact += d.suffix
 	}
 	md := model.Dependency{
 		Group: d.group, Artifact: artifact, Name: d.name, Version: d.version,
@@ -1281,7 +1565,7 @@ func probeMillVersion(ctx context.Context, bin, dir string) string {
 func readMillVersion(dir string) (version, file string) {
 	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
 		path := filepath.Join(dir, f)
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := readfile.Read(path); err == nil {
 			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
 			if v := strings.TrimSpace(first); v != "" {
 				return v, path
@@ -1290,7 +1574,7 @@ func readMillVersion(dir string) (version, file string) {
 		}
 	}
 	if path := filepath.Join(dir, "build.mill.yaml"); exists(path) {
-		if b, err := os.ReadFile(path); err == nil {
+		if b, err := readfile.Read(path); err == nil {
 			for _, line := range strings.Split(string(b), "\n") {
 				if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "mill-version" {
 					if v = headerValue(v); v != "" {
@@ -1303,12 +1587,11 @@ func readMillVersion(dir string) (version, file string) {
 	}
 	for _, f := range buildFiles {
 		path := filepath.Join(dir, f)
-		fh, err := os.Open(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			continue
 		}
-		defer fh.Close()
-		sc := bufio.NewScanner(fh)
+		sc := bufio.NewScanner(bytes.NewReader(data))
 		for sc.Scan() {
 			line := strings.TrimSpace(sc.Text())
 			if !strings.HasPrefix(line, "//|") {
@@ -1342,7 +1625,7 @@ func headerMetaBuild(dir, buildFile, millVersion string) (map[string]json.RawMes
 	if buildFile == "" || exists(filepath.Join(dir, "mill-build")) {
 		return nil, false
 	}
-	data, err := os.ReadFile(buildFile)
+	data, err := readfile.Read(buildFile)
 	if err != nil {
 		return nil, false
 	}

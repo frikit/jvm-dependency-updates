@@ -16,6 +16,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -54,6 +55,10 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	if err != nil {
 		return nil, err
 	}
+	// Gradle would wait for a pipe without end.
+	if err := readfile.CheckIn(root, "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradle.properties"); err != nil {
+		return nil, err
+	}
 	tmp, err := extract.TempDir("jvmup-gradle-")
 	if err != nil {
 		return nil, err
@@ -65,6 +70,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	command, wrapperDir := gradleCommand(root, opts.Command, runtime.GOOS)
+	if err := extract.OnPath(ctx, root, command); err != nil {
+		return nil, fmt.Errorf("gradle export in %s: %w", root, err)
+	}
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
@@ -82,7 +90,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	}
 	defer held.Close()
 	cmd.Stdout, cmd.Stderr = held, held
-	runErr := run(cmd)
+	runErr := run(ctx, cmd)
 	read := registerSecrets(tmp)
 	// Gradle failed, or was stopped, before the init script wrote what it
 	// resolved (the proxy file, which it writes with the credentials, also

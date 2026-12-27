@@ -219,6 +219,8 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 	// retiredSeen collects the retired repositories left out, for one
 	// warning each.
 	retiredSeen := map[string]string{}
+	// used holds the --include patterns that matched a dependency.
+	used := map[string]bool{}
 	var jobs []*lookup
 	var sources [][]*lookup
 	// incomplete holds, per result, its module's RepositoriesIncomplete, or
@@ -258,8 +260,13 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			if d.Name != "" && d.Name != d.Artifact {
 				names = append(names, d.Group+":"+d.Name)
 			}
-			if (len(opts.Include) > 0 && !slices.ContainsFunc(names, func(n string) bool { return matches(opts.Include, n) })) ||
-				slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
+			included := len(opts.Include) == 0
+			for _, pattern := range opts.Include {
+				if slices.ContainsFunc(names, func(n string) bool { return matches([]string{pattern}, n) }) {
+					included, used[pattern] = true, true
+				}
+			}
+			if !included || slices.ContainsFunc(names, func(n string) bool { return matches(opts.Exclude, n) }) {
 				continue
 			}
 			repos, missingFrom := m.Repositories, m.RepositoriesIncomplete
@@ -380,6 +387,13 @@ func Run(ctx context.Context, p *model.Project, opts Options) *Report {
 			crossContents = append(crossContents, crossContent)
 			declared = append(declared, repos)
 			scalaOf = append(scalaOf, row.scala)
+		}
+	}
+	// A check that a mistyped pattern leaves without rows would pass for ever.
+	for _, pattern := range opts.Include {
+		if !used[pattern] {
+			used[pattern] = true
+			p.Warnings = append(p.Warnings, fmt.Sprintf("--include %q matches no dependency of the build; a pattern matches the whole group:artifact, e.g. 'org.typelevel:*'", pattern))
 		}
 	}
 	client := opts.MetadataClient
@@ -761,8 +775,7 @@ func scalaLine(v string) string {
 // supplied r.Latest, if any.
 func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 	d := r.Dependency
-	currentPre := version.IsPreRelease(d.Version)
-	allowPre = allowPre || currentPre
+	allowPre = allowPre || version.IsPreRelease(d.Version)
 	flavour := version.Flavour(d.Version)
 	lockMajor := d.Group == "org.scala-lang" && slices.Contains([]string{"scala-library", "scala-reflect", "scala-compiler", "scalap"}, d.Artifact)
 	major := scalaLine(d.Version)
@@ -784,13 +797,11 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 		found = true
 		for _, v := range repo.versions {
 			hasVersions = true
-			order := version.Compare(v, d.Version)
-			if order == 0 && r.RepositoryID == "" && r.Latest == "" {
+			if version.Compare(v, d.Version) == 0 && r.RepositoryID == "" && r.Latest == "" {
 				r.RepositoryID = repoLabel(repo.repo)
 			}
-			// Maven orders unknown qualifiers above the release (1.0-dev > 1.0);
-			// the release of a recognised pre-release is still an update.
-			if order <= 0 && !(currentPre && version.IsReleaseOf(v, d.Version)) {
+			// Not Maven's order alone, which has 1.0-dev above 1.0.
+			if !version.Newer(v, d.Version) {
 				continue
 			}
 			if (!allowPre && version.IsPreRelease(v)) || (lockMajor && (major == "" || scalaLine(v) != major)) {
@@ -802,7 +813,7 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 				continue
 			}
 			if version.Flavour(v) != flavour {
-				if otherFlavour == "" || version.Compare(v, otherFlavour) > 0 {
+				if otherFlavour == "" || version.Order(v, otherFlavour) > 0 {
 					otherFlavour = v
 				}
 				continue
@@ -814,10 +825,10 @@ func evaluate(r *Result, repos []*lookup, allowPre bool) *lookup {
 			case "minor":
 				slot = &r.Minor
 			}
-			if *slot == "" || version.Compare(v, *slot) > 0 {
+			if *slot == "" || version.Order(v, *slot) > 0 {
 				*slot = v
 			}
-			if r.Latest == "" || version.Compare(v, r.Latest) > 0 {
+			if r.Latest == "" || version.Order(v, r.Latest) > 0 {
 				r.Latest = v
 				r.RepositoryID = repoLabel(repo.repo)
 				latest = repo

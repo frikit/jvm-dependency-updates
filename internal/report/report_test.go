@@ -141,6 +141,7 @@ func TestJSONRedactsRepositoryCredentials(t *testing.T) {
 		"https://reader:p@ss/private-c@repo.example:8443/m2/": `"url": "https://repo.example:8443/m2/"`,
 		"https://reader:private-d@repo.example:port/maven":    `"url": "[invalid repository URL]"`,
 		"mailto:private-e@example.com":                        `"url": "[invalid repository URL]"`,
+		"https://repo.example/m2/;jsessionid=private-f":       `"url": "https://repo.example/m2/;jsessionid=***"`,
 	} {
 		r.Project.Modules[0].Repositories = []model.Repository{{URL: raw}}
 		var b bytes.Buffer
@@ -296,6 +297,30 @@ func TestColorDestination(t *testing.T) {
 	}
 	if got, want := strings.Contains(string(data), "\x1b["), runtime.GOOS != "windows"; got != want {
 		t.Errorf("escape codes in file: %v, want %v", got, want)
+	}
+}
+
+// Rows that differ only in scope merge when their newest version is
+// relocated too, as each row has a relocation of its own; rows moved to
+// other coordinates do not.
+func TestRelocatedRowsMerge(t *testing.T) {
+	mk := func(scope, to string) check.Result {
+		return check.Result{Module: "app", Status: "outdated", Major: "2.0", Latest: "2.0",
+			Dependency: model.Dependency{Group: "com.example", Artifact: "moved", Version: "1.0", Scope: scope},
+			Relocation: &metadata.Relocation{Group: "org.example", Artifact: to, Version: "2.0"}}
+	}
+	r := &check.Report{Project: &model.Project{}, Results: []check.Result{mk("compile", "newlib"), mk("test", "newlib"), mk("runtime", "other")}}
+	for format, want := range map[string]string{
+		"text":     "  com.example:moved [compile, test]  1.0      -      -      -> 2.0 (moved to org.example:newlib)\n  com.example:moved [runtime]        1.0      -      -      -> 2.0 (moved to org.example:other)\n",
+		"markdown": "| com.example:moved [compile, test] | library | 1.0 | | | 2.0 (moved to org.example:newlib) | outdated |\n| com.example:moved [runtime] |",
+	} {
+		var b bytes.Buffer
+		if err := Write(&b, MarkCoordinates(r), format, Options{}); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("%s: missing %q in\n%s", format, want, b.String())
+		}
 	}
 }
 

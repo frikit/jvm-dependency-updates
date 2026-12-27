@@ -231,6 +231,96 @@ func TestIvy(t *testing.T) {
 	}
 }
 
+// dependencyOverrides are rows of their own, or one row with the library
+// dependency of that version (#276).
+func TestDependencyOverrides(t *testing.T) {
+	const deps = `"dependencies":[
+			{"group":"org.scala-lang","name":"scala-library","version":"2.13.16"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0","scope":"test"},
+			{"group":"com.example","name":"lib","version":"1.0"}],
+		"overrides":[
+			{"group":"org.scala-lang","name":"scala-library","version":"2.13.16"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0"},
+			{"group":"commons-io","name":"commons-io","version":"2.11.0"},
+			{"group":"com.example","name":"lib","version":"1.1"},
+			{"group":"org.typelevel","name":"cats-core","artifact":"cats-core_2.13","version":"2.10.0","crossVersion":"binary"}]`
+	var raw rawExport
+	if err := json.Unmarshal([]byte(`{"modules":[{"name":"a","scalaVersion":"2.13.16",`+deps+`,"crossBuilds":[{"scalaVersion":"3.3.7",`+deps+`}]}],"meta":{`+deps+`}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	rows := func(ds []model.Dependency) []string {
+		var out []string
+		for _, d := range ds {
+			out = append(out, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.Kind)
+		}
+		return out
+	}
+	want := []string{
+		"scala-library:2.13.16 compile,override " + model.KindScala, "commons-io:2.11.0 test,override library", "lib:1.0 compile library",
+		"lib:1.1 override library", "cats-core_2.13:2.10.0 override library",
+	}
+	p := toModel("/build", &raw)
+	if got := rows(p.Modules[0].Dependencies); !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	if got := rows(p.Modules[0].CrossBuilds[0].Dependencies); !reflect.DeepEqual(got, want) {
+		t.Errorf("cross build: got  %q\nwant %q", got, want)
+	}
+	meta := []string{"commons-io:2.11.0 test,override build", "lib:1.0 compile build", "lib:1.1 override build", "cats-core_2.13:2.10.0 override build"}
+	if got := rows(p.Modules[1].Dependencies); !reflect.DeepEqual(got, meta) {
+		t.Errorf("meta-build: got  %q\nwant %q", got, meta)
+	}
+	for _, d := range p.Modules[1].Dependencies {
+		if d.Source == nil || d.Source.File != filepath.Join("/build", "project") {
+			t.Errorf("%s: source %+v", d.Artifact, d.Source)
+		}
+	}
+}
+
+// The resolvers jvmup does not search are named, but those that coursier
+// ignores only where Ivy resolves (#277).
+func TestUnsearchedResolvers(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, ".scalafmt.conf"), []byte("version = 3.8.3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const unsearched = `"repositories":[{"id":"corp","url":"https://repo.example/m2/"}],
+		"unsearched":[{"name":"patterns","ivy":false},{"name":"sftp","ivy":true}]`
+	var raw rawExport
+	if err := json.Unmarshal([]byte(`{"sbtVersion":"1.13.2",
+		"modules":[{"name":"ivy","useCoursier":false,`+unsearched+`},
+			{"name":"coursier","root":true,"useCoursier":true,`+unsearched+`},
+			{"name":"plain","useCoursier":true}],
+		"meta":{"useCoursier":true,"dependencies":[{"group":"com.example","name":"plugin","version":"1.0"}],`+unsearched+`}}`), &raw); err != nil {
+		t.Fatal(err)
+	}
+	p := toModel(dir, &raw)
+	addScalafmt(p, dir, &raw, nil)
+	got := map[string]string{}
+	for _, m := range p.Modules {
+		got[m.Name] = m.RepositoriesIncomplete
+	}
+	const one = "sbt also resolves from resolver patterns, which jvmup does not search"
+	want := map[string]string{
+		"ivy":      "sbt also resolves from resolvers patterns, sftp, which jvmup does not search",
+		"coursier": one, "plain": "", metaModule: one,
+	}
+	for name, why := range want {
+		if got[name] != why {
+			t.Errorf("%s: %q, want %q", name, got[name], why)
+		}
+	}
+	n := 0
+	for name, why := range got {
+		if strings.HasPrefix(name, scalafmtModule) && why == one {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("scalafmt's repositories: %v, want one set with %q", got, one)
+	}
+}
+
 // sbt-scalafmt downloads scalafmt with coursier from the resolvers and
 // credentials of the project it formats, not the meta-build's: a resolver
 // only in build.sbt was asked for scalafmt-core, one only in

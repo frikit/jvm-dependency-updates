@@ -5,6 +5,7 @@ package clojure
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -39,7 +40,7 @@ func (e Extractor) Extract(_ context.Context, dir string, _ extract.Options) (*m
 		return nil, err
 	}
 	path := filepath.Join(root, file)
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if err != nil {
 		return nil, err
 	}

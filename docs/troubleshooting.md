@@ -145,10 +145,23 @@ credentials were sent and were refused, or, when none were found, the
 source (sbt, coursier, `settings.xml`, Gradle properties); check the
 repository ID with `jvmup export | jq '.modules[].repositories'`.
 
+`... not sent: the 401 came from <host> after a redirect` means that the
+repository sent jvmup on to another host, which wants a login of its own; the
+repository's login never goes there, and is not known to be wrong.
+
 A repository that takes a token in a header, such as a GitLab package
 registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+
+`... does not read settings.xml, and jvmup ...` means that a `settings.xml`
+server has the repository's ID, but the build tool never sends its login, so
+jvmup holds it back: it goes only after a 401 that asks for Basic
+authentication, over `https://`, to an origin that the settings declare for
+the ID, if they declare one. Set `JVMUP_REPO_<ID>_USERNAME` and
+`JVMUP_REPO_<ID>_PASSWORD` to send a login with the first request (see
+[build tools that do not read
+settings.xml](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
 `Maven does not send its username and password to https://...` means the
 build runs Maven 3.10 (or Maven 4 from 4.0.0-rc-7), which binds server
@@ -272,13 +285,14 @@ The reason column says why:
 | no repositories declared | the module has no repositories |
 | every declared repository is retired | all the module's repositories are addresses that no longer serve artifacts; the `Warning` line names them |
 | repository lookup failed | every repository that could have it failed |
+| missing from declared repositories; Gradle (or sbt) also resolves from … | none of the searched repositories has it, and the build has one that jvmup does not search (a Gradle `ivy { }`, an sbt resolver with patterns of its own), which may |
 | metadata contains no versions | the repository answered, but listed no versions |
 | newer versions use a different qualifier, e.g. … | only other flavours (`-android` vs `-jre`) are newer |
-| Buildscript repository rules cannot be represented by the plugin repository list | Gradle: `buildscript.repositories` are not the plugin repositories, so its `classpath` dependencies are not looked up |
 | No unrestricted Maven plugin repository list | Gradle's plugin repositories are not Maven repositories |
 | excluded from every declared repository by content filters | no Gradle repository's content filter admits the module |
 | content filter of repository *id*: … | a content filter regular expression jvmup cannot evaluate |
-| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express |
+| Repository *id* content filter selects versions / depends on configurations | a Gradle content filter rule the model cannot express, in the project's repositories or in `buildscript.repositories` |
+| Repository content filters cannot be represented | the content filters of a Gradle repository could not be read |
 | Built by included build :name | Gradle replaces the dependency with a project of that included build |
 | Replaced by project :x / by group:name:version through dependencySubstitution | a `dependencySubstitution` rule replaces it; a module target is checked as its own row |
 | other text | set by the exporter (project dependency, file dependency, …) |

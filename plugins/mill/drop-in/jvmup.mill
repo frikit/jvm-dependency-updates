@@ -1,10 +1,21 @@
 // jvmup adapter for Mill 1.x. Add this command to your build.mill (root
-// module) and run `./mill --no-build-lock jvmupUpdates` (extra arguments go
-// to jvmup). Without the flag, the Mill that jvmup starts waits for ever for
-// the lock of this one.
+// module) and run `./mill jvmupUpdates` (extra arguments go to jvmup, for
+// example `./mill jvmupUpdates --format markdown`). With jvmup 0.63 or
+// older, run `./mill --no-build-lock jvmupUpdates`.
 // It delegates to the native `jvmup` binary on PATH or in JVMUP_BIN.
 
 def jvmupUpdates(args: String*) = Task.Command(exclusive = true) {
-  val bin = sys.env.getOrElse("JVMUP_BIN", "jvmup")
-  os.proc(bin, args, mill.api.BuildCtx.workspaceRoot).call(stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+  val root = mill.api.BuildCtx.workspaceRoot
+  val bin = Task.env.getOrElse("JVMUP_BIN", "jvmup")
+  // JVMUP_MILL_BUILD: jvmup runs Mill again on this build, without waiting
+  // for the lock that this Mill holds.
+  val code = os.proc(bin, "check", root, args)
+    .call(cwd = root, env = Task.env + ("JVMUP_MILL_BUILD" -> root.toString),
+      stdout = os.Inherit, stderr = os.Inherit, check = false).exitCode
+  code match {
+    case 0 => mill.api.Result.Success(())
+    case 1 => mill.api.Result.Failure("jvmup: updates available")
+    case 3 => mill.api.Result.Failure("jvmup: check incomplete (exit 3)")
+    case n => mill.api.Result.Failure(s"jvmup failed (exit $n)")
+  }
 }

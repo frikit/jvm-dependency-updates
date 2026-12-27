@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/xml"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type server struct {
@@ -117,6 +119,13 @@ type server struct {
 	// resolver from 7.1, this one only where it is bound for the others
 	// (Client.netrcBound).
 	netrcHost bool
+	// unread marks the login of a settings.xml server for a tool that does
+	// not read that file (settings.unreadServer): held back, its headers
+	// too, until the repository asks for a login.
+	unread bool
+	// refusal is why such a login is not sent at all, on a server that
+	// sends nothing (settings.unreadRefusal).
+	refusal string
 }
 
 // String and GoString leave the secrets out of %v.
@@ -307,6 +316,8 @@ type settings struct {
 	// scopes server credentials to origins (Maven 3.10), else "";
 	// origins are the origins declared per server ID (mavenSession).
 	credentialScope string
+	// ignoresBlocked: the tool uses a mirror that is <blocked> (blocked).
+	ignoresBlocked bool
 	// mavenResolver are the resolver configuration properties of a Maven
 	// build (those of the requested settings profiles, then
 	// mavenResolverProperties), mavenWagon the system properties of its
@@ -560,7 +571,7 @@ func readSettings(opts Options) (s settings, err error) {
 		if s.bazel != nil {
 			cget = s.bazel.coursierGetenv
 		}
-		file := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(opts.Tool, opts.ProjectDir, home, cget))
+		file := s.scalaCliConfig(opts.Tool, opts.ProjectDir, home, cget)
 		cli, dropped, notes, warning := readScalaCliCredentials(file, opts.ProjectDir, lookupEnv)
 		s.coursier = append(cli, s.coursier...)
 		s.ignoredCoursier = append(s.ignoredCoursier, dropped...)
@@ -663,7 +674,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, env)
 		s.warnings = append(s.warnings, w...)
 		if s.bazel == nil || !s.bazel.before("5.0") {
-			cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
+			cli, w := readScalaCliMirrors(s.scalaCliConfig(opts.Tool, opts.ProjectDir, home, getenv))
 			s.coursierMirrors = append(s.coursierMirrors, cli...)
 			s.warnings = append(s.warnings, w...)
 		}
@@ -786,11 +797,14 @@ func readSettings(opts Options) (s settings, err error) {
 		if rc.unknown != "" && s.credentialScope != "" {
 			s.credentialScope = scopeStrict
 		}
+	} else if !readsServers(opts.Tool) {
+		s.bindServers()
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
 	s.jekaJDK = opts.Tool == "jeka" && opts.JekaEngine != "ivy"
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
+	s.ignoresBlocked = opts.Tool == "ant" || opts.Tool == "maven" && opts.ToolVersion != "" && version.Compare(opts.ToolVersion, "3.8.1") < 0
 	if s.mirrorMode == coursierMirrors {
 		s.coursierSettingsMirrors(home)
 	}
@@ -993,7 +1007,9 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 	if err != nil {
 		return s, fmt.Errorf("Maven settings %s: %w", file, err)
 	}
-	if err := xml.Unmarshal(data, &s); err != nil {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.CharsetReader = knownCharset
+	if err := dec.Decode(&s); err != nil {
 		return s, fmt.Errorf("invalid Maven settings %s", file)
 	}
 	for i := range s.Servers {
@@ -1040,23 +1056,64 @@ func readProperties(path string) (string, server, error) {
 	return get("host", "hostname"), c, nil
 }
 
-func mirrorMatches(pattern string, repo model.Repository) bool {
+// mirrorMatches reports whether Maven takes m for repo, but for an exact ID,
+// which goes first (mirrored): DefaultMirrorSelector of maven-resolver, read
+// and called with its versions 1.9 and 2.0 (#280).
+func mirrorMatches(m mirror, repo model.Repository) bool {
+	return m.servesDefaultLayout() && mirrorOfMatches(m.MirrorOf, repo)
+}
+
+func mirrorOfMatches(pattern string, repo model.Repository) bool {
+	scheme, host := "", ""
+	if u, err := url.Parse(repo.URL); err == nil {
+		scheme, host = strings.ToLower(u.Scheme), u.Hostname()
+	}
+	external := host != "" && host != "localhost" && host != "127.0.0.1" && scheme != "file"
 	match := false
 	for _, entry := range strings.Split(pattern, ",") {
-		entry = strings.TrimSpace(entry)
-		switch {
+		switch entry = strings.TrimSpace(entry); {
+		case entry == "":
+		case entry == repo.ID:
+			return true
 		case entry == "!"+repo.ID:
 			return false
-		case entry == "*" || (entry != "" && entry == repo.ID):
+		case entry == "*",
+			entry == "external:*" && external,
+			entry == "external:http:*" && external && (scheme == "http" || scheme == "dav" || scheme == "dav+http"):
 			match = true
-		case entry == "external:*":
-			u, err := url.Parse(repo.URL)
-			if err == nil && u.Scheme != "file" && u.Hostname() != "" && !strings.EqualFold(u.Hostname(), "localhost") && !net.ParseIP(u.Hostname()).IsLoopback() {
-				match = true
-			}
 		}
 	}
 	return match
+}
+
+// servesDefaultLayout reports whether mirrorOfLayouts admits the default
+// layout, the one of every Maven repository jvmup reads. Maven trims the
+// entries of mirrorOf, not these.
+func (m mirror) servesDefaultLayout() bool {
+	layouts := strings.TrimSpace(m.MirrorOfLayouts)
+	if layouts == "" {
+		return true
+	}
+	match := false
+	for _, layout := range strings.Split(layouts, ",") {
+		switch layout {
+		case "!default":
+			return false
+		case "default":
+			return true
+		case "*":
+			match = true
+		}
+	}
+	return match
+}
+
+// blocked reports whether the tool refuses the repositories m stands in for
+// (Maven's own settings.xml blocks external http:// ones so). The resolver
+// Ant tasks do not read <blocked> (their sources), nor does Maven before
+// 3.8.1, which brought it; JBang and the Clojure CLI do, through MIMA.
+func (s *settings) blocked(m mirror) bool {
+	return !s.ignoresBlocked && strings.EqualFold(strings.TrimSpace(m.Blocked), "true")
 }
 
 // effective returns the repository that serves r: its mirror, if any. A
@@ -1086,6 +1143,9 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 		if m.unresolved != "" {
 			return r, fmt.Errorf("settings.xml mirror %s: %s is not defined", m.ID, m.unresolved)
 		}
+		if s.blocked(m) {
+			return r, fmt.Errorf("settings.xml mirror %s blocks this repository", m.ID)
+		}
 		return model.Repository{ID: m.ID, URL: m.URL}, nil
 	}
 	if s.mirrorMode == coursierMirrors && !wrapperCheck(r) {
@@ -1103,12 +1163,12 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 	}
 	// Maven gives an exact repository ID precedence over the first wildcard.
 	for _, m := range s.Mirrors {
-		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID {
+		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID && m.servesDefaultLayout() {
 			return use(m)
 		}
 	}
 	for _, m := range s.Mirrors {
-		if mirrorMatches(m.MirrorOf, r) {
+		if mirrorMatches(m, r) {
 			return use(m)
 		}
 	}
@@ -1157,7 +1217,7 @@ func (s *settings) unusedMirror(r model.Repository) string {
 		who = ivyName(s.tool)
 	}
 	for _, m := range s.Mirrors {
-		if m.unresolved == "" && (r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID || mirrorMatches(m.MirrorOf, r)) {
+		if m.unresolved == "" && mirrorMatches(m, r) {
 			return "settings.xml mirror " + m.ID + " not used: " + who + " does not read settings.xml mirrors"
 		}
 	}
@@ -1294,7 +1354,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			serverID = k
 		}
 	}
+	refusal := ""
 	for _, v := range s.Servers {
+		if v.ID == serverID && !readsServers(s.tool) && !scalafmt && s.ownLogin(c, sc, u, writtenScheme(repo.URL, u)) {
+			break
+		}
 		if v.ID == serverID && !ivyOnly && !scalafmt {
 			if kotlinScript {
 				// Its resolver takes only the username and the password of a
@@ -1311,6 +1375,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", serverID, v.unresolved)
 				if v.file != "" {
 					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", serverID, v.file, v.unresolved)
+				}
+			} else if !readsServers(s.tool) {
+				if refusal = s.unreadRefusal(v, u); refusal == "" {
+					c = s.unreadServer(v, u)
+					note, withheld = v.withheld, v.withheld != ""
 				}
 			} else {
 				c = v
@@ -1352,7 +1421,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			}
 		}
 		if picked != nil {
-			c, note, withheld = server{}, "", false
+			c, note, withheld, refusal = server{}, "", false, ""
 			_, envUser := os.LookupEnv(envPrefix(id) + "USERNAME")
 			_, envPass := os.LookupEnv(envPrefix(id) + "PASSWORD")
 			if envUser || envPass {
@@ -1373,9 +1442,17 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password", afterBasic: true}
 		}
 	}
+	if refusal != "" && note == "" && !c.sends() {
+		c.refusal, note, withheld = refusal, refusal, true
+	}
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if c.unread && hasUser && hasPass {
+		// Nothing of the server goes with them; one alone completes its
+		// login, which waits as before.
+		c = server{}
+	}
 	if hasPass && !hasUser && len(c.headers) > 0 && c.Username == "" && c.digestUser == "" {
 		// A password without a username is not sent, and takes no header
 		// away (#240).
@@ -1391,7 +1468,8 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		if c.digestOnly {
 			c.Username, c.Password, c.unsent, c.digestOnly = c.digestUser, c.digestPassword, false, false
 		}
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, c.unread, false, ""
+		c.refusal = ""
 		c.build, c.settingsServer = false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })
@@ -1883,14 +1961,7 @@ func (s *settings) coursierFor(u *url.URL, realm string) (server, bool) {
 }
 
 // envPrefix is JVMUP_REPO_<ID>_ for repository id.
-func envPrefix(id string) string {
-	return "JVMUP_REPO_" + strings.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
-			return r
-		}
-		return '_'
-	}, strings.ToUpper(id)) + "_"
-}
+func envPrefix(id string) string { return extract.EnvPrefix(id) }
 
 // authHintFor is authHint for repository repo: a repository of
 // sbt-scalafmt's scalafmt-dynamic reads coursier's own credentials, as
@@ -2132,7 +2203,7 @@ func (s *settings) readProxies(opts Options, home string) error {
 	switch {
 	case !coursierProxyTools[tool]:
 	case runsCoursierProxySetup(tool, opts.ToolVersion):
-		cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, getenv))
+		cli := s.scalaCliConfig(tool, opts.ProjectDir, home, getenv)
 		notes, err := coursierProxySetup(props, home, opts.ProjectDir, lookupEnv, cli)
 		if err != nil {
 			return fmt.Errorf("%s stops when it starts: %w", setupToolName(tool), err)

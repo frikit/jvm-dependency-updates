@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -43,7 +44,7 @@ func (Extractor) Detect(dir string) bool {
 	if isFile(filepath.Join(dir, moduleFile)) {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(dir, projectFile))
+	data, err := readfile.Read(filepath.Join(dir, projectFile))
 	return err == nil && projectModules.Match(data)
 }
 
@@ -104,7 +105,7 @@ func moduleDirs(root string) ([]string, error) {
 		dirs = append(dirs, root)
 	}
 	file := filepath.Join(root, projectFile)
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		return dirs, nil
 	}
@@ -127,7 +128,11 @@ func moduleDirs(root string) ([]string, error) {
 		if !ok || pattern == "" {
 			return nil, fmt.Errorf("%s: line %d: a module must be a path", file, item.Line)
 		}
-		for _, alt := range expandBraces(pattern) {
+		alternatives, ok := expandBraces(pattern)
+		if !ok {
+			return nil, fmt.Errorf("%s: line %d: more than %d alternatives in a path", file, item.Line, maxAlternatives)
+		}
+		for _, alt := range alternatives {
 			matches, err := filepath.Glob(filepath.Join(root, filepath.FromSlash(alt)))
 			if err != nil {
 				return nil, fmt.Errorf("%s: line %d: %v", file, item.Line, err)
@@ -143,19 +148,24 @@ func moduleDirs(root string) ([]string, error) {
 	return dirs, nil
 }
 
-// expandBraces expands {a,b} alternatives, which filepath.Glob lacks.
-func expandBraces(pattern string) []string {
+const maxAlternatives = 1000
+
+// expandBraces expands {a,b} alternatives, which filepath.Glob lacks; ok is
+// false when there are more than maxAlternatives.
+func expandBraces(pattern string) (out []string, ok bool) {
 	open := strings.IndexByte(pattern, '{')
 	end := strings.IndexByte(pattern[open+1:], '}')
 	if open < 0 || end < 0 {
-		return []string{pattern}
+		return []string{pattern}, true
 	}
 	end += open + 1
-	var out []string
 	for _, alt := range strings.Split(pattern[open+1:end], ",") {
-		out = append(out, expandBraces(pattern[:open]+alt+pattern[end+1:])...)
+		more, ok := expandBraces(pattern[:open] + alt + pattern[end+1:])
+		if out = append(out, more...); !ok || len(out) > maxAlternatives {
+			return nil, false
+		}
 	}
-	return out
+	return out, true
 }
 
 type reader struct {
@@ -211,7 +221,7 @@ func (r *reader) readFile(file string) error {
 		return nil
 	}
 	r.visited[file] = true
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return err
 	}
@@ -243,6 +253,9 @@ func (r *reader) readFile(file string) error {
 		section, _, _ := strings.Cut(e.Key, "@")
 		if section == "settings" || section == "test-settings" {
 			r.settingsBOMs(file, e.Key, e.Value)
+			if err := r.processors(file, e.Key, e.Value); err != nil {
+				return fmt.Errorf("%s: %w", file, err)
+			}
 			continue
 		}
 		if section != "dependencies" && section != "test-dependencies" {
@@ -293,6 +306,29 @@ func (r *reader) settingsBOMs(file, key string, settings *yamlite.Node) {
 				Scope: key + "." + s.setting, Source: &model.Source{File: file, Line: v.Line}})
 		}
 	}
+}
+
+// processors reads the KSP and Java annotation processors of a settings
+// section: coordinates, catalog references or paths of modules
+// (docs/src/reference/module.md of Amper 0.10.0) (#287).
+func (r *reader) processors(file, key string, settings *yamlite.Node) error {
+	for _, path := range [][]string{{"kotlin", "ksp"}, {"java", "annotationProcessing"}} {
+		n := settings.Get(path[0]).Get(path[1]).Get("processors")
+		if n.Null() {
+			continue
+		}
+		if n.Kind != yamlite.List {
+			return lineErr(n, "%s must be a list", strings.Join(path, ".")+".processors")
+		}
+		for _, item := range n.Items {
+			d, err := r.dependency(file, key+"."+strings.Join(path, "."), item)
+			if err != nil {
+				return err
+			}
+			r.deps = append(r.deps, d)
+		}
+	}
+	return nil
 }
 
 // resolve turns a //root-relative, absolute or file-relative path into a
@@ -432,7 +468,7 @@ func (r *reader) repositories(file string, n *yamlite.Node) error {
 		r.repos = slices.DeleteFunc(r.repos, func(existing model.Repository) bool { return existing.ID == id })
 		delete(r.creds, id)
 		if resolve {
-			r.repos = append(r.repos, model.Repository{ID: id, URL: u.String()})
+			r.repos = append(r.repos, model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), location)})
 			if r.readCreds && item.Kind == yamlite.Map {
 				r.credential(file, id, u.Host, item)
 			}
@@ -465,7 +501,7 @@ func (r *reader) credential(file, id, host string, repo *yamlite.Node) {
 		return
 	}
 	props := r.resolve(file, path)
-	data, err := os.ReadFile(props)
+	data, err := readfile.Read(props)
 	if err != nil {
 		r.warnings = append(r.warnings, fmt.Sprintf("%s: credentials file %s cannot be read; none are sent", where, props))
 		return
@@ -507,7 +543,7 @@ func (w wrapper) module(root string) (*model.Module, error) {
 		// absent, or a directory such as a module named amper
 		return nil, nil
 	}
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil {
 		return nil, err
 	}

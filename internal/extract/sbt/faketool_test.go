@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
@@ -27,6 +28,8 @@ func TestMain(m *testing.M) {
 		os.Exit(7)
 	case "write":
 		os.Exit(fakeWrite())
+	case "tree":
+		extracttest.FakeTree("JVMUP_FAKE_TOOL=sleep")
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "credentials":
@@ -174,7 +177,8 @@ func hermetic(t *testing.T) {
 	for _, name := range []string{"HOME", "USERPROFILE"} {
 		t.Setenv(name, home)
 	}
-	for _, name := range []string{"SBT_CREDENTIALS", "SBT_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS"} {
+	for _, name := range []string{"SBT_CREDENTIALS", "SBT_OPTS", "JAVA_OPTS", "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS",
+		"SBT_CONFIG_HOME", "XDG_CONFIG_HOME", "LOCALAPPDATA"} {
 		t.Setenv(name, "")
 	}
 }

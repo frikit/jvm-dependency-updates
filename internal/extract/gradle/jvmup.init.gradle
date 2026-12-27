@@ -7,6 +7,8 @@ import java.nio.file.attribute.PosixFilePermissions
 import org.gradle.api.artifacts.ExternalModuleDependency
 import org.gradle.api.artifacts.component.ModuleComponentSelector
 import org.gradle.api.artifacts.component.ProjectComponentSelector
+import org.gradle.api.artifacts.repositories.FlatDirectoryArtifactRepository
+import org.gradle.api.artifacts.repositories.IvyArtifactRepository
 import org.gradle.api.artifacts.repositories.MavenArtifactRepository
 import org.gradle.api.attributes.Category
 import org.gradle.api.initialization.resolve.RepositoriesMode
@@ -79,17 +81,34 @@ gradle.beforeSettings { settings ->
     }
 }
 
+// Which versions a Maven repository supplies (releasesOnly(), snapshotsOnly()),
+// as [releases:, snapshots:], or null for another kind of repository. The copy
+// that Gradle 8.5 and 8.7 make of a descriptor leaves this out, so ask the
+// descriptor itself, which mavenContent { } hands to its action: reading does
+// not lock it. The copy answers where that fails.
+def suppliedVersions(repo) {
+    def copy = repo.repositoryDescriptorCopy
+    if (!copy.class.name.endsWith('MavenRepositoryContentDescriptor')) return null
+    def supplied = [releases: copy.@releases, snapshots: copy.@snapshots]
+    try {
+        repo.mavenContent { descriptor -> supplied = [releases: descriptor.@releases, snapshots: descriptor.@snapshots] }
+    } catch (Throwable ignored) {
+    }
+    supplied
+}
+
 // Gradle's content DSL (content { }, mavenContent { }, exclusiveContent { },
 // which adds include rules to its repositories and exclude rules to the
 // others) is write-only. Read the rules from a copy of each repository's
 // descriptor, so the build's own one is not locked. Rules the model cannot
 // express (versions, configurations, attributes) are kept apart in `limits`
 // and `versioned`, and go to the model's content under those names;
-// `failed` marks a descriptor that could not be read.
-def repositoryContent(repo) {
+// `failed` marks a descriptor that could not be read. The rules are those of
+// filtered: repo, or the wrapper Gradle adds repo in (buildscriptRepositories).
+def repositoryContent(repo, filtered = repo) {
     def result = [limits: [], versioned: []]
     try {
-        def descriptor = repo.repositoryDescriptorCopy
+        def descriptor = filtered.repositoryDescriptorCopy
         def content = [:]
         [include: descriptor.includeSpecs, exclude: descriptor.excludeSpecs].each { side, specs ->
             specs?.each { spec ->
@@ -121,11 +140,12 @@ def repositoryContent(repo) {
             content.versioned = result.versioned.unique(false).sort(false) { a, b -> a.group <=> b.group ?: a.artifact <=> b.artifact ?: a.match <=> b.match }
         }
         if (result.limits) content.limits = result.limits
-        if (descriptor.class.name.endsWith('MavenRepositoryContentDescriptor')) {
+        def supplied = suppliedVersions(repo)
+        if (supplied) {
             // Gradle makes mavenCentral() releases-only; Maven Central has no snapshots.
             def central = repo.url.toString() ==~ 'https?://(repo1\\.maven\\.org|repo\\.maven\\.apache\\.org)/maven2/?'
-            if (!descriptor.@snapshots && !central) content.releasesOnly = true
-            if (!descriptor.@releases) content.snapshotsOnly = true
+            if (!supplied.snapshots && !central) content.releasesOnly = true
+            if (!supplied.releases) content.snapshotsOnly = true
         }
         if (content) result.content = content
     } catch (Throwable ignored) {
@@ -134,10 +154,37 @@ def repositoryContent(repo) {
     result
 }
 
-// The repositories and their content filters. `repo` is the model entry.
-def repositoryFilters(handler) {
-    handler.withType(MavenArtifactRepository).collect { repo ->
-        def filter = repositoryContent(repo)
+// The repositories of a buildscript as the build declares them, with null for
+// one that cannot be read. Once a plugins { } block applied a plugin, Gradle
+// adds the repositories of pluginManagement, each in a wrapper that is no
+// Maven repository (PluginArtifactRepository, named
+// __plugin_repository__<name>; Gradle 8.5 and 9.9.4), so take what it wraps.
+// Gradle asks a wrapper by a content filter of its own: a copy of the wrapped
+// repository's, to which an exclusiveContent { } of the buildscript adds its
+// excludes. So wrappers, an IdentityHashMap, gets the wrapper of each wrapped
+// repository.
+def buildscriptRepositories(handler, wrappers) {
+    def declared = { repo ->
+        repo instanceof MavenArtifactRepository || repo instanceof IvyArtifactRepository || repo instanceof FlatDirectoryArtifactRepository
+    }
+    handler.collect { repo ->
+        if (declared(repo)) return repo
+        try {
+            def wrapped = repo.@delegate
+            if (!declared(wrapped)) return null
+            wrappers[wrapped] = repo
+            wrapped
+        } catch (Throwable ignored) {
+            null
+        }
+    }
+}
+
+// The Maven repositories of repos and their content filters. `repo` is the
+// model entry. wrappers: see buildscriptRepositories.
+def repositoryFilters(repos, wrappers = [:]) {
+    repos.findAll { it instanceof MavenArtifactRepository }.collect { repo ->
+        def filter = repositoryContent(repo, wrappers[repo] ?: repo)
         filter.repo = [id: repo.name, url: repo.url.toString()]
         if (filter.content) filter.repo.content = filter.content
         filter
@@ -184,6 +231,31 @@ def applyFilterLimits(deps, filters) {
     }
 }
 
+// The repositories of repos that jvmup does not search, as
+// [name:, content:]: those that are not Maven repositories (Ivy), but for
+// local ones (flatDir, a file: URL).
+def unsearchedRepositories(repos, wrappers = [:]) {
+    repos.findAll { it instanceof IvyArtifactRepository && it.url?.scheme?.toLowerCase() != 'file' }
+        .collect { [name: it.name, content: repositoryContent(it, wrappers[it] ?: it).content] }
+}
+
+// Why the lists of the model may lack a repository that one of deps
+// resolves from, or null: Gradle asks unsearched repositories whose content
+// filter admits it. One that serves none of them (the distributions of
+// Node.js, say) says nothing about a dependency that is missing.
+def incompleteReason(unsearched, deps) {
+    def names = unsearched.findAll { repo ->
+        deps.any { dep ->
+            try {
+                dep.group && admitsModule(repo.content, dep.group, dep.artifact)
+            } catch (Throwable ignored) {
+                true
+            }
+        }
+    }*.name.unique()
+    names ? "Gradle also resolves from Ivy ${names.size() == 1 ? 'repository' : 'repositories'} ${names.join(', ')}, which jvmup does not search".toString() : null
+}
+
 def repositoryKeys(repos) {
     repos.collect { it.url.replaceFirst('/+$', '') + ' ' + JsonOutput.toJson(it.content) }.toSet()
 }
@@ -200,6 +272,16 @@ def declaration(dep, scope, kind) {
         result.managedBy = 'dependencyManagement'
     }
     result
+}
+
+// deps with one entry per module, version and kind, which names every scope.
+def distinctDeclarations(deps) {
+    deps.groupBy { [it.group, it.artifact, it.version, it.kind] }.values().collect { entries ->
+        def first = entries.first()
+        first.scope = entries*.scope.unique().sort().join(',')
+        if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
+        first
+    }
 }
 
 def libraryKind(dep) {
@@ -923,7 +1005,8 @@ gradle.settingsEvaluated { settings ->
         def pluginFilters = pluginRepos.empty ?
             [[repo: [id: 'gradlePluginPortal', url: 'https://plugins.gradle.org/m2/'], limits: [], versioned: []]] : repositoryFilters(pluginRepos)
         def pluginRepositories = pluginFilters*.repo
-        def modules = gradle.rootProject.allprojects.collect { project ->
+        def unsearchedPlugins = unsearchedRepositories(pluginRepos)
+        def modules = gradle.rootProject.allprojects.collectMany { project ->
             def requests = pluginRequests[project.path].unique()
             def plugins = requests.findAll { !it.gradleOwned }
             if (pluginRepositories.empty) {
@@ -937,30 +1020,33 @@ gradle.settingsEvaluated { settings ->
             def filters = repositoryFilters(repos)
             def deps = libraryDependencies(project)
             applyFilterLimits(deps, filters)
+            def incomplete = incompleteReason(unsearchedRepositories(repos), deps)
             deps.addAll(0, plugins)
+            // Gradle resolves the buildscript classpath through the project's
+            // buildscript.repositories, which hold the plugin repositories too
+            // once a plugins { } block applied a plugin. The module has one
+            // list for plugins and build dependencies, so a classpath with
+            // another list is a module of its own.
             def classpath = project.buildscript.configurations.getByName('classpath')
-            def buildFilters = repositoryFilters(project.buildscript.repositories)
+            def wrappers = new IdentityHashMap()
+            def buildRepos = buildscriptRepositories(project.buildscript.repositories, wrappers)
+            def buildFilters = repositoryFilters(buildRepos, wrappers)
+            // Leaves the dependencies unchecked (filterLimit).
+            if (buildRepos.any { it == null }) buildFilters << [failed: true]
+            def unsearchedBuild = unsearchedRepositories(buildRepos, wrappers)
             def sameRepositories = !pluginRepositories.empty && !(buildFilters + pluginFilters).any { it.failed } &&
-                repositoryKeys(buildFilters*.repo) == repositoryKeys(pluginRepositories)
+                unsearchedBuild == unsearchedPlugins && repositoryKeys(buildFilters*.repo) == repositoryKeys(pluginRepositories)
+            def buildDeps = []
             classpath.dependencies.withType(ExternalModuleDependency).each {
                 def buildDep = declaration(it, 'classpath', 'build')
                 // Gradle itself adds resolved plugin requests to the script classpath.
                 if (!requests.any { it.group == buildDep.group && it.artifact == buildDep.artifact && it.version == buildDep.version }) {
-                    // The shared model has one repository list for both build and plugin kinds.
-                    if (!sameRepositories) {
-                        buildDep.uncheckedReason = 'Buildscript repository rules cannot be represented by the plugin repository list'
-                    }
-                    applyFilterLimits([buildDep], buildFilters)
-                    deps << buildDep
+                    buildDeps << buildDep
                 }
             }
-            def distinct = deps.groupBy { [it.group, it.artifact, it.version, it.kind] }.values().collect { entries ->
-                def first = entries.first()
-                first.scope = entries*.scope.unique().sort().join(',')
-                if (entries.any { it.sourceSetScope }) first.sourceSetScope = true
-                first
-            }
-            def module = [name: project.path, dependencies: distinct, repositories: filters*.repo,
+            applyFilterLimits(buildDeps, buildFilters)
+            if (sameRepositories) deps.addAll(buildDeps)
+            def module = [name: project.path, dependencies: distinctDeclarations(deps), repositories: filters*.repo,
                           pluginRepositories: pluginRepositories,
                           // Read by jvmup to find dependencies an included build provides; not part of the model.
                           coordinates: "${project.group}:${project.name}".toString()]
@@ -973,7 +1059,18 @@ gradle.settingsEvaluated { settings ->
             // the model.
             def failing = failingRepositories(repos, settings.providers)
             if (failing) module.failingRepositories = failing
-            module
+            if (incomplete) {
+                module.repositoriesIncomplete = incomplete
+                module.repositoriesIncompleteLibrariesOnly = true
+            }
+            def pluginsIncomplete = incompleteReason(unsearchedPlugins, plugins + (sameRepositories ? buildDeps : []))
+            if (pluginsIncomplete) module.pluginRepositoriesIncomplete = pluginsIncomplete
+            if (sameRepositories || !buildDeps) return [module]
+            def buildscript = [name: project.path + ' (buildscript)', dependencies: distinctDeclarations(buildDeps),
+                               pluginRepositories: buildFilters*.repo.findAll().unique()]
+            def buildIncomplete = incompleteReason(unsearchedBuild, buildDeps)
+            if (buildIncomplete) buildscript.pluginRepositoriesIncomplete = buildIncomplete
+            [module, buildscript]
         }
         def model = [schemaVersion: 1, tool: 'gradle', toolVersion: gradle.gradleVersion,
                      root: gradle.rootProject.projectDir.absolutePath, modules: modules,

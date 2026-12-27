@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -854,7 +855,7 @@ func projectSecrets(dir, base string) {
 			}
 		}
 		for _, path := range paths {
-			data, err := os.ReadFile(path)
+			data, err := readfile.Read(path)
 			if err != nil {
 				continue
 			}

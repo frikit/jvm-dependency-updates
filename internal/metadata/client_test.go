@@ -215,6 +215,7 @@ func TestCredentialsAndMirrors(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				u, p, ok := r.BasicAuth()
 				if !ok || u != source || p != "secret" {
+					w.Header().Set("WWW-Authenticate", "Basic")
 					w.WriteHeader(401)
 					return
 				}
@@ -250,10 +251,15 @@ func TestMirrorSelection(t *testing.T) {
 		pattern, id, raw string
 		want             bool
 	}{
-		{"external:*", "central", "https://repo.example", true}, {"external:*", "central", "file:///tmp/repo", false}, {"external:*", "central", "http://127.0.0.1:8080", false}, {"external:*", "central", "http://[::1]", false}, {"*,!custom", "custom", "https://repo.example", false}, {"custom,central", "central", "https://repo.example", true}, {"central", "private", "https://repo.example", false},
+		{"external:*", "central", "https://repo.example", true}, {"external:*", "central", "file:///tmp/repo", false}, {"external:*", "central", "http://127.0.0.1:8080", false}, {"external:*", "central", "http://[::1]", true}, {"external:http:*", "r", "http://repo.example", true}, {"external:http:*", "r", "https://repo.example", false}, {"external:http:*", "r", "http://localhost", false}, {"external:http:*,!r", "r", "http://repo.example", false}, {"r,!r", "r", "http://repo.example", true}, {"*,!custom", "custom", "https://repo.example", false}, {"custom,central", "central", "https://repo.example", true}, {"central", "private", "https://repo.example", false},
 	} {
-		if got := mirrorMatches(tc.pattern, model.Repository{ID: tc.id, URL: tc.raw}); got != tc.want {
+		if got := mirrorMatches(mirror{MirrorOf: tc.pattern}, model.Repository{ID: tc.id, URL: tc.raw}); got != tc.want {
 			t.Error(tc, got)
+		}
+	}
+	for layouts, want := range map[string]bool{"": true, "*": true, "default": true, "p2": false, "p2,default": true, "p2, default": false, "*,!default": false} {
+		if got := mirrorMatches(mirror{MirrorOf: "*", MirrorOfLayouts: layouts}, model.Repository{ID: "r", URL: "https://repo.example"}); got != want {
+			t.Errorf("layouts %q: %v", layouts, got)
 		}
 	}
 }
@@ -651,6 +657,7 @@ func TestSettingsInterpolation(t *testing.T) {
 			t.Errorf("placeholder sent: %q %q", r.URL, r.Header.Get("Authorization"))
 		}
 		if !ok || u != "reader" || p != "s3cret" {
+			w.Header().Set("WWW-Authenticate", "Basic")
 			w.WriteHeader(401)
 			return
 		}

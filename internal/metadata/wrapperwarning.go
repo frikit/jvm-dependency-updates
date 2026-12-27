@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // wrapperUnlistedWarning is the warning for the Maven build in dir whose
@@ -25,7 +26,7 @@ func wrapperUnlistedWarning(dir, home string, env mavenEnv) string {
 		return ""
 	}
 	props := filepath.Join(wrapper, ".mvn", "wrapper", "maven-wrapper.properties")
-	data, err := os.ReadFile(props)
+	data, err := readfile.Read(props)
 	if errors.Is(err, os.ErrNotExist) {
 		return ""
 	}

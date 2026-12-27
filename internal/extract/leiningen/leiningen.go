@@ -7,6 +7,7 @@ package leiningen
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 
@@ -54,7 +55,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 		return nil, err
 	}
 	path := filepath.Join(root, file)
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if err != nil {
 		return nil, err
 	}

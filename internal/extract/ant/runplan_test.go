@@ -548,7 +548,7 @@ func TestPropertyFileFrozen(t *testing.T) {
 	for i := range 30 {
 		fmt.Fprintf(&text, "p%d=${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}${p%d}\n", i, i+1, i+1, i+1, i+1, i+1, i+1, i+1, i+1)
 	}
-	text.WriteString("p30=x\nloop=${loop}\n")
+	text.WriteString("p30=x\nloop=${loop}\nodd=$$a$b$\n")
 	dir := t.TempDir()
 	write(t, dir, map[string]string{
 		"build.xml":       `<project><property name="base" value="https://repo.example.com"/><property file="a.properties"/></project>`,

@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"maps"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func (Extractor) Detect(dir string) bool {
 	if _, err := os.Stat(filepath.Join(dir, "ivy.xml")); err == nil {
 		return true
 	}
-	data, err := os.ReadFile(filepath.Join(dir, "build.xml"))
+	data, err := readfile.Read(filepath.Join(dir, "build.xml"))
 	return err == nil && declaresDependencies.Match(data)
 }
 
@@ -435,10 +436,14 @@ type build struct {
 	// properties set when Ant runs the task that holds them (viewAt)
 	// (#132, #144).
 	collectors []func() error
+	// ranBefore keeps, while the collectors run, the targets that ran
+	// before each (viewAt).
+	ranBefore map[*target][]*node
 }
 
 // collect runs the collectors.
 func (b *build) collect() error {
+	b.ranBefore = map[*target][]*node{}
 	for _, f := range b.collectors {
 		if err := f(); err != nil {
 			return err
@@ -459,6 +464,9 @@ func (b *build) viewAt(n *node) *props {
 	if t == nil {
 		return b.props.before(b.seq[runsAs(n)])
 	}
+	if ran, ok := b.ranBefore[t]; ok {
+		return b.props.ran(ran, t.n, n.offset)
+	}
 	runs := func(order []*target) ([]*node, bool) {
 		var ran []*node
 		for _, o := range order {
@@ -474,6 +482,9 @@ func (b *build) viewAt(n *node) *props {
 	ran, ok := runs(b.runOrder(b.targets[b.defaultTarget]))
 	if !ok {
 		ran, _ = runs(b.runOrder(t))
+	}
+	if b.ranBefore != nil {
+		b.ranBefore[t] = ran
 	}
 	return b.props.ran(ran, t.n, n.offset)
 }
@@ -502,6 +513,7 @@ func (b *build) read(file string) error {
 	if err != nil {
 		return err
 	}
+	b.warnings = append(b.warnings, root.warnings...)
 	b.file.setPrefix(root.attr("name"))
 	if len(b.visited) == 1 {
 		b.defaultTarget = root.attr("default")
@@ -732,17 +744,9 @@ func (b *build) dependency(file string, n *node) error {
 	if n.parent.name != "dependencies" && n.attr("id") == "" {
 		return nil
 	}
-	var c coords
-	if s := n.attr("coords"); s != "" {
-		var ok bool
-		if c, ok = parseCoords(s); !ok {
-			return fmt.Errorf("%s:%d: bad dependency coordinates %q, expected <groupId>:<artifactId>:<version>[[:<type>[:<classifier>]]:<scope>]", file, n.line, s)
-		}
-	} else {
+	c := coords{written: n.attr("coords")}
+	if c.written == "" {
 		c = coords{group: n.attr("groupId"), artifact: n.attr("artifactId"), version: n.attr("version"), typ: n.attr("type"), scope: n.attr("scope")}
-		if c.group == "" || c.artifact == "" {
-			return fmt.Errorf("%s:%d: dependency without groupId and artifactId", file, n.line)
-		}
 	}
 	src, managed, system := &model.Source{File: file, Line: n.line}, n.within("dependencyManagement"), n.attr("systemPath") != ""
 	b.collectors = append(b.collectors, func() error {
@@ -754,8 +758,27 @@ func (b *build) dependency(file string, n *node) error {
 
 // add adds the dependency c, its properties expanded with p.
 func (b *build) add(c coords, src *model.Source, managed, system bool, p *props) {
-	var bad string
+	var bad, wrong string
+	fields := c.written == ""
+	if c.written != "" {
+		// Ant expands the attribute, then splits it (#274).
+		s, unresolved := p.expand(c.written)
+		if parsed, ok := parseCoords(s); ok {
+			c, bad = parsed, unresolved
+		} else if parts, ok := parseCoords(c.written); ok {
+			c, fields = parts, true // a property without a value
+		} else {
+			// One that is not known may hold more than one part.
+			c, bad = coords{artifact: redact.Text(s)}, unresolved
+			wrong = "not of the form <groupId>:<artifactId>:<version>[[:<type>[:<classifier>]]:<scope>]"
+		}
+	} else if c.group == "" || c.artifact == "" {
+		wrong = "no groupId or artifactId"
+	}
 	for _, f := range []*string{&c.group, &c.artifact, &c.version, &c.typ, &c.scope} {
+		if !fields {
+			break
+		}
 		var unresolved string
 		if *f, unresolved = p.expand(*f); unresolved != "" && bad == "" {
 			bad = unresolved
@@ -771,6 +794,8 @@ func (b *build) add(c coords, src *model.Source, managed, system bool, p *props)
 	switch {
 	case bad != "":
 		d.UncheckedReason = "unresolved property " + bad
+	case wrong != "":
+		d.UncheckedReason = wrong
 	case system || c.scope == "system":
 		d.UncheckedReason = "system-scoped dependency"
 	}
@@ -808,7 +833,7 @@ func (b *build) manage() {
 // textFile reads <dependencies file="...">: one coords string per line,
 // everything after # is a comment; p expands them.
 func (b *build) textFile(file string, p *props) error {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if errors.Is(err, os.ErrNotExist) {
 		b.warnings = append(b.warnings, "dependencies file not found: "+file)
 		return nil
@@ -817,21 +842,23 @@ func (b *build) textFile(file string, p *props) error {
 		return err
 	}
 	s := bufio.NewScanner(bytes.NewReader(data))
+	s.Buffer(nil, len(data)+1) // a line may be as long as the file
 	for line := 1; s.Scan(); line++ {
 		text, _, _ := strings.Cut(s.Text(), "#")
 		if text = strings.TrimSpace(text); text == "" {
 			continue
 		}
-		c, ok := parseCoords(text)
-		if !ok {
-			return fmt.Errorf("%s:%d: bad dependency coordinates %q", file, line, text)
-		}
-		b.add(c, &model.Source{File: file, Line: line}, false, false, p)
+		b.add(coords{written: text}, &model.Source{File: file, Line: line}, false, false, p)
 	}
 	return s.Err()
 }
 
-type coords struct{ group, artifact, version, typ, classifier, scope string }
+type coords struct {
+	group, artifact, version, typ, classifier, scope string
+	// written is the text of a dependency given as one string, not yet
+	// expanded and split; the parts are empty then.
+	written string
+}
 
 // The format of Dependency.setCoords in maven-resolver-ant-tasks.
 var coordsPattern = regexp.MustCompile(`^([^: ]+):([^: ]+):([^: ]+)((:([^: ]+)(:([^: ]+))?)?:([^: ]+))?$`)

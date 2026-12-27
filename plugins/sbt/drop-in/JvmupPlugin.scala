@@ -21,9 +21,8 @@ object JvmupAdapterPlugin extends AutoPlugin {
   override def globalSettings = Seq(
     commands += Command.args("jvmupUpdates", "<jvmup flags>") { (s: State, args: Seq[String]) =>
       val bin = sys.env.getOrElse("JVMUP_BIN", "jvmup")
-      val root = Project.extract(s).structure.root.getPath
-      val dir = new File(new java.net.URI(Project.extract(s).structure.root.toString))
-      val code = Process(bin +: (args :+ dir.getAbsolutePath)).!
+      val root = new File(Project.extract(s).structure.root)
+      val code = Process(Seq(bin, "check", root.getAbsolutePath) ++ args, root).!
       if (code == 0) s
       else if (code == 1) { s.log.warn("jvmup: updates available"); s.fail }
       else if (code == 3) { s.log.error("jvmup: check incomplete (exit 3)"); s.fail }

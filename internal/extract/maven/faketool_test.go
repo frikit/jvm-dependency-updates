@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
@@ -53,6 +54,11 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeWrite())
 	case "maven":
 		os.Exit(fakeMaven())
+	case "tree":
+		if slices.Contains(os.Args, "-v") {
+			os.Exit(fakeMaven())
+		}
+		extracttest.FakeTree("JVMUP_FAKE_TOOL=sleep")
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "mvn-with-settings":

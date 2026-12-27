@@ -1,12 +1,14 @@
 package sbt
 
 import (
-	"errors"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/frikit/jvm-dependency-updates/internal/extract"
 )
 
 // metaTargetDir returns the directory the meta-build compiles the injected
@@ -62,13 +64,5 @@ func invocation(props, commands []string, goos, toolOptions string) (args, env [
 // build tool exits: a daemon it started may keep them open.
 var waitDelay = 5 * time.Second
 
-// run runs cmd with WaitDelay set. A build tool that exited successfully but
-// left a child process holding its output open has succeeded.
-func run(cmd *exec.Cmd) error {
-	cmd.WaitDelay = waitDelay
-	err := cmd.Run()
-	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		return nil
-	}
-	return err
-}
+// run runs cmd, made with ctx (extract.Run).
+func run(ctx context.Context, cmd *exec.Cmd) error { return extract.Run(ctx, cmd, waitDelay) }

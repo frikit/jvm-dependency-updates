@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime"
 	"slices"
 	"strings"
@@ -44,6 +45,10 @@ func scriptedMill(args []string) int {
 	}
 	if os.Getenv("JVMUP_FAKE_BAT") == "1" {
 		args = millBat(args)
+	}
+	// The answers are found without it (nestedIn); "calls" shows it.
+	if i := slices.Index(args, noBuildLock); i >= 0 {
+		args = slices.Delete(args, i, i+1)
 	}
 	// Mill 1.x stops before it runs anything when the build's mill-opts
 	// hold another flag for running without a daemon than the command line.
@@ -372,6 +377,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 		"core.test: org.scalameta:munit_3:1.0.0:test",
 		"core.test: :not a dependency:: (unparsed dependency not a dependency)",
 		"mill-build: com.goyeau:mill-scalafix_mill1_3:0.5.0:build plugin",
+		"mill-build: :bad:: plugin (unparsed dependency bad)",
 		"mill: com.lihaoyi:mill-dist:1.4.1: build",
 	}
 	if got := summarize(p); !reflect.DeepEqual(got, want) {
@@ -481,11 +487,11 @@ func TestExtractFallbacks(t *testing.T) {
 			calls:    3,
 		},
 		{
-			name: "old object form",
-			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "mvnDeps\nscalaVersion\n", "meta": `{}`, "show": `{"scalaVersion":"2.13.16","mvnDeps":[
-			  {"dep":{"module":{"organization":"o","name":"plain"},"version":"1"},"cross":{"$type":"mill.scalalib.CrossVersion.Constant"}},
-			  {"dep":{"module":{"organization":"o","name":"bin"},"version":"2"},"cross":{"$type":"mill.scalalib.CrossVersion.Binary"}},
-			  {"dep":{"module":{"organization":"o","name":"full"},"version":"3"},"cross":{"$type":"mill.scalalib.CrossVersion.Full"}}]}`},
+			name: "a form jvmup does not know",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "core.mvnDeps\n",
+				"show": `{"core.mvnDeps":["o:n:1",{"module":"o:m"}]}`, "meta": `{"mvnDeps":[{"module":"o:m"}, 1]}`},
+			warnings: []string{"could not read 1 dependency of core.mvnDeps: Mill printed a form jvmup does not know",
+				"could not read 2 dependencies of the Mill build plugins: Mill printed a form jvmup does not know"},
 			modules: 1, calls: 5,
 		},
 	} {
@@ -529,22 +535,83 @@ func TestExtractFallbacks(t *testing.T) {
 	}
 }
 
-func TestDepStrings(t *testing.T) {
+// noStringForm is the object Mill prints for a dependency that has no string
+// form (Mill 1.0.6 and 1.4.2; the parts jvmup does not read are cut).
+func noStringForm(group, name, version, cross string) string {
+	return `{"dep":{"module":{"organization":{"value":"` + group + `"},"name":{"value":"` + name + `"},"attributes":{}},
+		"versionConstraint":"` + version + `","variantSelector":{"$type":"ConfigurationBased","configuration":{"value":""}},
+		"publication":{"name":"","type":{"value":""},"ext":{"value":""},"classifier":{"value":""}},"optional0":true},
+		"cross":` + cross + `,"force":false}`
+}
+
+// The BOM modules of bomModuleDeps, which jvmup's plugin reports, own the
+// versions a module leaves out, next to its BOMs and after depManagement;
+// not those of processors and compiler plugins, nor of a module without
+// them. A module whose repositories failed keeps them (#295).
+func TestBOMModuleOwners(t *testing.T) {
+	dir := t.TempDir()
+	writeFiles(t, dir, map[string]string{".mill-version": "1.4.1\n", "build.mill": "package build\n"})
+	bin, _ := scripted(t, map[string]string{
+		"version": "Mill Build Tool version 1.4.1\n",
+		"resolve": "mvnDeps\napp.mvnDeps\napp.depManagement\napp.annotationProcessorsMvnDeps\napp.scalacPluginMvnDeps\napp.test.mvnDeps\nboth.compileMvnDeps\nboth.bomMvnDeps\n",
+		"show": `{"app.mvnDeps":["o:a:","o:set:1","o:own:"],"app.depManagement":["o:own:2"],"app.annotationProcessorsMvnDeps":["o:ap:"],"app.scalacPluginMvnDeps":["o:cp:"],
+			"app.test.mvnDeps":["o:t:"],"both.compileMvnDeps":["o:a:"],"both.bomMvnDeps":["b:bom:1"],"mvnDeps":["o:r:"]}`,
+		"meta": `{}`,
+		"plugin": `{"modules":[
+			{"name":"app","exact":true,"repositories":[],"bomModules":["platform","libs.bom"]},
+			{"name":"app.test","exact":true,"repositories":[]},
+			{"name":"both","error":"boom","bomModules":["platform"]},
+			{"name":"","exact":true,"repositories":[],"bomModules":["platform"]}]}`,
+	})
+	p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, m := range p.Modules {
+		for _, d := range m.Dependencies {
+			if m.Name != "mill" {
+				got = append(got, m.Name+" "+d.Artifact+":"+d.Version+" "+d.ManagedBy)
+			}
+		}
+	}
+	want := []string{
+		"(root) r: bom module platform",
+		"app a: bom module platform or module libs.bom", "app set:1 ", "app own:2 dependencyManagement", "app own:2 ", "app cp: ", "app ap: ",
+		"app.test t: ",
+		"both a: bom b:bom or module platform", "both bom:1 ",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+// A dependency with .optional(), .withConfiguration(...) or
+// .withDottyCompat(...) is an object next to the strings of the others; each
+// is read, and one of another form is counted, not dropped (#264).
+func TestReadDeps(t *testing.T) {
+	slf4j := millDep{group: "o", name: "s", version: "1", cross: "none"}
+	object := func(cross string) string { return noStringForm("o", "n", "2", cross) }
 	for _, tc := range []struct {
-		raw  string
-		want []string
+		raw    string
+		want   []millDep
+		unread int
 	}{
-		{`["a:b:1","c::d:2"]`, []string{"a:b:1", "c::d:2"}},
-		{`[]`, []string{}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Binary"}}]`, []string{"o::n:1"}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Full"}}]`, []string{"o:::n:1"}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"}}]`, []string{"o:n:1"}},
-		{`{"a":1}`, nil},
-		{`"a:b:1"`, nil},
-		{`[1]`, nil},
+		{`["o:s:1"]`, []millDep{slf4j}, 0},
+		{`[]`, nil, 0},
+		{`["o:s:1",` + object(`{"$type":"Constant","value":"","platformed":false}`) + `,"o:s:1"]`,
+			[]millDep{slf4j, {group: "o", name: "n", version: "2", cross: "none"}, slf4j}, 0},
+		{`[` + object(`{"$type":"Binary","platformed":true}`) + `,` + object(`{"$type":"Full","platformed":false}`) + `]`,
+			[]millDep{{group: "o", name: "n", version: "2", cross: "binary", platform: true}, {group: "o", name: "n", version: "2", cross: "full"}}, 0},
+		{`[` + object(`{"$type":"Constant","value":"_2.13","platformed":true}`) + `]`,
+			[]millDep{{group: "o", name: "n", version: "2", cross: "constant", suffix: "_2.13", platform: true}}, 0},
+		{`["not a dependency","o:s:1"]`, []millDep{{unparsed: "not a dependency"}, slf4j}, 0},
+		{`["o:s:1",1,{"a":1},` + object(`{"$type":"New"}`) + `,null]`, []millDep{slf4j}, 4},
+		{`{"a":1}`, nil, 1},
+		{`"a:b:1"`, nil, 1},
 	} {
-		if got := depStrings(json.RawMessage(tc.raw)); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: %q, want %q", tc.raw, got, tc.want)
+		if got, unread := readDeps(json.RawMessage(tc.raw)); !reflect.DeepEqual(got, tc.want) || unread != tc.unread {
+			t.Errorf("%s: %+v and %d unread, want %+v and %d", tc.raw, got, unread, tc.want, tc.unread)
 		}
 	}
 }
@@ -769,6 +836,65 @@ func TestUnknownVersionRunsWithI(t *testing.T) {
 		if !strings.HasPrefix(c, "-i ") {
 			t.Errorf("call %q without -i first", c)
 		}
+	}
+}
+
+// A task of the same build that runs jvmup holds the lock on Mill's output
+// folder until jvmup ends, so every task run then goes without the lock,
+// also one that is run again; every other run keeps it (#263).
+func TestNestedRunWithoutLock(t *testing.T) {
+	saved := hostOS
+	t.Cleanup(func() { hostOS = saved })
+	// Behind the flags Mill reads in front of a task.
+	nested := regexp.MustCompile(`^(--no-daemon |-i )?--ticker false (--no-daemon )?--no-build-lock [^ ]`)
+	for _, tc := range []struct {
+		name, goos, pin, build, opts string
+		want                         bool
+	}{
+		{"pinned", "linux", "1.4.2", ".", "", true},
+		{"windows", "windows", "1.4.2", ".", "", true},
+		{"windows, flag not read", "windows", "1.0.4", ".", "", true},
+		// Only a task of Mill 1.x sets the variable.
+		{"unknown version", "linux", "", ".", "", true},
+		{"refused flag", "linux", "", ".", "--no-daemon", true},
+		{"not nested", "linux", "1.4.2", "", "", false},
+		{"another build", "linux", "1.4.2", "..", "", false},
+		{"no such build", "linux", "1.4.2", "gone", "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hostOS = tc.goos
+			dir := t.TempDir()
+			files := map[string]string{"build.mill": "package build\n"}
+			if tc.opts != "" {
+				files[".mill-opts"] = tc.opts + "\n"
+			}
+			writeFiles(t, dir, files)
+			answers := map[string]string{"resolve": resolved, "show": shown, "meta": `{}`}
+			if tc.pin != "" {
+				answers["version"] = "Mill Build Tool version " + tc.pin + "\n"
+			}
+			bin, calls := scripted(t, answers)
+			t.Setenv(envBuild, "")
+			if tc.build != "" {
+				t.Setenv(envBuild, filepath.Join(dir, tc.build))
+			}
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(p.Modules) < 3 {
+				t.Errorf("modules %q", summarize(p))
+			}
+			got := callsOf(t, calls)
+			if len(got) < 5 || got[0] != "-i --version" {
+				t.Fatalf("calls %q", got)
+			}
+			for _, c := range got[1:] {
+				if n := strings.Count(c, noBuildLock); tc.want && (n != 1 || !nested.MatchString(c)) || !tc.want && n != 0 {
+					t.Errorf("call %q, want %s: %v", c, noBuildLock, tc.want)
+				}
+			}
+		})
 	}
 }
 

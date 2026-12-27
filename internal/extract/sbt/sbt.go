@@ -12,6 +12,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"io"
 	"maps"
 	"net/url"
@@ -63,13 +64,24 @@ type rawRepo struct {
 	Layout string `json:"layout"`
 }
 
+// rawUnsearched is a resolver jvmup does not search. Ivy marks one that
+// only Ivy asks: sbt's coursier ignores it.
+type rawUnsearched struct {
+	Name string `json:"name"`
+	Ivy  bool   `json:"ivy"`
+}
+
 type rawModule struct {
-	Name               string     `json:"name"`
-	ScalaVersion       string     `json:"scalaVersion"`
-	ScalaBinaryVersion string     `json:"scalaBinaryVersion"`
-	Dependencies       []rawDep   `json:"dependencies"`
-	Repositories       []rawRepo  `json:"repositories"`
-	CrossBuilds        []rawCross `json:"crossBuilds"`
+	Name               string   `json:"name"`
+	ScalaVersion       string   `json:"scalaVersion"`
+	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
+	Dependencies       []rawDep `json:"dependencies"`
+	// Overrides are the dependencyOverrides.
+	Overrides    []rawDep  `json:"overrides"`
+	Repositories []rawRepo `json:"repositories"`
+	// Unsearched are the resolvers Repositories leaves out.
+	Unsearched  []rawUnsearched `json:"unsearched"`
+	CrossBuilds []rawCross      `json:"crossBuilds"`
 	// UseCoursier is the project's useCoursier; nil where sbt has none
 	// (sbt 2).
 	UseCoursier *bool `json:"useCoursier"`
@@ -92,17 +104,22 @@ type rawCross struct {
 	ScalaVersion       string   `json:"scalaVersion"`
 	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
 	Dependencies       []rawDep `json:"dependencies"`
+	Overrides          []rawDep `json:"overrides"`
 }
 
 type rawMeta struct {
 	// UseCoursier is the meta-build's own useCoursier, which the build's
 	// does not set; nil where sbt has none.
-	UseCoursier        *bool     `json:"useCoursier"`
-	ScalaVersion       string    `json:"scalaVersion"`
-	ScalaBinaryVersion string    `json:"scalaBinaryVersion"`
-	SbtBinaryVersion   string    `json:"sbtBinaryVersion"`
-	Dependencies       []rawDep  `json:"dependencies"`
-	Repositories       []rawRepo `json:"repositories"`
+	UseCoursier        *bool    `json:"useCoursier"`
+	ScalaVersion       string   `json:"scalaVersion"`
+	ScalaBinaryVersion string   `json:"scalaBinaryVersion"`
+	SbtBinaryVersion   string   `json:"sbtBinaryVersion"`
+	Dependencies       []rawDep `json:"dependencies"`
+	// Overrides are the dependencyOverrides.
+	Overrides    []rawDep  `json:"overrides"`
+	Repositories []rawRepo `json:"repositories"`
+	// Unsearched are the resolvers Repositories leaves out.
+	Unsearched []rawUnsearched `json:"unsearched"`
 	// PlayVersion holds the constants of play.core.PlayVersion on the
 	// meta-build's classpath, by name; none without Play.
 	PlayVersion map[string]string `json:"playVersion"`
@@ -138,6 +155,10 @@ type rawExport struct {
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (*model.Project, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
+		return nil, err
+	}
+	// sbt would wait for a pipe without end.
+	if err := readfile.CheckIn(dir, "build.sbt", filepath.Join("project", "build.properties")); err != nil {
 		return nil, err
 	}
 	tmp, err := os.MkdirTemp("", "jvmup-sbt-")
@@ -190,8 +211,14 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if bin == "" {
 		bin = "sbt"
 	}
+	if err := extract.OnPath(ctx, dir, bin); err != nil {
+		return nil, fmt.Errorf("sbt export failed: %w", err)
+	}
 	// Server autostart is off so we never collide with an IDE's sbt.
-	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false"}
+	// forcestart lets the export load a build that another sbt has open,
+	// such as the one that runs jvmup's plugin: without it sbt ends on
+	// Windows, where the second one gets no boot socket.
+	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.server.forcestart=true", "-Dsbt.supershell=false", "-Dsbt.color=false"}
 	commands := []string{
 		"--addPluginSbtFile=" + pluginFileArg(injectFile),
 		// jvmupExport takes the rest of the command as the path, spaces included.
@@ -217,7 +244,7 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	reads := readBuild(dir)
 	registerCredentialsFiles(dir, reads.credentials)
 	cmd.Stdout, cmd.Stderr = held, held
-	err = run(cmd)
+	err = run(ctx, cmd)
 	if err != nil && ctx.Err() != nil {
 		// Stopped: the context says why, not the signal that ended sbt.
 		err = ctx.Err()
@@ -332,10 +359,17 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 		project string
 		repos   []model.Repository
 		creds   []*sbtCredential
+		// incomplete names the resolvers coursier also asks that repos
+		// leaves out.
+		incomplete string
 	}
 	var sets []set
-	add := func(project string, rs []rawRepo, cs []sbtCredential) {
+	add := func(project string, rs []rawRepo, left []rawUnsearched, cs []sbtCredential) {
 		r := repos(rs, false)
+		why := incomplete
+		if !dynamic {
+			why = incompleteReason(left, false)
+		}
 		defaults := 0
 		if dynamic {
 			r = slices.DeleteFunc(r, func(r model.Repository) bool { return r.Ivy() })
@@ -362,27 +396,27 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 			}
 		}
 		for _, s := range sets {
-			if slices.Equal(s.repos, r) && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
+			if slices.Equal(s.repos, r) && s.incomplete == why && slices.EqualFunc(s.creds, creds, func(a, b *sbtCredential) bool { return a == nil && b == nil || a != nil && b != nil && *a == *b }) {
 				return
 			}
 		}
-		sets = append(sets, set{project, r, creds})
+		sets = append(sets, set{project, r, creds, why})
 	}
 	// Only the projects of the root build: another build's (a ProjectRef)
 	// are formatted with that build's plugins and .scalafmt.conf.
 	root := rootBuild(dir, raw)
 	for _, m := range raw.Modules {
 		if m.Root {
-			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
+			add(m.Name, m.Repositories, m.Unsearched, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	for _, m := range raw.Modules {
 		if m.Build == "" || m.Build == root {
-			add(m.Name, m.Repositories, own[projectKey(m.Build, m.Name)])
+			add(m.Name, m.Repositories, m.Unsearched, own[projectKey(m.Build, m.Name)])
 		}
 	}
 	if len(sets) == 0 {
-		add("", raw.Meta.Repositories, nil)
+		add("", raw.Meta.Repositories, raw.Meta.Unsearched, nil)
 	}
 	withCreds := slices.ContainsFunc(sets, func(s set) bool { return slices.ContainsFunc(s.creds, func(c *sbtCredential) bool { return c != nil }) })
 	for i, s := range sets {
@@ -414,7 +448,7 @@ func addScalafmt(p *model.Project, dir string, raw *rawExport, own map[string][]
 					Source: "sbt-scalafmt's credentials for host " + c.Host + " of project " + cmp.Or(s.project, "root")})
 			}
 		}
-		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: incomplete})
+		p.Modules = append(p.Modules, model.Module{Name: name, Dependencies: []model.Dependency{*d}, Repositories: rs, RepositoriesIncomplete: s.incomplete})
 	}
 }
 
@@ -647,10 +681,13 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			ScalaVersion:       m.ScalaVersion,
 			ScalaBinaryVersion: m.ScalaBinaryVersion,
 			Repositories:       repos(m.Repositories, ivy(m.UseCoursier)),
+
+			RepositoriesIncomplete: incompleteReason(m.Unsearched, ivy(m.UseCoursier)),
 		}
 		for _, d := range m.Dependencies {
 			mod.Dependencies = append(mod.Dependencies, dep(d, model.KindLibrary))
 		}
+		mod.Dependencies = addOverrides(mod.Dependencies, m.Overrides, model.KindLibrary)
 		for _, c := range m.CrossBuilds {
 			if c.ScalaVersion == "" || c.ScalaVersion == m.ScalaVersion {
 				continue
@@ -659,6 +696,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			for _, d := range c.Dependencies {
 				cb.Dependencies = append(cb.Dependencies, dep(d, model.KindLibrary))
 			}
+			cb.Dependencies = addOverrides(cb.Dependencies, c.Overrides, model.KindLibrary)
 			mod.CrossBuilds = append(mod.CrossBuilds, cb)
 		}
 		p.Modules = append(p.Modules, mod)
@@ -670,6 +708,8 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		ScalaVersion:       raw.Meta.ScalaVersion,
 		ScalaBinaryVersion: raw.Meta.ScalaBinaryVersion,
 		Repositories:       repos(raw.Meta.Repositories, ivy(raw.Meta.UseCoursier)),
+
+		RepositoriesIncomplete: incompleteReason(raw.Meta.Unsearched, ivy(raw.Meta.UseCoursier)),
 	}
 	if raw.SbtVersion != "" {
 		meta.Dependencies = append(meta.Dependencies, model.Dependency{
@@ -677,6 +717,7 @@ func toModel(dir string, raw *rawExport) *model.Project {
 			Kind: model.KindBuildDep, Source: &model.Source{File: filepath.Join(dir, "project", "build.properties")},
 		})
 	}
+	first := len(meta.Dependencies)
 	for _, d := range raw.Meta.Dependencies {
 		if isScalaLibrary(d.Group, d.Name) {
 			continue // chosen by sbt itself, follows the sbt version
@@ -685,14 +726,48 @@ func toModel(dir string, raw *rawExport) *model.Project {
 		if isPlugin(d) {
 			kind = model.KindPlugin
 		}
-		md := dep(d, kind)
-		md.Source = &model.Source{File: filepath.Join(dir, "project")}
-		meta.Dependencies = append(meta.Dependencies, md)
+		meta.Dependencies = append(meta.Dependencies, dep(d, kind))
+	}
+	meta.Dependencies = addOverrides(meta.Dependencies, raw.Meta.Overrides, model.KindBuildDep)
+	for i := range meta.Dependencies[first:] {
+		meta.Dependencies[first+i].Source = &model.Source{File: filepath.Join(dir, "project")}
 	}
 	if len(meta.Dependencies) > 0 {
 		p.Modules = append(p.Modules, meta)
 	}
 	return p
+}
+
+// addOverrides adds the dependencyOverrides to deps, each with the scope
+// override. One that is also in deps at that version stays one row, whose
+// scope names both ("compile,override"). A meta-build's own Scala is left
+// out, as in its libraryDependencies.
+func addOverrides(deps []model.Dependency, overrides []rawDep, kind string) []model.Dependency {
+	const scope = "override"
+	for _, o := range overrides {
+		if kind == model.KindBuildDep && isScalaLibrary(o.Group, o.Name) {
+			continue
+		}
+		d := dep(o, kind)
+		if kind == model.KindBuildDep && isPlugin(o) {
+			d.Kind = model.KindPlugin
+		}
+		d.Scope = scope
+		found := false
+		for i := range deps {
+			e := &deps[i]
+			if e.Group == d.Group && e.Artifact == d.Artifact && e.Version == d.Version {
+				found = true
+				if e.Scope != scope && !strings.HasSuffix(e.Scope, ","+scope) {
+					e.Scope = strings.TrimPrefix(e.Scope+","+scope, ",")
+				}
+			}
+		}
+		if !found {
+			deps = append(deps, d)
+		}
+	}
+	return deps
 }
 
 func dep(d rawDep, kind string) model.Dependency {
@@ -799,11 +874,31 @@ func repos(rs []rawRepo, ivy bool) []model.Repository {
 	return out
 }
 
+// incompleteReason says why the repositories of a project may lack one it
+// resolves from (model.Module's RepositoriesIncomplete): it names the
+// resolvers of unsearched that sbt asks, with Ivy or with coursier; "" for
+// none.
+func incompleteReason(unsearched []rawUnsearched, ivy bool) string {
+	var names []string
+	for _, r := range unsearched {
+		if (ivy || !r.Ivy) && !slices.Contains(names, r.Name) {
+			names = append(names, r.Name)
+		}
+	}
+	switch len(names) {
+	case 0:
+		return ""
+	case 1:
+		return "sbt also resolves from resolver " + names[0] + ", which jvmup does not search"
+	}
+	return "sbt also resolves from resolvers " + strings.Join(names, ", ") + ", which jvmup does not search"
+}
+
 // readSbtVersion returns sbt.version from project/build.properties, read as
 // java.util.Properties does, as the sbt launcher reads it: the last
 // occurrence wins and ':' or whitespace may separate key and value.
 func readSbtVersion(dir string) string {
-	data, err := os.ReadFile(filepath.Join(dir, "project", "build.properties"))
+	data, err := readfile.Read(filepath.Join(dir, "project", "build.properties"))
 	if err != nil {
 		return ""
 	}

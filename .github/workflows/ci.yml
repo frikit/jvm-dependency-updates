@@ -135,6 +135,8 @@ jobs:
             *) echo "no packages for $PART"; exit 1 ;;
           esac
           go test -count=1 -timeout 45m "${only[@]}" $pkgs
+          # The tests of the lookups that ask Maven Central.
+          case "$PART" in Gradle*) go test -count=1 -run Integration ./internal/metadata/ ;; esac
       - name: Smoke run on every fixture
         if: matrix.part == 'command line'
         run: |
@@ -179,8 +181,9 @@ jobs:
           gradle --version | grep '^Gradle'
           gradle --version | grep -qx "Gradle $GRADLE_VERSION"
       # Exports real builds with each kind of credentials and looks the
-      # private library up with what Gradle reported.
-      - run: go test -count=1 -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems' ./internal/extract/gradle/
+      # private library up with what Gradle reported; exports the
+      # repositories' content filters, which Gradle 8.5 holds differently.
+      - run: go test -count=1 -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems|TestIntegrationContent|TestContentFilterRepositories|TestBuildscriptPluginRepositories|TestUnsearchedRepositories' ./internal/extract/gradle/
 
   plugins:
     name: Plugin (${{ matrix.tool }})
@@ -211,10 +214,16 @@ jobs:
             "https://repo1.maven.org/maven2/com/lihaoyi/mill-dist/${MILL_VERSION}/mill-dist-${MILL_VERSION}-mill.sh"
           chmod +x "$HOME/.local/bin/mill"
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      # test.sh builds the real jvmup.
+      - if: matrix.tool == 'mill'
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
       - if: matrix.tool == 'mill'
         name: The embedded Mill plugin jar matches its source
         run: scripts/build-mill-plugin.sh --check
       - name: Build and test
+        timeout-minutes: 30
         working-directory: plugins/${{ matrix.tool }}
         run: |
           case "${{ matrix.tool }}" in
@@ -223,3 +232,9 @@ jobs:
             maven)  mvn -B verify ;;
             mill)   ./test.sh ;;
           esac
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Run jvmup itself from inside the build tool
+        timeout-minutes: 15
+        run: plugins/run-jvmup.sh ${{ matrix.tool }}

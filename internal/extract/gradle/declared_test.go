@@ -119,6 +119,38 @@ func TestReadBuildWords(t *testing.T) {
 	}
 }
 
+// A folder build below a project's src is a package, not output; that of a
+// project somewhere below a src is output (#289).
+func TestReadBuildWordsPackageBuild(t *testing.T) {
+	root := t.TempDir()
+	writeFiles(t, root, map[string]string{
+		"settings.gradle.kts": ``,
+		"buildSrc/src/main/kotlin/com/example/build/QualityPlugin.kt":     `quality-lib`,
+		"buildSrc/src/main/kotlin/com/example/build/more/build/Deeper.kt": `deeper-lib`,
+		"buildSrc/build/generated/Accessors.kt":                           `accessors`,
+		"src/app/build.gradle":                                            `app-lib`,
+		"src/app/build/generated.gradle":                                  `app-output`,
+		"src/plain/build/generated.gradle":                                `plain-output`,
+		"src/plain/deps.gradle":                                           `plain-lib`,
+		"buildSrc/src/logic/settings.gradle":                              ``,
+		"buildSrc/src/logic/build/Generated.kt":                           `logic-output`,
+		"buildSrc/src/main/kotlin/.gradle/Cache.kt":                       `cache`,
+	})
+	// src/plain is a project without a build file.
+	w, err := readBuildWords([]buildDir{{path: root}, {path: filepath.Join(root, "src", "plain")}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for word, want := range map[string]bool{
+		"quality-lib": true, "deeper-lib": true, "app-lib": true, "plain-lib": true,
+		"accessors": false, "app-output": false, "plain-output": false, "logic-output": false, "cache": false,
+	} {
+		if w.whole[word] != want {
+			t.Errorf("%s read: %v, want %v", word, w.whole[word], want)
+		}
+	}
+}
+
 func TestDropPluginTools(t *testing.T) {
 	root := t.TempDir()
 	flat := t.TempDir()

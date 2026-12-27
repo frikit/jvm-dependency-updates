@@ -265,7 +265,7 @@ func TestRepositories(t *testing.T) {
 			{ID: "https://repo.spring.io/release", URL: "https://repo.spring.io/release"},
 			{ID: "https://dl.google.com/dl/android/maven2/", URL: "https://dl.google.com/dl/android/maven2/"},
 			{ID: "jitpack", URL: "https://jitpack.io"},
-			{ID: "https://repo.company.com/maven", URL: "https://repo.company.com/maven"},
+			{ID: "https://repo.company.com/maven", URL: "https://repo.company.com/maven", URLUserinfo: true},
 		}},
 		{"override and disable defaults", `repositories:
   - id: mavenCentral
@@ -280,6 +280,7 @@ func TestRepositories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := extractFiles(t, map[string]string{"module.yaml": tc.yaml})
+			extract.MoveUserinfo(p)
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Fatal(got)
 			}
@@ -393,5 +394,39 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
+	}
+}
+
+func TestProcessors(t *testing.T) {
+	_, got := extractFiles(t, map[string]string{
+		"module.yaml": `product: jvm/app
+settings:
+  kotlin:
+    ksp:
+      version: 2.3.6
+      processors:
+        - androidx.room:room-compiler:2.7.0
+        - ../my-processor
+settings@jvm:
+  java:
+    annotationProcessing:
+      processors:
+        - $libs.auto.service
+`,
+		"libs.versions.toml": "[libraries]\nauto-service = \"com.google.auto.service:auto-service:1.1.1\"\n",
+	})
+	want := []string{
+		"androidx.room:room-compiler:2.7.0 settings.kotlin.ksp module.yaml@7",
+		":../my-processor: settings.kotlin.ksp module.yaml@8 unchecked(module dependency)",
+		"com.google.auto.service:auto-service:1.1.1 settings@jvm.java.annotationProcessing libs.versions.toml@2",
+	}
+	for name, deps := range got {
+		if !reflect.DeepEqual(deps, want) {
+			t.Errorf("%s: got %q, want %q", name, deps, want)
+		}
+	}
+	dir := write(t, map[string]string{"module.yaml": "settings:\n  kotlin:\n    ksp:\n      processors: a:b:1\n"})
+	if _, err := (Extractor{}).Extract(context.Background(), dir, extract.Options{}); err == nil || !strings.Contains(err.Error(), "line 4: kotlin.ksp.processors must be a list") {
+		t.Errorf("error %v", err)
 	}
 }

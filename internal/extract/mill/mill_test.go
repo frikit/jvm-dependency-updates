@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -25,6 +26,11 @@ func TestParseDep(t *testing.T) {
 		{"org.scalameta:::semanticdb-scalac:4.8.0", "org.scalameta", "semanticdb-scalac", "4.8.0", "full", false},
 		{"com.goyeau::mill-scalafix::0.6.0", "com.goyeau", "mill-scalafix", "0.6.0", "binary", true},
 		{"org.lwjgl:lwjgl:3.3.1;classifier=natives-macos", "org.lwjgl", "lwjgl", "3.3.1", "none", false},
+		{"org.a:plain:", "org.a", "plain", "", "none", false},
+		{"org.a::cross:", "org.a", "cross", "", "binary", false},
+		{"org.a::platform::", "org.a", "platform", "", "binary", true},
+		{"org.a:cls:;classifier=x", "org.a", "cls", "", "none", false},
+		{"org.a:bare", "org.a", "bare", "", "none", false},
 	}
 	for _, c := range cases {
 		d, ok := parseDep(c.in)
@@ -35,7 +41,7 @@ func TestParseDep(t *testing.T) {
 			t.Errorf("%s: got %+v", c.in, d)
 		}
 	}
-	for _, bad := range []string{"", "org", "org:name", "org::::name:1"} {
+	for _, bad := range []string{"", "org", "org:", "org::", ":name:1", "org::::name:1"} {
 		if _, ok := parseDep(bad); ok {
 			t.Errorf("%q should not parse", bad)
 		}
@@ -90,6 +96,163 @@ func TestToModules(t *testing.T) {
 	for _, d := range app.Dependencies {
 		if d.Kind == "language" {
 			t.Errorf("Java module got a Scala library: %+v", d)
+		}
+	}
+}
+
+// Dependencies without a string form keep their rows, with the artifact Mill
+// resolves: .withDottyCompat takes the Scala 2.13 one, also in a module whose
+// platform has a suffix (#264).
+func TestDependenciesWithoutStringForm(t *testing.T) {
+	object := func(name, cross string) string { return noStringForm("o", name, "1", cross) }
+	mods := modulesFrom(t, `{"core.scalaVersion":"3.3.3","core.platformSuffix":"_sjs1","core.mvnDeps":["o:first:1",`+
+		object("optional", `{"$type":"Constant","value":"","platformed":false}`)+`,`+
+		object("binary", `{"$type":"Binary","platformed":true}`)+`,`+
+		object("full", `{"$type":"Full","platformed":false}`)+`,`+
+		object("compat", `{"$type":"Constant","value":"_2.13","platformed":false}`)+`,`+
+		object("platform", `{"$type":"Constant","value":"_2.13","platformed":true}`)+`,"o:last:1"],
+		"java.mvnDeps":[`+object("compat", `{"$type":"Constant","value":"_2.13","platformed":false}`)+`]}`)
+	var got []string
+	for _, d := range slices.Concat(mods["core"].Dependencies[1:], mods["java"].Dependencies) {
+		got = append(got, d.Name+" "+d.Artifact+" "+d.CrossVersion+" "+d.UncheckedReason)
+	}
+	want := []string{"first first none ", "optional optional none ", "binary binary_sjs1_3 binary ", "full full_3.3.3 full ",
+		"compat compat_2.13 constant ", "platform platform_sjs1_2.13 constant ", "last last none ", "compat compat_2.13 constant "}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// A dependency without a version takes it from the BOMs of its module, also
+// those a framework module adds, and has no version without one. The rows of
+// one dependency with and without a classifier are one (#265).
+func TestVersionlessAndClassifierDependencies(t *testing.T) {
+	mods := modulesFrom(t, `{"core.scalaVersion":"2.13.12",
+		"core.mvnDeps":["o:none:","o::cross:","o:cls:;classifier=x","o:set:1"],"core.bomMvnDeps":["b:bom:2","b::scala-bom:3"],
+		"boot.mvnDeps":["o:none:"],"boot.mandatoryBomMvnDeps":["b:boot-bom:4"],
+		"plain.mvnDeps":["o:none:"],
+		"native.mvnDeps":["o:lwjgl:1","o:lwjgl:1;classifier=linux","o:lwjgl:1;classifier=macos","o:lwjgl:2;classifier=macos"],"native.runMvnDeps":["o:lwjgl:1"]}`)
+	for module, want := range map[string][]string{
+		"core": {"scala-library:2.13.12 ", "none: bom b:bom or b:scala-bom_2.13", "cross_2.13: bom b:bom or b:scala-bom_2.13",
+			"cls: bom b:bom or b:scala-bom_2.13", "set:1 ", "bom:2 ", "scala-bom_2.13:3 "},
+		"boot":   {"none: bom b:boot-bom", "boot-bom:4 "},
+		"plain":  {"none: "},
+		"native": {"lwjgl:1 ", "lwjgl:2 ", "lwjgl:1 "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.ManagedBy)
+			if d.UncheckedReason != "" || d.Source == nil {
+				t.Errorf("%s: %+v", module, d)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// kotlinVersion has a row as scalaVersion has, and the BOMs a module type of
+// Mill's adds have rows; a test module repeats neither (#295).
+func TestKotlinVersionAndFrameworkBOMs(t *testing.T) {
+	mods := modulesFrom(t, `{
+		"k.kotlinVersion":"2.0.0","k.mvnDeps":["o:n:1"],"k.mandatoryBomMvnDeps":["b:boot:3"],
+		"k.test.kotlinVersion":"2.0.0","k.test.mvnDeps":["o:t:1","o:v:"],"k.test.mandatoryBomMvnDeps":["b:boot:3"],
+		"other.kotlinVersion":"2.0.0","other.mvnDeps":[],"other.test.kotlinVersion":"2.1.0","other.test.mvnDeps":[],
+		"same.kotlinVersion":"2.0.0","same.mvnDeps":["org.jetbrains.kotlin:kotlin-stdlib:2.0.0"],
+		"managed.kotlinVersion":"2.0.0","managed.bomMvnDeps":["b:bom:1"],"managed.mvnDeps":["org.jetbrains.kotlin:kotlin-stdlib:"],
+		"kmp.kotlinVersion":"2.0.0","kmp.jvm.kotlinVersion":"2.0.0","kmp.jvm.mvnDeps":["o:n:1"],"kmp.jvm.test.kotlinVersion":"2.0.0","kmp.jvm.test.mvnDeps":[],
+		"both.kotlinVersion":"2.0.0","both.mvnDeps":[],"both.scalaVersion":"2.13.12"}`)
+	for module, want := range map[string][]string{
+		"k":          {"kotlin-stdlib:2.0.0 compile language ", "n:1 compile library ", "boot:3 import bom "},
+		"k.test":     {"t:1 test library ", "v: test library bom b:boot"},
+		"kmp":        nil,
+		"kmp.jvm":    {"kotlin-stdlib:2.0.0 compile language ", "n:1 compile library "},
+		"other":      {"kotlin-stdlib:2.0.0 compile language "},
+		"other.test": {"kotlin-stdlib:2.1.0 test language "},
+		"same":       {"kotlin-stdlib:2.0.0 compile library "},
+		"managed":    {"kotlin-stdlib:2.0.0 compile language ", "kotlin-stdlib: compile library bom b:bom", "bom:1 import bom "},
+		"both":       {"kotlin-stdlib:2.0.0 compile language ", "scala-library:2.13.12 compile language "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.Kind+" "+d.ManagedBy)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// Of mandatoryMvnDeps, which module types of Mill's fill, the entries whose
+// version the build sets have rows; not those Mill versions itself, those
+// another row shows, and those a test module takes from its parent (#297).
+func TestMandatoryDependencies(t *testing.T) {
+	js3 := noStringForm("org.scala-js", "scalajs-library", "1.16.0", `{"$type":"Constant","value":"_2.13","platformed":false}`)
+	mods := modulesFrom(t, `{
+		"s.scalaVersion":"3.3.6","s.mandatoryMvnDeps":["org.scala-lang::scala3-library:3.3.6"],
+		"s.test.scalaVersion":"3.3.6","s.test.mandatoryMvnDeps":["org.scala-lang::scala3-library:3.3.6","org.scalameta::munit::1.0.0","dev.zio::zio-test:2.1.0"],
+		"j.test.mandatoryMvnDeps":["com.github.sbt.junit:jupiter-interface:0.13.3","org.junit.platform:junit-platform-launcher:","org.junit.jupiter:junit-jupiter-api:5.12.0"],
+		"j.test.bomMvnDeps":["org.junit:junit-bom:5.12.0"],
+		"j4.test.mvnDeps":["junit:junit:4.13.1","o:v:"],"j4.test.mandatoryMvnDeps":["com.github.sbt:junit-interface:0.13.2","junit:junit:4.13.1"],
+		"tng.test.mvnDeps":["org.testng:testng:7.8.0"],"tng.test.mandatoryMvnDeps":["com.lihaoyi:mill-contrib-testng:1.4.2","org.testng:testng:7.9.0"],
+		"g.mandatoryMvnDeps":["org.apache.groovy:groovy:4.0.24"],
+		"g.test.mandatoryMvnDeps":["org.apache.groovy:groovy:4.0.24","org.spockframework:spock-core:2.3-groovy-4.0"],
+		"k.kotlinVersion":"2.1.0","k.mvnDeps":[],"k.mandatoryMvnDeps":["org.jetbrains.kotlin:kotlin-stdlib-js:2.1.0"],
+		"k.test.kotlinVersion":"2.1.0","k.test.mvnDeps":[],"k.test.mandatoryMvnDeps":["org.jetbrains.kotlin:kotlin-stdlib-js:2.1.0","org.jetbrains.kotlin:kotlin-test:2.1.0"],
+		"js2.scalaVersion":"2.13.12","js2.scalacPluginMvnDeps":["org.scala-js:::scalajs-compiler:1.16.0"],
+		"js2.mandatoryMvnDeps":["org.scala-lang:scala-library:2.13.12","org.scala-js::scalajs-library:1.16.0","org.scala-js::scalajs-scalalib:2.13.12+1.16.0"],
+		"js3.scalaVersion":"3.3.6","js3.scalacPluginMvnDeps":["o:plugin:1"],"js3.mandatoryMvnDeps":["org.scala-lang::scala3-library::3.3.6",`+js3+`],
+		"js3.test.scalaVersion":"3.3.6","js3.test.mandatoryMvnDeps":[`+js3+`,"org.scala-js:scalajs-test-bridge_2.13:1.16.0"],
+		"n.scalaVersion":"3.3.6","n.scalacPluginMvnDeps":["org.scala-native:::nscplugin:0.5.4"],"n.mandatoryMvnDeps":["org.scala-native::nativelib::0.5.4","org.scala-native::scala3lib::3.3.6+0.5.4"]}`)
+	for module, want := range map[string][]string{
+		"s":        {"scala3-library_3:3.3.6:compile"},
+		"s.test":   {"munit_3:1.0.0:test", "zio-test_3:2.1.0:test"},
+		"j.test":   {"junit-jupiter-api:5.12.0:test", "junit-bom:5.12.0:import"},
+		"j4.test":  {"junit:4.13.1:test", "v::test"},
+		"tng.test": {"testng:7.8.0:test", "testng:7.9.0:test"},
+		"g":        {"groovy:4.0.24:compile"},
+		"g.test":   {"spock-core:2.3-groovy-4.0:test"},
+		"k":        {"kotlin-stdlib:2.1.0:compile"},
+		"k.test":   nil,
+		"js2":      {"scala-library:2.13.12:compile", "scalajs-compiler_2.13.12:1.16.0:compiler-plugin"},
+		"js3":      {"scala3-library_3:3.3.6:compile", "scalajs-library_2.13:1.16.0:compile", "plugin:1:compiler-plugin"},
+		"js3.test": nil,
+		"n":        {"scala3-library_3:3.3.6:compile", "nscplugin_3.3.6:0.5.4:compiler-plugin"},
+	} {
+		if got := rows(mods[module]); !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
+		}
+	}
+}
+
+// Compiler plugins, annotation and symbol processors and depManagement have
+// rows of their own, which a test module does not repeat, and depManagement
+// sets the missing version of the same dependency, type and classifier
+// before a BOM does; a module without these tasks is read as before (#266).
+func TestPluginProcessorAndManagementTasks(t *testing.T) {
+	mods := modulesFrom(t, `{
+		"core.scalaVersion":"2.13.12","core.mvnDeps":["o:managed:","o:managed:;classifier=x","o:other:"],"core.bomMvnDeps":["b:bom:2"],
+		"core.depManagement":["o:managed:1","o:unused:;exclude=a:b"],
+		"core.scalacPluginMvnDeps":["o:::kp:3","o:nov:"],"core.scalaDocPluginMvnDeps":["o:::kp:3","o:nov:","o:doc:4"],
+		"core.test.scalaVersion":"2.13.12","core.test.mvnDeps":["o:managed:"],"core.test.depManagement":["o:managed:1"],
+		"core.test.scalacPluginMvnDeps":["o:::kp:3","o:nov:","o:own:5"],"core.test.scalaDocPluginMvnDeps":["o:::kp:3","o:nov:","o:own:5"],
+		"kt.kotlincPluginMvnDeps":["o:ser:6"],"kt.kotlinSymbolProcessors":["o:ksp:7"],"kt.annotationProcessorsMvnDeps":["o:ap:8","o:apb:"],"kt.bomMvnDeps":["b:bom:2"],
+		"kt.depManagement":["o:apb:9"],
+		"java.mvnDeps":["o:plain:1"]}`)
+	for module, want := range map[string][]string{
+		"core": {"scala-library:2.13.12 compile ", "managed:1 compile dependencyManagement", "managed: compile bom b:bom", "other: compile bom b:bom",
+			"bom:2 import ", "managed:1 dependencyManagement ", "kp_2.13.12:3 compiler-plugin ", "nov: compiler-plugin ", "doc:4 compiler-plugin "},
+		"core.test": {"managed:1 test dependencyManagement", "own:5 compiler-plugin "},
+		"kt":        {"bom:2 import ", "apb:9 dependencyManagement ", "ser:6 compiler-plugin ", "ap:8 annotationProcessor ", "apb: annotationProcessor bom b:bom", "ksp:7 ksp "},
+		"java":      {"plain:1 compile "},
+	} {
+		var got []string
+		for _, d := range mods[module].Dependencies {
+			got = append(got, d.Artifact+":"+d.Version+" "+d.Scope+" "+d.ManagedBy)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: got %q, want %q", module, got, want)
 		}
 	}
 }
@@ -503,6 +666,13 @@ func TestTaskArgs(t *testing.T) {
 // each task name is shown with __.<name>, or with its only path when that
 // holds none of the characters cmd.exe changes (#112).
 func TestShowSelectors(t *testing.T) {
+	// Too many paths for a command line: each task name once.
+	var many, manyOfOne []string
+	for i := range 300 {
+		module := "services.module" + strconv.Itoa(i)
+		many = append(many, module+".mvnDeps", module+".scalaVersion")
+		manyOfOne = append(manyOfOne, module+".mvnDeps")
+	}
 	for _, tc := range []struct {
 		paths      []string
 		commasLost bool
@@ -524,6 +694,8 @@ func TestShowSelectors(t *testing.T) {
 		// One path left: Mill does not read a brace of one.
 		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, false, []string{"cr[__].mvnDeps"}},
 		{[]string{"cr[a,x].mvnDeps", "cr[b,y].mvnDeps"}, true, []string{"__.mvnDeps"}},
+		{many, false, []string{"{__.mvnDeps,__.scalaVersion}"}},
+		{manyOfOne, false, []string{"__.mvnDeps"}},
 	} {
 		if got := showSelectors(tc.paths, tc.commasLost); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q (commas lost %v): %q, want %q", tc.paths, tc.commasLost, got, tc.want)

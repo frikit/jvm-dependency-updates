@@ -22,6 +22,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
@@ -33,11 +34,11 @@ type proxyDef struct {
 	proxy  *url.URL // http://[user:password@]host:port, socks4://host:port or socks5://host:port
 	// nonProxy are host patterns that go direct, as http.nonProxyHosts.
 	nonProxy []string
-	// jdk is true for the JVM's properties, whose patterns the JDK matches
-	// in its own way (jdkNonProxyHost); false for Maven's.
+	// jdk is true for the JVM's properties: a "socket" proxy of them is the
+	// SOCKS proxy of its sockets, one of settings.xml is not.
 	jdk bool
 	// nonProxyMatch, when set, decides in place of nonProxy which hosts
-	// go direct (leiningenNonProxy).
+	// go direct (resolverNonProxy).
 	nonProxyMatch func(host string) bool
 	// unreadNonProxy, when set, names the hosts entries jvmup cannot
 	// read, masked: a host they may send direct may not get a plain http
@@ -108,10 +109,7 @@ func (d *proxyDef) bypasses(host string) bool {
 	if d.nonProxyMatch != nil {
 		return d.nonProxyMatch(host)
 	}
-	if d.jdk {
-		return jdkNonProxyHost(d.nonProxy, host)
-	}
-	return nonProxyHost(d.nonProxy, host)
+	return jdkNonProxyHost(d.nonProxy, host)
 }
 
 // proxyEnvVars are the variables Go's http.ProxyFromEnvironment reads. When
@@ -150,20 +148,6 @@ func proxyFor(defs []proxyDef, u *url.URL, httpForHTTPS bool) *proxyDef {
 	return nil
 }
 
-// nonProxyHost reports whether host matches one of the patterns of Maven's
-// nonProxyHosts: the whole host name, case ignored, where * stands for any
-// text (*.example.com, 10.*).
-func nonProxyHost(patterns []string, host string) bool {
-	host = strings.ToLower(strings.Trim(host, "[]"))
-	for _, p := range patterns {
-		p = strings.ToLower(strings.Trim(strings.TrimSpace(p), "[]"))
-		if p != "" && glob(p, host) {
-			return true
-		}
-	}
-	return false
-}
-
 // jdkNonProxyHost reports whether host matches http.nonProxyHosts or
 // socksNonProxyHosts as the JDK's DefaultProxySelector matches them (JDK 11
 // to 25): case ignored, nothing trimmed, and * a wildcard only at the start
@@ -197,26 +181,6 @@ func jdkNonProxyHost(patterns []string, host string) bool {
 		}
 	}
 	return false
-}
-
-// glob matches s against pattern, where * matches any text.
-func glob(pattern, s string) bool {
-	parts := strings.Split(pattern, "*")
-	if len(parts) == 1 {
-		return pattern == s
-	}
-	if !strings.HasPrefix(s, parts[0]) {
-		return false
-	}
-	s = s[len(parts[0]):]
-	for _, mid := range parts[1 : len(parts)-1] {
-		i := strings.Index(s, mid)
-		if i < 0 {
-			return false
-		}
-		s = s[i+len(mid):]
-	}
-	return strings.HasSuffix(s, parts[len(parts)-1])
 }
 
 // splitNonProxyHosts splits a nonProxyHosts value at | (Maven, like the
@@ -446,7 +410,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 	// path reads an options file: one or more options a line, # comments
 	// (the sbt launcher also drops a # comment after white space).
 	path := func(file, source string) {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return
 		}
@@ -549,7 +513,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 		// not run on Windows) (#158, #183).
 		env("JAVA_OPTS")
 		batFile := func(name string) bool {
-			data, err := os.ReadFile(filepath.Join(projectDir, name))
+			data, err := readfile.Read(filepath.Join(projectDir, name))
 			if projectDir == "" || err != nil {
 				return false
 			}
@@ -644,7 +608,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			}
 		}
 		if projectDir != "" {
-			if data, err := os.ReadFile(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
+			if data, err := readfile.Read(filepath.Join(projectDir, ".scala-jvmopts")); err == nil {
 				var opts []string
 				for _, line := range strings.Split(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n") {
 					if strings.HasPrefix(line, "-D") {
@@ -755,7 +719,7 @@ func jvmProxyProperties(tool, projectDir, home string, getenv func(string) strin
 			if f.dir == "" {
 				continue
 			}
-			data, err := os.ReadFile(filepath.Join(f.dir, "gradle.properties"))
+			data, err := readfile.Read(filepath.Join(f.dir, "gradle.properties"))
 			if err != nil {
 				continue
 			}
@@ -1114,7 +1078,7 @@ func millNativeLauncher(projectDir, goos string, getenv func(string) string) boo
 	if projectDir == "" || (goos != "darwin" && goos != "linux") {
 		return false
 	}
-	script, err := os.ReadFile(filepath.Join(projectDir, "mill"))
+	script, err := readfile.Limit(filepath.Join(projectDir, "mill"), 256<<20) // may be a self-contained jar
 	if err != nil {
 		return false
 	}
@@ -1186,7 +1150,7 @@ var glibcVersion = sync.OnceValue(func() string {
 // of build.mill, build.mill.scala or build.sc.
 func pinnedMillVersion(dir string) string {
 	for _, f := range []string{".mill-version", filepath.Join(".config", "mill-version")} {
-		if b, err := os.ReadFile(filepath.Join(dir, f)); err == nil {
+		if b, err := readfile.Read(filepath.Join(dir, f)); err == nil {
 			first, _, _ := strings.Cut(strings.ReplaceAll(string(b), "\r", "\n"), "\n")
 			return strings.TrimSpace(first)
 		}
@@ -1196,7 +1160,7 @@ func pinnedMillVersion(dir string) string {
 		v, _, _ = strings.Cut(v, "#")
 		return strings.TrimSpace(strings.NewReplacer(`"`, "", "'", "").Replace(v))
 	}
-	if b, err := os.ReadFile(filepath.Join(dir, "build.mill.yaml")); err == nil {
+	if b, err := readfile.Read(filepath.Join(dir, "build.mill.yaml")); err == nil {
 		for _, line := range strings.Split(string(b), "\n") {
 			if strings.Contains(line, "mill-version:") {
 				return value(line)
@@ -1205,7 +1169,7 @@ func pinnedMillVersion(dir string) string {
 		return ""
 	}
 	for _, f := range []string{"build.mill", "build.mill.scala", "build.sc"} {
-		b, err := os.ReadFile(filepath.Join(dir, f))
+		b, err := readfile.Read(filepath.Join(dir, f))
 		if err != nil {
 			continue
 		}
@@ -1930,9 +1894,38 @@ func (s *settings) mavenProxies() []proxyDef {
 		if !ok {
 			continue
 		}
-		defs = append(defs, proxyDef{scheme: protocol, proxy: u, nonProxy: splitNonProxyHosts(p.NonProxyHosts), source: "settings.xml proxy " + p.ID})
+		d := proxyDef{scheme: protocol, proxy: u, source: "settings.xml proxy " + p.ID}
+		d.nonProxyMatch, d.err, d.unreadNonProxy = s.mavenNonProxy(p)
+		if d.unreadNonProxy != "" {
+			s.proxyNotes = append(s.proxyNotes, d.unreadNonProxy+" uses regular expression syntax jvmup cannot read, so it sends no host direct for it")
+		}
+		defs = append(defs, d)
 	}
 	return defs
+}
+
+// mavenNonProxy matches the hosts p's nonProxyHosts sends direct. Maven's
+// settings reader trims the whole value alone, so an entry with a space or a
+// line break next to its | names no host (called with the classes of Maven
+// 3.9.16 and 3.10.3) (#280). An entry Java cannot read as a regular
+// expression stops Maven: err says so.
+func (s *settings) mavenNonProxy(p mavenProxy) (match func(string) bool, err, unread string) {
+	written := splitNonProxyHosts(strings.TrimSpace(p.NonProxyHosts))
+	entries := make([]directEntry, len(written))
+	for i, e := range written {
+		entries[i] = directEntry{e, []string{e}}
+	}
+	match, bad, more := resolverNonProxy(entries)
+	place := func(e string) string {
+		return fmt.Sprintf("entry %d of the nonProxyHosts of settings.xml proxy %s", slices.Index(written, e)+1, p.ID)
+	}
+	if bad != "" {
+		return nil, toolName(s.tool) + " cannot read " + place(bad) + " as a regular expression, so it stops", ""
+	}
+	if len(more) > 0 {
+		unread = place(more[0])
+	}
+	return match, "", unread
 }
 
 // proxyHint says which proxy a request to u went through, or why none

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // Path is the .netrc file Bazel's Maven rules read: .netrc in the home
@@ -28,7 +30,7 @@ type Entry struct {
 
 // Read returns the text of the file at path; a missing file is empty.
 func Read(path string) (string, error) {
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}

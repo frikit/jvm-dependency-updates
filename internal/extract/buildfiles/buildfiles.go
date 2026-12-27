@@ -52,9 +52,9 @@ func Rel(root, path string) string {
 }
 
 // Repository turns a repository URL from a build file into a model
-// repository. Userinfo is dropped from both ID and URL, so credentials
-// written into a build file never reach the model; they come from the
-// sources in docs/repositories-and-credentials.md instead. The host is the
+// repository. Neither its ID nor its URL has the userinfo: a reader puts that
+// back into the URL with extract.WithUserinfo, for extract.MoveUserinfo to
+// move to the build's credentials. The host is the
 // one net/url reads; a URL whose host a password would give is refused
 // with a *redact.RefusedError (see redact.Repository), and the repository
 // must be left out. Maven Central's canonical URL maps to

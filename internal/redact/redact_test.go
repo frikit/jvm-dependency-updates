@@ -630,3 +630,33 @@ func TestRepositoryURL(t *testing.T) {
 		}
 	}
 }
+
+// The value of a session or credential parameter in a URL's path is
+// masked, and nothing else of the path (#293).
+func TestPathCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"https://repo.example/x/;jsessionid=abc-1?page=1":        "https://repo.example/x/;jsessionid=***?page=1",
+		"https://repo.example/x;JSESSIONID=abc/y;token=t1;v=2/z": "https://repo.example/x;JSESSIONID=***/y;token=***;v=2/z",
+		"https://repo.example/x;%74oken=abc#f":                   "https://repo.example/x;%74oken=***#f",
+		"'https://repo.example/x;sessionid=abc' failed":          "'https://repo.example/x;sessionid=***' failed",
+		"https://repo.example/x;sessionid=it's failed":           "https://repo.example/x;sessionid=*** failed",
+		"https://repo.example/a;v=1/b?x=;token=2":                "https://repo.example/a;v=1/b?x=;token=2",
+		"a;token=abc":                        "a;token=abc",
+		"https://repo.example/x;jsessionid=": "https://repo.example/x;jsessionid=",
+	} {
+		if got := Text(in); got != want {
+			t.Errorf("%q gave %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestWithoutPathCredentials(t *testing.T) {
+	for in, want := range map[string]string{
+		"corp": "corp",
+		"https://repo.example/m2;jsessionid=A1B2;v=2/x;token=t1": "https://repo.example/m2;jsessionid=;v=2/x;token=",
+	} {
+		if got := WithoutPathCredentials(in); got != want {
+			t.Errorf("%s: got %s, want %s", in, got, want)
+		}
+	}
+}

@@ -6,6 +6,7 @@ package please
 import (
 	"context"
 	"fmt"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"os"
 	"path/filepath"
 	"slices"
@@ -40,7 +41,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	cfgFile := filepath.Join(root, ".plzconfig")
-	data, err := os.ReadFile(cfgFile)
+	data, err := readfile.Read(cfgFile)
 	if err != nil {
 		return nil, err
 	}
@@ -67,7 +68,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 	p := &model.Project{SchemaVersion: model.SchemaVersion, Tool: "please", Root: root}
 	index := map[string]int{}
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			return nil, err
 		}
@@ -103,6 +104,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 						p.Warnings = append(p.Warnings, fmt.Sprintf("%s: %v", rel, err))
 						continue
 					}
+					repo.URL = extract.WithUserinfo(repo.URL, r)
 					m.Repositories = append(m.Repositories, repo)
 				}
 				p.Modules = append(p.Modules, m)

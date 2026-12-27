@@ -311,6 +311,7 @@ func TestRedirectToAnotherHostDropsAuthorization(t *testing.T) {
 	target := newAuthRepo(t, false)
 	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, pass, ok := r.BasicAuth(); !ok || user != e2eUser || pass != e2ePass {
+			w.Header().Set("WWW-Authenticate", `Basic realm="e2e"`)
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

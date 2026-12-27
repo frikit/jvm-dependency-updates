@@ -45,6 +45,8 @@ func checkModel(t *testing.T, tool, client, repoURL string) map[string]string {
 // setting. The parts of the credentials here all hold Zq9, 99917171 or
 // 40417 (#115, #142, #158, #173, #183).
 func TestProxyCredentialsNotShown(t *testing.T) {
+	// The settings of an installed Maven block external http:// repositories.
+	t.Setenv("PATH", "")
 	hosts := []string{
 		"puser:Zq9secret@proxy.example",
 		"Zq9secret@proxy.example",
@@ -180,6 +182,7 @@ func TestProxyCredentialsNotShown(t *testing.T) {
 						t.Errorf("%s shows %s:\n%s", format, secret, out)
 					}
 				}
+				out = strings.ReplaceAll(out, `\_`, "_") // Markdown
 				if format != "json" && !strings.Contains(out, tc.want) || !strings.Contains(out, "org.e2e") {
 					t.Errorf("%s does not say %q:\n%s", format, tc.want, out)
 				}

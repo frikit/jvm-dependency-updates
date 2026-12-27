@@ -17,6 +17,14 @@ There are two kinds of exporter:
   (a version built with a function call, a variable defined somewhere
   `jvmup` cannot follow) are reported as unchecked with a reason.
 
+A build file must be a regular file (a link to one is fine) of at most
+4 MiB, a Bazel lock file of at most 64 MiB; jvmup does not read others, nor
+pipes that a build names for the lookups, as it would wait for them. Of a
+larger source file for scala-cli or a script the first 4 MiB are read. Values
+that build on each other stop growing too: a Starlark value that gets too
+large is reported as unchecked, and Ant and JeKa properties keep the
+references that would take a value past 64 KiB.
+
 In every reader, git, local-path and project dependencies are unchecked,
 and repository URLs lose any credentials before they appear in output.
 
@@ -67,6 +75,33 @@ the repository root, counts as the build's wrapper. For Maven it is the
 script the export runs: `mvnw`, or `mvnw.cmd` on Windows; a parent's
 `maven-wrapper.properties` next to the other system's script alone is not
 read, nor is its Maven version taken.
+
+In a Mill module, `scalaVersion` and `kotlinVersion` are checked as the
+library Mill adds for them: `scala-library` or `scala3-library`, and
+`kotlin-stdlib` (as for Bleep and JeKa), scope `compile`. A test module has
+that row only when its version is not its parent's; for a Kotlin
+Multiplatform module, each platform has it. A BOM that one of Mill's
+module types adds is checked too, since its version is one the build sets:
+`springBootPlatformVersion` (`spring-boot-dependencies`),
+`quarkusPlatformVersion` (`quarkus-bom`) or, from Groovy 4.0.26 on,
+`groovyVersion` (`groovy-bom`). So are the libraries they add in a version
+the build sets: Groovy (`groovyVersion`), those of a test framework, such as
+`munitVersion`, `scalaTestVersion`, `jupiterVersion` or `junit4Version`, and
+`scalajs-library` for `scalaJSVersion` with Scala 3. With Scala 2 that
+version is checked as the compiler plugin `scalajs-compiler`, and
+`scalaNativeVersion` as `nscplugin`. What Mill versions itself, such as
+`jupiter-interface`, is not checked.
+
+For sbt, `dependencyOverrides` are checked as well as `libraryDependencies`,
+in the projects, their cross builds and the meta-build: they have the scope
+`override`, or `compile,override` when `libraryDependencies` has the same
+version too. Left out is the one sbt adds itself to an sbt plugin's project
+(`scripted-plugin`, at the sbt version).
+
+For Maven, the plugins of `<reporting>` are checked as those of `<build>`
+are, also those of active profiles. One without a version is left out: the
+site plugin takes its version from `<build>`, where it is checked, or uses
+the newest.
 
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
@@ -822,6 +857,8 @@ Kotlin Toolchain was called JetBrains Amper; the `amper` reader handles both.
   `dependencies@jvm`. Items can be `g:a:v`, `g:a:v: exported`,
   `g:a:v: runtime-only` or a map with `scope`, `bom:` entries, and catalog
   references `$libs.*` resolved from `libs.versions.toml`.
+* The `processors` of `settings.kotlin.ksp` and
+  `settings.java.annotationProcessing`.
 * The toolchain version from the `kotlin` or `amper` wrapper script is
   checked as a build dependency.
 * Unchecked: module references (`./path`, `../path`, `//path`), `$kotlin`, `$compose` and other
@@ -843,7 +880,9 @@ variants merged (one module per `project@cross`). `org::name:v`,
 `org:::name:v` and map dependencies (`for3Use213`, `for213Use3`) get the
 Scala and platform suffixes bleep would use. `$version` is checked as
 `build.bleep:bleep-core_3`, and a project's `scala.version` as the Scala
-library. Repositories come from `resolvers`;
+library. `scala.compilerPlugins` are read, and `platform.jsVersion` and
+`platform.nativeVersion` are checked as `scalajs-library` and Scala
+Native's `nativelib`. Repositories come from `resolvers`;
 `github://`, `artifactregistry://` and `gitlab://` resolvers are searched
 at the HTTPS address bleep uses for them. `bleep.yaml` is read as
 snakeyaml-engine 3.2, bleep's YAML parser, reads it (explicit keys
@@ -915,6 +954,9 @@ coordinates are checked.
   `<dependency coords="g:a:v">` or `groupId`/`artifactId`/`version`
   attributes in `build.xml`, BOMs, `dependencyManagement` and
   `<remoterepo>`.
+* **Entities**: `<!ENTITY common SYSTEM "common.xml">` and `&common;` are
+  written out, as is an entity with a text. Dependencies from such a file have
+  the line of the reference. An entity at a URL gives a warning.
 * **Properties**: a `<property>`'s value, and the values of a
   `<property file>` with the file's path, are expanded as Ant expands them,
   when Ant sets the property, and kept: outside targets with the
@@ -953,7 +995,8 @@ coordinates are checked.
 
 `//> using dep` (also `deps`, `dependency`, `test.dep`, `compileOnly.dep`)
 in `.scala`, `.sc` and `.java` sources, `//> using scala` (default Scala 3),
-`//> using platform` and `//> using repository`. `toolkit` is expanded, and
+`//> using platform` and `//> using repository`. As in scala-cli, a
+directive counts only on a line of its own before the first code. `toolkit` is expanded, and
 the Scala version is checked as the Scala library.
 Scala-suffixed names (`org::name:v`, `org:::name:v`, `org::name::v`) are
 turned into the artifact scala-cli resolves. The version of the

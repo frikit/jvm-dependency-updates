@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"runtime"
@@ -195,6 +196,20 @@ func CopyWithSpaces(t *testing.T, src string) string {
 		t.Fatal(err)
 	}
 	return dst
+}
+
+// BuildJvmup builds the jvmup command and returns its path, for a test that
+// runs it as a user does, such as from a build tool's task.
+func BuildJvmup(t *testing.T) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "jvmup")
+	if runtime.GOOS == "windows" {
+		bin += ".exe"
+	}
+	if out, err := exec.Command("go", "build", "-o", bin, "github.com/frikit/jvm-dependency-updates/cmd/jvmup").CombinedOutput(); err != nil {
+		t.Fatalf("go build: %v\n%s", err, out)
+	}
+	return bin
 }
 
 // RealMill prepares a test that runs the Mill command bin in dir: the

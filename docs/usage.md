@@ -9,7 +9,10 @@ jvmup help                      print this usage (also -h, --help)
 ```
 
 Flags may come before or after the directory (`jvmup . --format json`).
-`jvmup export` takes `--tool`, `--command`, `-v` and `--model`; it exits 2
+A directory that does not exist is an error (`2`), also a mistyped command
+(`jvmup update`).
+`jvmup export` takes `--tool` (not with `--model`), `--command`, `-v` and
+`--model`; it exits 2
 on the flags that only change the check or the report (`--format`,
 `--include`, `--exclude`, `--fail-on-updates`, `--strict`,
 `--show-current`, `--pre-release`, `--concurrency`, `--timeout`,
@@ -28,7 +31,7 @@ on the flags that only change the check or the report (`--format`,
 | `--exclude PATTERN` | none | skip `group:artifact` (or the reported `group:name`) matching the pattern; repeatable or comma-separated |
 | `--tool NAME` | detect | skip detection and use this tool: `sbt`, `mill`, `gradle`, `maven`, `bazel`, `pants`, `please`, `buck2`, `amper`, `bleep`, `jeka`, `bld`, `leiningen`, `clojure`, `ant`, `scala-cli` or `scripts` (see [detection](#detection)) |
 | `--command PATH` | wrapper, then `PATH` | build tool executable to run, e.g. `./gradlew` or `/opt/sbt/bin/sbt` (sbt, Mill, Maven and Gradle only) |
-| `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin |
+| `--model FILE` | — | check this model JSON instead of exporting a build; `-` reads stdin; not with a directory or `--tool` |
 | `--concurrency N` | `16` | parallel repository requests; `0` or less means the default |
 | `--timeout D` | `20s` | timeout per repository request (Go duration with its unit: `5s`, `1m`); `0` or less means the default |
 | `-v` | off | stream the build tool's output to stderr, line by line (Gradle's, sbt's and Mill's once the tool exits, when jvmup knows the credentials it resolved), without the userinfo of URLs it quotes and with credential query parameters and the values of password-like `-D` options masked (`Picked up JAVA_TOOL_OPTIONS: -Dhttps.proxyPassword=***`; a quoted value that goes on across lines holds its lines back until it ends), and every [secret jvmup knows](repositories-and-credentials.md#secrets-jvmup-knows) masked; see [userinfo in repository URLs](repositories-and-credentials.md#userinfo-in-repository-urls) |
@@ -36,8 +39,10 @@ on the flags that only change the check or the report (`--format`,
 
 ### Patterns
 
-`--include` and `--exclude` match `group:artifact` with shell-style globs
-(`*`, `?`, `[a-z]`). The artifact is the **physical** name, including any
+`--include` and `--exclude` match the whole `group:artifact` with shell-style
+globs (`*`, `?`, `[a-z]`), so a pattern without a `:` or a `*` matches nothing.
+An `--include` pattern that matches no dependency gives a warning, in the
+report and with `--format json` also on stderr; the exit code stays as it is. The artifact is the **physical** name, including any
 Scala suffix. The name the report shows matches too (`org.typelevel:cats-core`,
 `org.gradle:gradle` for the Gradle wrapper):
 
@@ -87,6 +92,20 @@ Human-readable, grouped by module, with plugins in their own group. See
 Rows that could not be decided are listed per module under **Unchecked**
 and **Missing**, with the reason, and the summary line counts each status:
 `4 outdated, 12 current, 1 unchecked, 2 missing, 3 managed`.
+
+### Values with control characters
+
+A version, a name or a folder comes from the build or from a repository. In
+text, Markdown and messages on stderr, a line end, another control character
+or a mark that turns the direction of text shows as `\n`, `\x1b` or `\u202e`,
+so that a value cannot end its line, change the terminal or read in another
+order. A value at the start of a line that begins with `::`, a command to a
+GitHub Actions runner, starts with `\x3a`, and `##vso[` or `##[`, one to an
+Azure Pipelines agent, with `\x23`. In Markdown a value is text: a link with
+another text, an image, HTML or an `@` mention in it is not one, though GitHub
+still links an address written out or `#1`. JSON holds the values
+as they are. The output of the build tool that `-v` passes on
+is not changed, and the lines of it that an error quotes keep their line ends.
 
 ### markdown
 
@@ -231,9 +250,25 @@ on that model reports it and exits `2` too.
 Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 While jvmup exports the build, Ctrl-C, SIGTERM and a hangup (SIGHUP; not
-under `nohup`) cancel the export, and jvmup exits `2`; at other times
-SIGTERM and a hangup end jvmup at once. For Mill, a cancel stops every
-process of the Mill command, the JVM its launcher starts included.
+under `nohup`) cancel the export, and jvmup exits `2`. Ctrl-C during the
+lookups stops the check: jvmup says so on stderr, prints no report (with
+`--format json` one that holds only the error) and exits `2`, whatever the
+other flags. At other times, for example while a model is read from stdin,
+the signals end jvmup at once.
+
+A cancelled export stops every process that
+the sbt, Mill, Maven or Gradle command started, such as the JVM that a
+wrapper script starts. On Linux and macOS a Gradle daemon is not stopped,
+also when the command itself started it, nor is what the build started in
+it: Gradle cancels the build there, the daemon then waits for the next one,
+and it ends itself when the build does not stop within about 10 seconds
+(seen with Gradle 8.5 and 9.9.4 on macOS).
+
+On Linux and macOS these tools run without the terminal, so a build cannot
+ask for something there: git or ssh, which sbt runs for a `ProjectRef` to a
+repository, fails at once instead of asking for a password. Give the login
+another way (an SSH agent, a credential helper), or load the build once with
+the tool itself.
 
 ## Exporting and checking models
 
@@ -244,7 +279,8 @@ other-tool | jvmup check --model - # check a model from any adapter
 ```
 
 `export` is useful to see which modules, scopes and repositories `jvmup`
-found, and to debug a wrong result. `jvmup export --model saved.json` prints
+found, and to debug a wrong result. JSON that is not a model (no `modules`, a
+`schemaVersion` below 1, a jvmup report) is refused with exit `2`. `jvmup export --model saved.json` prints
 a saved model again as this jvmup reads it. A model with the field names of
 jvmup 0.6 (`unchecked`, a content rule's `module`) is refused with exit `2`
 and a message that names the new field: rename the fields (see
@@ -265,6 +301,7 @@ failure.
 | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY` | binary | the proxy for lookups (for Bazel, read as rules_jvm_external and its resolver read them, `.bazelrc` `--repo_env` included; for Leiningen only `http_proxy`, with `http_no_proxy` or `no_proxy`, read as Leiningen reads them); when unset, the build tool's proxy is used, see [proxies](repositories-and-credentials.md#proxies) |
 | `NO_COLOR` | binary | disable colours |
 | `JVMUP_BIN` | plugins | path of the `jvmup` binary to run |
+| `JVMUP_MILL_BUILD` | binary | set by the Mill plugin and drop-in, see [nested builds](integration/build-tool-plugins.md#nested-builds); do not set it yourself |
 
 ## Examples
 

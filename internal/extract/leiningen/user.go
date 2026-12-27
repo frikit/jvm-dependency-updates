@@ -15,6 +15,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/edn"
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // gpgTimeout bounds gpg: without a terminal it cannot ask for a passphrase,
@@ -119,7 +120,7 @@ func profileAuth(home string, warn func(string)) *authMap {
 		return nil
 	}
 	read := func(file string) (edn.Value, bool) {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				warn(fmt.Sprintf("%s cannot be read; its :auth profile is not used", file))

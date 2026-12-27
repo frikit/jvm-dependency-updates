@@ -69,7 +69,9 @@ object JvmupExportPlugin extends AutoPlugin {
           "scalaVersion" -> JvmupJson.q(sv),
           "scalaBinaryVersion" -> JvmupJson.q(sbv),
           "dependencies" -> deps.mkString("[", ",", "]"),
+          "overrides" -> JvmupJson.overrides(opt(dependencyOverrides).getOrElse(Nil), sv, sbv),
           "repositories" -> JvmupJson.repos(repos),
+          "unsearched" -> JvmupJson.unsearched(repos),
           "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]"),
           "useCoursier" -> (try useCoursierKey.flatMap(k => opt(k)).fold("null")(_.toString) catch { case NonFatal(_) => "null" }),
           // The root project of the build jvmup runs in: sbt-scalafmt
@@ -349,7 +351,8 @@ object JvmupCross {
             found += ((r, v) -> JvmupJson.obj(Seq(
               "scalaVersion" -> JvmupJson.q(v),
               "scalaBinaryVersion" -> JvmupJson.q(sbv),
-              "dependencies" -> deps.mkString("[", ",", "]")
+              "dependencies" -> deps.mkString("[", ",", "]"),
+              "overrides" -> JvmupJson.overrides(e2.getOpt(r / dependencyOverrides).getOrElse(Nil), v, sbv)
             )))
           } catch { case NonFatal(t) => warn(Seq(r), v, t) }
         }
@@ -396,6 +399,12 @@ object JvmupJson {
     ))
   }
 
+  // dependencyOverrides, but for the one sbt adds to each sbt plugin's
+  // project: scripted-plugin at its own version.
+  def overrides(ms: Iterable[ModuleID], sv: String, sbv: String): String =
+    ms.toSeq.filterNot(m => m.organization == "org.scala-sbt" && m.name == "scripted-plugin")
+      .map(m => module(m, sv, sbv)).mkString("[", ",", "]")
+
   // Maven repositories, plus Ivy repositories that use sbt's ivyStylePatterns
   // (where most sbt 1 plugins outside Maven Central live).
   val IvyStyle = "[organisation]/[module]/(scala_[scalaVersion]/)(sbt_[sbtVersion]/)"
@@ -412,4 +421,24 @@ object JvmupJson {
         }
       case _ => Nil
     }.mkString("[", ",", "]")
+
+  private def iBiblio(c: Class[?]): Boolean =
+    c != null && (c.getName == "org.apache.ivy.plugins.resolver.IBiblioResolver" || iBiblio(c.getSuperclass))
+
+  // The resolvers of rs that repos leaves out, but for the inter-project one
+  // and local ones (FileRepository, a file: URL). ivy marks those that only
+  // Ivy asks: sbt's coursier takes Ivy's IBiblioResolver and a URLRepository
+  // with one pattern of each kind, and ignores the others (sftp, ssh, a
+  // chain: "Unrecognized repository", sbt 1.13.2 and 2.1.4).
+  def unsearched(rs: Seq[Resolver]): String =
+    rs.flatMap {
+      case _: MavenRepository => Nil
+      case r: URLRepository =>
+        val ps = r.patterns.ivyPatterns ++ r.patterns.artifactPatterns
+        if (repos(Seq(r)) != "[]" || ps.isEmpty || ps.forall(_.startsWith("file:"))) Nil
+        else Seq((r.name, r.patterns.ivyPatterns.size != 1 || r.patterns.artifactPatterns.size != 1))
+      case r if r.name == "inter-project" || r.getClass.getSimpleName == "FileRepository" => Nil
+      case r: RawRepository => Seq((r.name, !iBiblio(r.resolver.getClass)))
+      case r => Seq((r.name, true))
+    }.map { case (name, ivy) => obj(Seq("name" -> q(name), "ivy" -> ivy.toString)) }.mkString("[", ",", "]")
 }

@@ -28,6 +28,7 @@ import (
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -718,7 +719,7 @@ func (r routing) roundTrip(req *http.Request) (*http.Response, error) {
 		if req.Body != nil {
 			req.Body.Close()
 		}
-		return nil, errors.New("jvmup cannot tell whether Leiningen sends " + req.URL.Hostname() + " direct or through " +
+		return nil, errors.New("jvmup cannot tell whether " + toolName(r.c.opts.Tool) + " sends " + req.URL.Hostname() + " direct or through " +
 			d.source + " (" + d.unreadNonProxy + " uses regular expression syntax jvmup cannot read), so it sends this repository's credentials through no proxy")
 	}
 	if d == nil || d.proxy.User == nil && d.answer == nil {
@@ -1589,7 +1590,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// those the build holds (Leiningen's :username and :password). jvmup's
 	// other sources, which the tool never reads (JVMUP_REPO_<ID>_*, sbt
 	// credentials files, coursier's), go with the first request, as for
-	// every tool (repoCredentials). The user and password of the URL go as
+	// every tool (repoCredentials), but a server's for a tool that does not
+	// read settings.xml, which waits already (settings.unreadServer). The user and password of the URL go as
 	// wire.userinfoAfterBasic says.
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
@@ -1639,8 +1641,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
-	if cred.originWarning != "" {
+	if cred.originWarning != "" && !cred.unread {
 		c.met.Store(cred.originWarning, true)
+	}
+	if waits := cred; waits.unread || waits.refusal != "" {
+		// cred is by then what was sent, if anything.
+		defer func() {
+			if err == nil && !cred.sends() {
+				c.unreadAnswered(repo, waits, resp.StatusCode)
+			}
+		}()
 	}
 	if c.opts.Tool != "gradle" {
 		has = cred.sends()
@@ -1652,9 +1662,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	redact.Credentials(cred.Username, cred.Password)
 	if c.coursierLoop(repo) {
 		var unfollowed string
+		own := cred
 		resp, cred, note, unfollowed, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
 		if err != nil {
 			return nil, "", err
+		}
+		switch {
+		case own.unread && !cred.sends() && note == "":
+			note = c.settings.unreadNote(repo, own)
+		case own.refusal != "" && cred.sends():
+			note = ""
 		}
 		u = effectiveURL(resp, u)
 		resp, hint, err = c.answered(ctx, w, repo, u, resp, cred, note)
@@ -1908,9 +1925,17 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
-			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
+			asked := resp.StatusCode == http.StatusUnauthorized && w0.asksForBasic(challenges, resp.ProtoMajor == 2) && !(w0.prefersDigest && answersDigest(challenges))
+			if cred.unread {
+				asked = w0.asksForUnread(resp, cred)
+			}
+			if !asked {
 				if hops == 0 {
-					if held && cred.sends() {
+					if away := elsewhereNote(cred, resp.StatusCode, at); away != "" && cred.sends() && !cred.netrcHost && !sameOrigin(at, u) {
+						note = away
+					} else if cred.unread {
+						note = c.settings.unreadNote(repo, cred)
+					} else if held && cred.sends() {
 						c.heldAnswered(repo, cred, w0, resp.StatusCode)
 						switch resp.StatusCode {
 						case http.StatusUnauthorized:
@@ -1945,7 +1970,7 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 				// (its Authenticator answers any host; observed with rc-5 on
 				// JDK 21) (#139), but jvmup sends a repository's credentials
 				// only to the repository (SECURITY.md).
-				note = fmt.Sprintf("credentials from %s not sent: the 401 came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, at.Host)
+				note = elsewhereNote(cred, resp.StatusCode, at)
 				cred = server{}
 				break
 			}
@@ -2059,11 +2084,23 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 			w = utf
 		}
 	}
+	if cred.unread && cred.sends() && cred.originWarning != "" {
+		c.met.Store(cred.originWarning, true)
+	}
+	if note == "" && cred.sends() && !carried(resp, cred) {
+		// Sent to the repository, whose redirect led elsewhere (#278).
+		if at := effectiveURL(resp, u); !sameOrigin(at, u) {
+			note = elsewhereNote(cred, resp.StatusCode, at)
+		}
+	}
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHintFor(resp.StatusCode, repo, u, cred, note)
 	if why := c.settings.sbtPortNote(repo, u); why != "" && hint != "" && note == "" && !cred.sends() {
 		hint = strings.TrimSuffix(hint, ")") + "; " + why + ")"
+	}
+	if bc, ok := c.settings.fromURL(repo); ok && hint != "" && note == "" && !cred.sends() && w.userinfo == userinfoNone && bc.Username != "" {
+		hint = strings.TrimSuffix(hint, ")") + "; " + w.tool + " does not send the user and password in the repository's URL, and neither does jvmup)"
 	}
 	if hint != "" && note == "" && len(replaced) > 0 {
 		// The build fails the same way.
@@ -2090,6 +2127,35 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 		}
 	}
 	return resp, hint, nil
+}
+
+// elsewhereNote says why cred, a repository's login, did not go to at, which
+// refused the request after a redirect from the repository; "" for another
+// status.
+func elsewhereNote(cred server, status int, at *url.URL) string {
+	if status != http.StatusUnauthorized && status != http.StatusForbidden {
+		return ""
+	}
+	return fmt.Sprintf("credentials from %s not sent: the %d came from %s after a redirect, and jvmup sends a repository's credentials only to the repository", cred.source, status, at.Host)
+}
+
+// carried reports whether the request that resp answers, the last of its
+// redirects, had an Authorization header or one of cred's headers.
+func carried(resp *http.Response, cred server) bool {
+	if resp.Request == nil {
+		return true
+	}
+	for name := range resp.Request.Header {
+		if strings.EqualFold(name, "Authorization") {
+			return true
+		}
+		for h := range cred.headers {
+			if strings.EqualFold(name, h) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keptOnRedirect reports whether a redirect from u to to keeps cred, as
@@ -2174,7 +2240,14 @@ const maxCoursierHops = 20
 // Location's, or the same for one without a scheme (#120). A redirect
 // coursier does not follow (coursierFollows, redirectTarget) is the
 // answer, and unfollowed says why (unfollowedNote).
-func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, _, unfollowed string, err error) {
+func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme string, auth server, note string, sc credScope) (resp *http.Response, sent server, noted, unfollowed string, err error) {
+	// The first login a redirect to another host left behind.
+	start, left := u, server{}
+	defer func() {
+		if err == nil && noted == "" && !sent.sends() && left.sends() && !sameOrigin(u, start) {
+			noted = elsewhereNote(left, resp.StatusCode, u)
+		}
+	}()
 	ctx = context.WithValue(ctx, hopsKey{}, true)
 	old := c.settings.oldHops(sc)
 	if !auth.sends() {
@@ -2183,7 +2256,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 	realm, realmKnown := "", false
 	for hops := 0; ; hops++ {
 		sent = server{}
-		if auth.sends() && !auth.optional && (auth.realm == "" || realmKnown && auth.realm == realm) {
+		if auth.sends() && !auth.optional && !auth.afterBasic && (auth.realm == "" || realmKnown && auth.realm == realm) {
 			sent = auth
 		}
 		redact.Credentials(sent.Username, sent.Password)
@@ -2209,6 +2282,9 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 				scheme = s
 			}
 			if !auth.sends() || !keptOnRedirect(auth, u, to) {
+				if !left.sends() {
+					left = auth
+				}
 				auth, _ = c.settings.autoFor(to, scheme, "", sc)
 			}
 			u, realm, realmKnown = to, "", false
@@ -2217,8 +2293,14 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		if !c.asksForCredentials(resp.StatusCode, sc) {
 			return resp, sent, note, unfollowedNote(resp, u, scheme), nil
 		}
+		if auth.afterBasic && !w.asksForUnread(resp, auth) {
+			// A settings.xml server's login, which coursier does not read,
+			// waits for more than coursier's own (#291).
+			return resp, sent, note, "", nil
+		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
+		next.afterBasic = false
 		picked := !next.sends()
 		if picked {
 			next, _ = c.settings.autoFor(u, scheme, asked, sc)
@@ -2230,7 +2312,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		}
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
-		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
+		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional && !auth.afterBasic)
 		stop := same && (!auth.sends() || !named || realmKnown && realm == asked)
 		if old && same && !auth.sends() && named && (!realmKnown || realm != asked) {
 			// coursier before 2.1.26 asks once more without credentials
@@ -2676,9 +2758,20 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
-		return c.listVersions(ctx, repo, declared, dir)
+		vs, err := c.listVersions(ctx, repo, declared, dir)
+		// The tool's own request found nothing. A repository that shows no
+		// listings, as object stores and CDNs do not, says no more (#271).
+		var refused *Error
+		if errors.As(err, &refused) && noListing(refused.StatusCode) {
+			return nil, nil
+		}
+		return vs, err
 	case http.StatusOK:
-		return decode(resp.Body)
+		vs, err := decode(resp.Body)
+		if errors.Is(err, context.DeadlineExceeded) {
+			err = &Error{message: "metadata request timed out" + c.settings.proxyHintFor(u, repo), cause: err}
+		}
+		return vs, err
 	default:
 		if c.rjeNotFound(repo, resp, hint) {
 			return nil, nil
@@ -2758,22 +2851,51 @@ func (c *Client) rje401NotFound(resp *http.Response) bool {
 	return !entry
 }
 
-func decode(r io.Reader) ([]string, error) {
+// maxMetadata bounds a maven-metadata.xml, far above real ones (Maven
+// Central's largest are a few MiB): an answer that never ends would fill the
+// memory until the timeout (#285).
+const maxMetadata = 64 << 20
+
+var errMetadataSize = fmt.Errorf("maven-metadata.xml is larger than %d MiB", maxMetadata>>20)
+
+// metadataReader reads at most left bytes, and keeps the error that ended
+// the read, which the XML decoder may report as a syntax error.
+type metadataReader struct {
+	r    io.Reader
+	left int
+	err  error
+}
+
+func (m *metadataReader) Read(p []byte) (int, error) {
+	if m.left <= 0 {
+		m.err = errMetadataSize
+		return 0, m.err
+	}
+	n, err := m.r.Read(p[:min(len(p), m.left)])
+	m.left -= n
+	if err != nil && err != io.EOF {
+		m.err = err
+	}
+	return n, err
+}
+
+func decode(body io.Reader) ([]string, error) {
+	r := &metadataReader{r: body, left: maxMetadata}
 	var doc struct {
 		XMLName  xml.Name `xml:"metadata"`
 		Versions []string `xml:"versioning>versions>version"`
 	}
 	dec := xml.NewDecoder(r)
 	// Some repositories (the Gradle plugin portal) declare US-ASCII or
-	// ISO-8859-1. Coordinates and versions are ASCII, so read them as is.
-	dec.CharsetReader = func(charset string, input io.Reader) (io.Reader, error) {
-		switch strings.ToLower(charset) {
-		case "us-ascii", "ascii", "iso-8859-1", "latin1", "windows-1252", "utf8", "utf-8":
-			return input, nil
-		}
-		return nil, fmt.Errorf("unsupported charset %q", charset)
-	}
+	// ISO-8859-1.
+	dec.CharsetReader = knownCharset
 	if err := dec.Decode(&doc); err != nil {
+		switch {
+		case r.err == errMetadataSize:
+			return nil, &Error{message: r.err.Error(), cause: r.err}
+		case r.err != nil:
+			return nil, &Error{message: "metadata read failed: " + redactURLs(r.err.Error()), cause: r.err}
+		}
 		return nil, &Error{message: "invalid Maven metadata XML", cause: err}
 	}
 	vs := make([]string, 0, len(doc.Versions))
@@ -2787,7 +2909,7 @@ func decode(r io.Reader) ([]string, error) {
 
 func localVersions(dir string) ([]string, error) {
 	for _, name := range []string{"maven-metadata-local.xml", "maven-metadata.xml"} {
-		f, err := os.Open(filepath.Join(dir, name))
+		f, err := readfile.Open(filepath.Join(dir, name))
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -2828,6 +2950,17 @@ func (c *Client) notFoundStatus(status int) int {
 	return status
 }
 
+// noListing reports whether a repository that has no maven-metadata.xml for
+// an artifact, and answers status for its folder, shows no listings. A 429
+// or a 5xx is trouble that may pass and stays an error.
+func noListing(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusGone:
+		return true
+	}
+	return false
+}
+
 // hrefPattern finds links in a repository directory listing.
 var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
@@ -2846,13 +2979,17 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, nil
 	case http.StatusOK:
 	default:
-		// The listing is jvmup's own request, which no tool makes: its
-		// status is reported (rjeNotFound is for the tool's).
+		// The listing is jvmup's own request, which no tool makes
+		// (rjeNotFound is for the tool's): fetch decides on its status.
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBufferedBody+1))
 	if err != nil {
 		return nil, &Error{message: "listing read failed", cause: err}
+	}
+	if len(body) > maxBufferedBody {
+		// Versions after the cut would be missing without a word (#285).
+		return nil, &Error{message: fmt.Sprintf("directory listing is larger than %d MiB", maxBufferedBody>>20)}
 	}
 	// Resolve each link against the final (post-redirect) listing URL and keep
 	// only direct child directories of it, so links to sibling modules, parents

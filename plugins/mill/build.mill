@@ -3,11 +3,13 @@ package build
 import mill.*, scalalib.*, publish.*
 
 object `package` extends ScalaModule, PublishModule {
-  // The Scala of Mill itself: a build could not read a plugin of a later one.
-  def scalaVersion = "3.9.0"
+  // The oldest Mill the plugin runs on, and the Scala of that Mill: a build
+  // could not read a plugin of a later Scala, and Mill keeps plugins working
+  // within 1.x (test.sh runs 1.0.6 and 1.4.2).
+  def scalaVersion = "3.7.1"
   def artifactName = "mill-jvmup"
   def platformSuffix = "_mill1"
-  def compileMvnDeps = Seq(mvn"com.lihaoyi::mill-libs:1.4.2")
+  def compileMvnDeps = Seq(mvn"com.lihaoyi::mill-libs:1.0.0")
   def publishVersion = "0.1.0-SNAPSHOT"
   def pomSettings = PomSettings(organization = "io.github.frikit", licenses = Seq(License.`Apache-2.0`))
 }

@@ -2,11 +2,11 @@ package extract
 
 import (
 	"encoding/json"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // ProxyFile is the file, next to the model, where the Gradle and sbt
@@ -60,7 +60,7 @@ var GradleRetryKeys = []string{"org.gradle.internal.repository.max.tentatives", 
 // the files and variables it knows instead. Keys other than ProxyKeys,
 // JDKAuthKeys, CoursierRetryKeys and GradleRetryKeys are dropped.
 func ReadProxyProperties(file string) (props model.JVMProperties, ok bool) {
-	data, err := os.ReadFile(file)
+	data, err := readfile.Read(file)
 	if err != nil || strings.TrimSpace(string(data)) == "" {
 		return nil, false
 	}

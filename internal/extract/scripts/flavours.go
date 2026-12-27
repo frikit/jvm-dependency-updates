@@ -242,7 +242,7 @@ func (s *script) jbangRepo(tok string, line int) {
 type coordinate struct{ group, artifact, version, classifier, ext string }
 
 // coordinate adds a dependency. Selectors the core does not recognise as
-// dynamic (Grape's "*", latest.milestone, ]1.0,2.0]) are marked here.
+// dynamic (Grape's "*") are marked here.
 func (s *script) coordinate(c coordinate, template bool, line int) {
 	d := model.Dependency{Group: c.group, Artifact: c.artifact, Version: c.version, Source: s.source(line)}
 	if c.ext == "pom" {

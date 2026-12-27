@@ -1,4 +1,4 @@
-package mill
+package extract
 
 import (
 	"os"
@@ -42,7 +42,7 @@ func treeStopsAfterExit(t *testing.T) bool {
 	}
 	defer syscall.CloseHandle(syscall.Handle(job))
 	cmd := exec.Command(os.Args[0])
-	cmd.Env = append(os.Environ(), "JVMUP_FAKE_MILL=sleep")
+	cmd.Env = append(os.Environ(), "JVMUP_FAKE_TOOL=sleep")
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}

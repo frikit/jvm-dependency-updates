@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
@@ -325,7 +326,7 @@ func (r *staticReader) parse(path string) (*rawPOM, error) {
 	if raw, ok := r.raws[path]; ok {
 		return raw, nil
 	}
-	data, err := os.ReadFile(path)
+	data, err := readfile.Read(path)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("%s: not found", relPath(r.root, path))
 	}
@@ -414,6 +415,7 @@ func (r *staticReader) build(path string, ctx buildCtx, top bool) (*staticPOM, e
 			p.raw.Managed = slices.Concat(p.raw.Managed, a.Managed)
 			p.raw.Plugins = slices.Concat(p.raw.Plugins, a.Plugins)
 			p.raw.ManagedPlugins = slices.Concat(p.raw.ManagedPlugins, a.ManagedPlugins)
+			p.raw.Reporting = slices.Concat(p.raw.Reporting, a.Reporting)
 		}
 	}
 	if top {
@@ -775,6 +777,7 @@ func (r *staticReader) modulePOM(p *staticPOM) modulePOM {
 	eff.Plugins = resolve(p.raw.Plugins, model.KindPlugin, p.managedPlugins, nil)
 	eff.ManagedPlugins = resolve(p.raw.ManagedPlugins, model.KindPlugin, nil, nil)
 	eff.Extensions = resolve(p.raw.Extensions, model.KindBuildDep, nil, nil)
+	eff.Reporting = resolve(p.raw.Reporting, model.KindPlugin, nil, nil)
 	for _, list := range []struct {
 		from []repository
 		to   *[]repository

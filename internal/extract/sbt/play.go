@@ -12,6 +12,7 @@ import (
 	"unicode"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // Play's sbt plugin provides its version constants in play.core.PlayVersion
@@ -368,7 +369,7 @@ func playSources(dir string, bases []string, scala3 bool) []playSource {
 			return
 		}
 		seen = append(seen, read{info, src.folder})
-		if data, err := os.ReadFile(path); err == nil {
+		if data, err := readfile.Read(path); err == nil {
 			src.text = string(data)
 			files = append(files, src)
 		}
@@ -1094,7 +1095,9 @@ func sbtStatements(s string, scala3 bool) [][2]int {
 	// body is set once a line of the statement ends in a definition's '='
 	// or a template's ':'.
 	body := false
-	for i := 0; i < len(s); i++ {
+	// The line breaks before the first statement, comments that are blanked
+	// too, end none.
+	for i := start; i < len(s); i++ {
 		switch c := s[i]; c {
 		case '(', '[', '{':
 			depth++

@@ -19,7 +19,8 @@ const Mask = "***"
 //     may be written in;
 //   - the userinfo of a URL (userinfo);
 //   - the value of a credential parameter in a URL's query
-//     (?access_token=***, see QueryCredential);
+//     (?access_token=***, see QueryCredential), and of a session or
+//     credential parameter in its path (;jsessionid=***);
 //   - the value of a -D option whose name looks like it holds a password
 //     (-Dhttps.proxyPassword=***, see secretName).
 //
@@ -76,6 +77,7 @@ func secrets(s string, partial bool) []span {
 		spans = append(spans, span{start: m[3], end: m[1]})
 	}
 	spans = append(spans, queryCredentials(s)...)
+	spans = append(spans, pathCredentials(s)...)
 	props, _ := properties(s, spans)
 	spans = append(spans, props...)
 	spans = append(spans, values(s, partial)...)
@@ -170,19 +172,67 @@ func nestedQueryCredentials(s string, depth int) []span {
 			}
 			continue
 		}
-		start, end := m[4], m[5]
-		switch {
-		case strings.IndexByte(s[start:end], '\'') < 0:
-		case quotedURL(s, m[0]):
-			end = start + strings.LastIndexByte(s[start:end], '\'')
-		default:
-			// One that ends the value closes a quote opened before.
-			for end > start && s[end-1] == '\'' {
-				end--
-			}
-		}
-		if end > start {
+		if start, end := m[4], valueEnd(s, m[0], m[4], m[5]); end > start {
 			spans = append(spans, span{start: start, end: end, mask: true})
+		}
+	}
+	return spans
+}
+
+// valueEnd is where the value s[start:end] of the parameter at i ends: an
+// apostrophe is part of it, unless one opened the URL.
+func valueEnd(s string, i, start, end int) int {
+	switch {
+	case strings.IndexByte(s[start:end], '\'') < 0:
+	case quotedURL(s, i):
+		return start + strings.LastIndexByte(s[start:end], '\'')
+	default:
+		// One that ends the value closes a quote opened before.
+		for end > start && s[end-1] == '\'' {
+			end--
+		}
+	}
+	return end
+}
+
+// sessionParams are the path parameters whose value is a session, besides
+// the credentialParams.
+var sessionParams = []string{"jsessionid", "phpsessid", "sessionid", "session_id"}
+
+// urlPath matches a URL up to its query or fragment, and pathParam a
+// parameter of its path (RFC 3986, 3.3: ;name=value in a segment).
+var (
+	urlPath   = regexp.MustCompile("[A-Za-z][A-Za-z0-9+.-]*://[^?#\\s\\v\"`<>]*")
+	pathParam = regexp.MustCompile(";([^;=/]+)=([^;/]*)")
+)
+
+// WithoutPathCredentials is s without the values pathCredentials finds.
+func WithoutPathCredentials(s string) string {
+	var b strings.Builder
+	at := 0
+	for _, sp := range pathCredentials(s) {
+		b.WriteString(s[at:sp.start])
+		at = sp.end
+	}
+	return b.String() + s[at:]
+}
+
+// pathCredentials finds the values of session and credential parameters in
+// the paths of the URLs of s.
+func pathCredentials(s string) []span {
+	var spans []span
+	for _, u := range urlPath.FindAllStringIndex(s, -1) {
+		for _, m := range pathParam.FindAllStringSubmatchIndex(s[u[0]:u[1]], -1) {
+			name := s[u[0]+m[2] : u[0]+m[3]]
+			if n, err := url.PathUnescape(name); err == nil {
+				name = n
+			}
+			if !QueryCredential(name) && !slices.ContainsFunc(sessionParams, func(p string) bool { return strings.EqualFold(p, name) }) {
+				continue
+			}
+			if start, end := u[0]+m[4], valueEnd(s, u[0]+m[0], u[0]+m[4], u[0]+m[5]); end > start {
+				spans = append(spans, span{start: start, end: end, mask: true})
+			}
 		}
 	}
 	return spans

@@ -66,12 +66,12 @@ func TestClassification(t *testing.T) {
 }
 
 func TestDynamicSelectors(t *testing.T) {
-	for _, v := range strings.Fields("[1,2) (,1.0] [1] 1.+ + latest.release latest.integration LATEST RELEASE") {
+	for _, v := range strings.Fields("[1,2) (,1.0] [1] ]1.0,2.0[ ]1.0,2.0] 1.+ + latest.release latest.integration latest.milestone Latest.nightly LATEST RELEASE") {
 		if !IsDynamic(v) {
 			t.Error(v)
 		}
 	}
-	for _, v := range strings.Fields("1.0 1-release 1+build.1") {
+	for _, v := range strings.Fields("1.0 1-release 1+build.1 1.0-latest.1 latest-1") {
 		if IsDynamic(v) {
 			t.Error(v)
 		}
@@ -214,5 +214,106 @@ func TestPolicyEdgeCases(t *testing.T) {
 	}
 	if IsDateStamp("") || !IsDateStamp("v20040616") {
 		t.Error("IsDateStamp")
+	}
+}
+
+// Order has every pre-release below its release, as Gradle 9.9.4 and
+// coursier 2.1.24 sort them (their comparators run on these versions): dev
+// first, the other names before a release candidate. A build that git
+// describe names after a tag stays above that release.
+func TestOrder(t *testing.T) {
+	for _, chain := range []string{
+		"0.9 1.0-dev 1.0-dev2 1.0-dev10 1.0-eap1 1.0-rc1 1.0-SNAPSHOT 1.0 1.0-sp1 1.0-1 1.0-2-7c55e0 1.0.1-dev 1.0.1",
+		"1.0.0-dev 1.0-preview1 1.0.0-preview2 1.0-cr1 1.0.0",
+		"3.0.0-SNAP4 3.0.0-SNAP13 3.0.0-RC1 3.0.0", "24-ea+5 24-ea+12 24-ea+12.1 24", "1.0-canary1 1.0-rc1", "1.0-nightly1 1.0-rc1",
+		"1.0-pre1 1.0-rc1", "1.0-incubating 1.0-SNAPSHOT", "1.0.dev 1.0", "1.0_preview2 1.0_rc1 1.0", "2.0.preview 2.0",
+		"0.12.17-dev 0.12.17 0.12.17-2-7c55e0 0.12.18",
+	} {
+		vs := strings.Fields(chain)
+		for i, a := range vs {
+			if n := Order(a, a); n != 0 {
+				t.Errorf("Order(%s, %[1]s) = %d", a, n)
+			}
+			for _, b := range vs[i+1:] {
+				if Order(a, b) >= 0 || Order(b, a) <= 0 {
+					t.Errorf("expected %s < %s", a, b)
+				}
+			}
+		}
+	}
+	// Everything else is Maven's order, build metadata included.
+	for _, p := range [][2]string{{"1.0-jre", "1.0"}, {"1.0", "1.0-sp"}, {"1.0+dev.3", "1.0"}, {"1.0-alpha1", "1.0-beta1"}, {"1.0a1", "1.0"}, {"1.0-device", "1.0"}} {
+		if a, b := Order(p[0], p[1]), Compare(p[0], p[1]); a != b {
+			t.Errorf("Order(%q, %q) = %d, Compare %d", p[0], p[1], a, b)
+		}
+	}
+}
+
+func TestNewer(t *testing.T) {
+	for _, p := range [][2]string{{"1.0", "1.0-dev"}, {"1.0.0", "1.0-dev"}, {"3.0.0", "3.0.0-SNAP13"}, {"v1.0", "1.0-RC1"}, {"1.0", "v1.0-dev"}, {"1.1-dev", "1.0"}, {"1.0-RC2", "1.0-RC1"}} {
+		if !Newer(p[0], p[1]) {
+			t.Errorf("%s is not newer than %s", p[0], p[1])
+		}
+	}
+	for _, p := range [][2]string{{"1.0-dev", "1.0"}, {"3.0.0-SNAP13", "3.0.0"}, {"0.12.17", "0.12.17-2-7c55e0"}, {"1.0.0-1", "1.0.0-2-dev"}, {"1.0", "1.0"}, {"1.0", "1.0.0"}, {"v1.0", "1.0"}, {"1.0", "v1.0"}, {"v1.2.3", "1.2.4"}, {"v1.3-rc1", "1.3"}} {
+		if Newer(p[0], p[1]) {
+			t.Errorf("%s is newer than %s", p[0], p[1])
+		}
+	}
+}
+
+// A revision stamp and a commit hash are neither a flavour nor the name of a
+// pre-release; the versions but the made-up last two are published ones.
+func TestRevisionStamps(t *testing.T) {
+	for v, pre := range map[string]bool{
+		"v3-rev20230822-2.0.0": false, "v1beta13-rev24-1.15.0-rc": true, "v1beta2-rev20191127-1.30.10": false, "beta-rev20261106-2.9.4": false,
+		"alpha-rev20261106-2.9.4": false, "directory_v1-rev20261104-2.9.4": false, "v3.4-rev101-1.23.0": false, "v1-rev45-1.14.1-beta": true,
+		"1182.v41475e53ea_43": false, "1106.v6a04bac22f47": false, "4.11.0-153.v66a_9580f1a_a_0": false, "758.v7a_ea_491852f3": false, "1382.veca_a_efe062fa_": false,
+		"150.v9f8e7d6c5b4a": false, "150-beta1.v9f8e7d6c5b4a": true,
+		"1.2-rc123.0a1b2c3d4e5f": true, "4.12-rc3045.ea_7b_3a_1c9d_0e": true, // Jenkins' incremental builds
+	} {
+		if got := IsPreRelease(v); got != pre {
+			t.Errorf("IsPreRelease(%s) = %v", v, got)
+		}
+		if got := Flavour(v); got != "" {
+			t.Errorf("Flavour(%s) = %q", v, got)
+		}
+	}
+	for v, want := range map[string]string{"1.0.vabc": "vabc", "1.0-rev7": "", "1.0-rev7-jre": "jre", "1.0-revised": "revised"} {
+		if got := Flavour(v); got != want {
+			t.Errorf("Flavour(%s) = %q, want %q", v, got, want)
+		}
+	}
+	for _, tc := range [][3]string{
+		{"v3-rev20230822-2.0.0", "v3-rev20261011-2.0.0", "patch"}, {"v3-rev20230822-2.0.0", "v3-rev20261211-2.9.4", "minor"},
+		{"v3-rev99-1.22.0", "v3-rev20261211-2.9.4", "major"}, {"1322.v857eeeea_9902", "1332.vc21122317a_8e", "major"},
+	} {
+		if got := Classify(tc[0], tc[1]); got != tc[2] {
+			t.Error(tc, got)
+		}
+	}
+	for _, p := range [][2]string{
+		{"v3-rev20261211-2.9.4", "v2-rev20230822-2.0.0"}, {"v3-rev20261211-2.0.0", "v3-rev20261206-2.9.4"}, {"v3-rev20261206-2.9.4", "v3-rev20261211-2.9.3"},
+		{"v3-rev20261206-2.9.4", "v3-rev20261206-2.9.4"}, {"v1-rev5-1.19.0", "v1-rev45-1.14.1-beta"},
+	} {
+		if Newer(p[0], p[1]) {
+			t.Errorf("%s is newer than %s", p[0], p[1])
+		}
+	}
+	if !Newer("v3-rev20261206-2.9.4", "v3-rev20261206-2.9.3") || !Newer("v3-rev20261211-2.9.3", "v3-rev99-1.23.0") {
+		t.Error("a later client or revision is newer")
+	}
+}
+
+// A leading v does not change the order, in either direction and whatever
+// the order of the list, though Maven sorts such versions below every number.
+func TestLeadingV(t *testing.T) {
+	for _, p := range [][2]string{{"v1.2.4", "1.2.3"}, {"1.2.4", "v1.2.3"}, {"v1.10", "v1.9"}, {"v2.0", "1.9.9"}, {"v1.0", "1.0-rc1"}, {"1.2-rc124.0123456789ab", "1.2-rc123.fedcba987654"}} {
+		if !Newer(p[0], p[1]) || Newer(p[1], p[0]) {
+			t.Errorf("%s is not newer than %s", p[0], p[1])
+		}
+	}
+	if Order("1.0", "v1.0") != -Order("v1.0", "1.0") || Order("1.0", "v1.0") == 0 {
+		t.Error("1.0 and v1.0 have no fixed order")
 	}
 }

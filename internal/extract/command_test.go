@@ -3,19 +3,39 @@ package extract
 import (
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The test binary doubles as the program a batch file starts: with
-// JVMUP_FAKE_ARGS set it writes its arguments there as JSON.
+// JVMUP_FAKE_ARGS set it writes its arguments there as JSON. With
+// JVMUP_FAKE_TOOL it is a build tool.
 func TestMain(m *testing.M) {
 	if out := os.Getenv("JVMUP_FAKE_ARGS"); out != "" {
 		data, _ := json.Marshal(os.Args[1:])
 		if err := os.WriteFile(out, data, 0o600); err != nil {
 			os.Exit(1)
 		}
+		os.Exit(0)
+	}
+	switch os.Getenv("JVMUP_FAKE_TOOL") {
+	case "detach":
+		// A launcher that exits at once, leaving a child that holds its
+		// output open.
+		child := exec.Command(os.Args[0])
+		child.Env = append(os.Environ(), "JVMUP_FAKE_TOOL=sleep")
+		child.Stdout = os.Stdout
+		if err := child.Start(); err != nil {
+			os.Exit(1)
+		}
+		os.WriteFile(os.Getenv("JVMUP_FAKE_PID"), []byte(strconv.Itoa(os.Getpid())+" "+strconv.Itoa(child.Process.Pid)), 0o600)
+		os.Exit(0)
+	case "sleep":
+		time.Sleep(5 * time.Minute)
 		os.Exit(0)
 	}
 	os.Exit(m.Run())

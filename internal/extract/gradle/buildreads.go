@@ -11,6 +11,7 @@ import (
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -112,7 +113,7 @@ func maskBuildReads(root string, builds ...string) {
 		if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
 			return
 		}
-		data, err := os.ReadFile(path)
+		data, err := readfile.Read(path)
 		if err != nil {
 			return
 		}
@@ -185,7 +186,7 @@ func maskBuildReads(root string, builds ...string) {
 	// which Gradle reads for that build, and the user home's.
 	propertyFile := func(file string) map[string]string {
 		values := map[string]string{}
-		if data, err := os.ReadFile(file); err == nil {
+		if data, err := readfile.Read(file); err == nil {
 			// Gradle reads gradle.properties as ISO-8859-1.
 			for _, e := range javaprops.Parse(javaprops.Latin1(data)) {
 				values[e.Key] = e.Value
@@ -301,7 +302,7 @@ func includedBuilds(roots []string) []string {
 			if err != nil || !info.Mode().IsRegular() || info.Size() > maxBuildFile {
 				continue
 			}
-			data, err := os.ReadFile(path)
+			data, err := readfile.Read(path)
 			if err != nil {
 				continue
 			}

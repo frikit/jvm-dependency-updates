@@ -137,8 +137,9 @@ public class AppBuild extends Project {
 	wantRepos := []model.Repository{
 		{ID: "MAVEN_CENTRAL", URL: "https://repo1.maven.org/maven2/"},
 		{ID: "RIFE2_RELEASES", URL: "https://repo.rife2.com/releases/"},
-		{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven"},
+		{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven", URLUserinfo: true},
 	}
+	extract.MoveUserinfo(p)
 	if r := p.Modules[0].Repositories; !reflect.DeepEqual(r, wantRepos) {
 		t.Fatal(r)
 	}
@@ -187,6 +188,7 @@ bld.version=3.0.1
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
+	extract.MoveUserinfo(p)
 	for _, m := range p.Modules {
 		switch m.Name {
 		case "bld":
@@ -197,7 +199,7 @@ bld.version=3.0.1
 			want := []model.Repository{
 				{ID: "MAVEN_CENTRAL", URL: "https://repo1.maven.org/maven2/"},
 				{ID: "RIFE2_RELEASES", URL: "https://repo.rife2.com/releases/"},
-				{ID: "company", URL: "https://repo.company.com/maven"},
+				{ID: "company", URL: "https://repo.company.com/maven", URLUserinfo: true},
 			}
 			if !reflect.DeepEqual(m.Repositories, want) {
 				t.Fatal(m.Repositories)
@@ -293,3 +295,22 @@ func TestEndToEnd(t *testing.T) {
 }
 
 func noEnv(string) (string, bool) { return "", false }
+
+// A method of another object is none of bld's helpers (#287).
+func TestMethodsOfOtherObjects(t *testing.T) {
+	_, got := extractFiles(t, map[string]string{"bld": "#!/bin/sh\n", buildClass: `package com.example;
+public class AppBuild extends rife.bld.Project {
+    public AppBuild() {
+        jlinkOptions().module("com.example.app/com.example.Main");
+        scope(compile).include(dependency("a", "read", version(1)), this.dependency("a:own:1"));
+    }
+}
+`})
+	var all []string
+	for _, deps := range got {
+		all = append(all, deps...)
+	}
+	if text := strings.Join(all, "\n"); strings.Contains(text, "Main") || !strings.Contains(text, "a:read:1") || !strings.Contains(text, "a:own:1") {
+		t.Errorf("got %q", all)
+	}
+}

@@ -280,7 +280,10 @@ func TestSettingsMirrorsPerTool(t *testing.T) {
 		tool, version string
 		corp, central string
 	}{
-		{"maven", "3.10.3", "https://id.example.com/m2", "https://blocked.example.com/m2"},
+		{"maven", "3.10.3", "https://id.example.com/m2", "settings.xml mirror blocked blocks this repository"},
+		{"maven", "3.6.3", "https://id.example.com/m2", "https://blocked.example.com/m2"},
+		{"clojure", "", "https://id.example.com/m2", "settings.xml mirror blocked blocks this repository"},
+		{"ant", "", "https://id.example.com/m2", "https://blocked.example.com/m2"},
 		{"sbt", "1.13.2", "https://url.example.com/m2", "https://central.example.com/m2"},
 		{"scala-cli", "", "https://url.example.com/m2", "https://central.example.com/m2"},
 		{"sbt", "1.13.1", corp.URL, central.URL},
@@ -294,7 +297,11 @@ func TestSettingsMirrorsPerTool(t *testing.T) {
 			repo model.Repository
 			want string
 		}{{corp, tc.corp}, {central, tc.central}} {
-			if got, err := s.effective(r.repo); err != nil || got.URL != r.want {
+			got, err := s.effective(r.repo)
+			if err != nil {
+				got.URL = err.Error()
+			}
+			if got.URL != r.want {
 				t.Errorf("%s %s %s: got %s, %v; want %s", tc.tool, tc.version, r.repo.ID, got.URL, err, r.want)
 			}
 		}

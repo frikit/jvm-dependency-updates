@@ -19,6 +19,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/extract/buildfiles"
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
 
@@ -72,7 +73,7 @@ func (e Extractor) extract(dir string, opts extract.Options, home string, lookup
 	b := &builder{root: root, project: &model.Project{SchemaVersion: model.SchemaVersion, Tool: e.Name(), Root: root},
 		lookupEnv: lookupEnv, readCreds: !opts.SkipBuildConfig}
 	b.wrapperFile = filepath.Join(root, wrapperPath)
-	if b.wrapper, err = os.ReadFile(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
+	if b.wrapper, err = readfile.Read(b.wrapperFile); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
 	if b.wrapper != nil {
@@ -123,7 +124,7 @@ type builder struct {
 // system properties, which come first, are read by readSystemProperties.
 func (b *builder) readProperties(home string) {
 	read := func(file string) bool {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			if !errors.Is(err, os.ErrNotExist) {
 				b.warn(fmt.Sprintf("%s cannot be read; its properties are not used", file))
@@ -257,7 +258,7 @@ func (b *builder) sources(dir string) error {
 			continue
 		}
 		b.seen[f] = true
-		data, err := os.ReadFile(f)
+		data, err := readfile.Read(f)
 		if err != nil {
 			return err
 		}
@@ -509,6 +510,10 @@ func isCall(ts []token, i int) bool {
 		return true
 	}
 	prev := ts[i-1]
+	if !prev.str && prev.text == "." {
+		// jlinkOptions().module(...) is a method of another object.
+		return i > 1 && !ts[i-2].str && (ts[i-2].text == "this" || ts[i-2].text == "super")
+	}
 	return prev.str || !isIdent(rune(prev.text[0])) || prev.text == "return"
 }
 
@@ -729,7 +734,7 @@ func (b *builder) location(file string, line int, v value) (model.Repository, bo
 		b.warn(fmt.Sprintf("%s:%d: repository %q is not a remote URL; it is not searched", file, line, buildfiles.Redact(v.text)))
 		return model.Repository{}, false
 	}
-	return model.Repository{ID: u.String(), URL: u.String()}, true
+	return model.Repository{ID: u.String(), URL: extract.WithUserinfo(u.String(), v.text)}, true
 }
 
 // repository resolves a name or location as bld's Repository does: a
@@ -764,7 +769,7 @@ func (b *builder) repository(file string, line int, nameOrURL string, ext bool) 
 	if id == location {
 		id = u.String()
 	}
-	r := model.Repository{ID: id, URL: u.String()}
+	r := model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), location)}
 	if named && b.readCreds {
 		// bld sends credentials only when both are set.
 		user, _ := property(key + ".username")

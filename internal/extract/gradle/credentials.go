@@ -4,11 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 
 	"github.com/frikit/jvm-dependency-updates/internal/model"
+	"github.com/frikit/jvm-dependency-updates/internal/readfile"
 )
 
 // repoCredential is one entry of the credentials files the init script
@@ -159,7 +159,7 @@ func readFiles[T any](dir, pattern string) (entries []T, ok bool) {
 	files, err := matchingFiles(dir, pattern)
 	ok = err == nil
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		if err != nil {
 			ok = false
 			continue
@@ -249,9 +249,9 @@ func buildCredentials(p *model.Project, entries []repoCredential) ([]model.Crede
 	}
 	// An entry is keyed by its repository's name and URL when the model has
 	// that repository; otherwise by its URL alone, for the model's
-	// repositories of that URL that have no entry of their own: a
-	// buildscript repository reaches the model as the plugin repository
-	// with its URL, under that repository's name.
+	// repositories of that URL that have no entry of their own: where the
+	// buildscript repositories have the plugin repositories' URLs, the
+	// model has the plugin repositories alone, under their names.
 	type key struct{ id, url string }
 	byKey := map[key]userPass{}
 	conflict := map[key]bool{}
@@ -449,7 +449,7 @@ func problemWarnings(dir, gradleVersion string) []string {
 		warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")
 	}
 	for _, file := range files {
-		data, err := os.ReadFile(file)
+		data, err := readfile.Read(file)
 		var list []credentialProblem
 		if err != nil || json.Unmarshal(data, &list) != nil {
 			warnings = append(warnings, "the problems "+what+" had reading repository credentials could not be read")

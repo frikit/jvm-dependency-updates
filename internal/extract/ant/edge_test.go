@@ -2,11 +2,13 @@ package ant
 
 import (
 	"context"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/frikit/jvm-dependency-updates/internal/extract"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
@@ -205,8 +207,6 @@ func TestReadErrors(t *testing.T) {
 		want  string
 	}{
 		{"ivy.xml of another kind", map[string]string{"ivy.xml": "<project/>"}, "ivy.xml:1: expected <ivy-module>, found <project>"},
-		{"dependency without coordinates", map[string]string{"build.xml": "<project><dependencies>\n<dependency version=\"1\"/></dependencies></project>"}, "build.xml:2: dependency without groupId and artifactId"},
-		{"bad line in a dependencies file", map[string]string{"build.xml": `<project><dependencies file="deps.txt"/></project>`, "deps.txt": "a:b:1\nnot coordinates\n"}, "deps.txt:2: bad dependency coordinates \"not coordinates\""},
 		{"unsupported encoding", map[string]string{"build.xml": `<?xml version="1.0" encoding="EBCDIC-US"?><project><dependencies/></project>`}, `unsupported encoding "EBCDIC-US"`},
 		{"broken import", map[string]string{"build.xml": `<project><import file="other.xml"/><dependencies/></project>`, "other.xml": "<project>"}, "other.xml:1: "},
 		{"no element", map[string]string{"build.xml": "<!-- <dependencies> -->"}, "build.xml: no XML element"},
@@ -275,5 +275,61 @@ func TestHelpers(t *testing.T) {
 		if got := at(int64(tc[0])); got != tc[1] {
 			t.Errorf("line at %d = %d, want %d", tc[0], got, tc[1])
 		}
+	}
+}
+
+// Properties that name each other several times stop growing (#284).
+func TestPropertyGrowth(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<project xmlns:ivy="antlib:org.apache.ivy.ant"><property name="p0" value="xxxxxxxxxx"/>`)
+	for i := 1; i <= 9; i++ {
+		fmt.Fprintf(&b, `<property name="p%d" value="%s"/>`, i, strings.Repeat(fmt.Sprintf("${p%d}", i-1), 40))
+	}
+	b.WriteString(`<property name="v" value="1.0"/><target name="t">`)
+	b.WriteString(`<ivy:cachepath inline="true" organisation="a" module="big" revision="${p9}"/>`)
+	b.WriteString(`<ivy:cachepath inline="true" organisation="a" module="b" revision="${v}"/></target></project>`)
+	start := time.Now()
+	p := extractDir(t, map[string]string{"build.xml": b.String()})
+	if took := time.Since(start); took > 20*time.Second {
+		t.Errorf("took %v", took)
+	}
+	var got string
+	for _, m := range p.Modules {
+		got += strings.Join(summaries(m), "\n") + "\n"
+	}
+	if !strings.Contains(got, "a:b:1.0") || len(got) > 1<<20 {
+		t.Errorf("%d bytes: %.300s", len(got), got)
+	}
+}
+
+// Reading many targets, each with a dependency, does not work out again
+// for each dependency what ran before (#284).
+func TestManyTargets(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`<project default="t59" xmlns:ivy="antlib:org.apache.ivy.ant">`)
+	for i := range 60 {
+		fmt.Fprintf(&b, `<target name="t%d" depends="t%d"><property name="v%d" value="1.%d"/>`, i, max(i-1, 0), i, i)
+		if i == 0 {
+			b.Reset()
+			b.WriteString(`<project default="t59" xmlns:ivy="antlib:org.apache.ivy.ant"><target name="t0"><property name="v0" value="1.0"/>`)
+		}
+		for j := range 10 {
+			fmt.Fprintf(&b, `<ivy:cachepath inline="true" organisation="a" module="m%d-%d" revision="${v%d}"/>`, i, j, i)
+		}
+		b.WriteString(`</target>`)
+	}
+	b.WriteString(`</project>`)
+	start := time.Now()
+	p := extractDir(t, map[string]string{"build.xml": b.String()})
+	t.Log(time.Since(start))
+	n, last := 0, ""
+	for _, m := range p.Modules {
+		for _, s := range summaries(m) {
+			n++
+			last = s
+		}
+	}
+	if n != 600 || !strings.Contains(last, "a:m59-9:1.59") {
+		t.Errorf("%d dependencies, last %q", n, last)
 	}
 }

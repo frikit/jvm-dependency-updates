@@ -82,6 +82,7 @@ These are invariants. Changes that break one need a design discussion first.
 | `internal/extract/extracttest` | helpers for the exporters' integration tests |
 | `internal/edn`, `internal/starlark`, `internal/yamlite` | parsers for EDN and Clojure source, a Starlark subset and a YAML subset; none evaluates code |
 | `internal/javaprops` | reader of the `java.util.Properties` format of settings and credentials files |
+| `internal/readfile` | reads a build's files: refuses pipes, devices and very large files |
 | `internal/netrc` | `.netrc` reader, the two ways Bazel's Maven rules read one |
 | `internal/testcache` | test support: a coursier cache of the tests' own, no daemons left behind, cleanup at exit |
 | `internal/metadata` | concurrent, cached repository client; credentials, mirrors, Ivy layout, directory listings |
@@ -123,7 +124,7 @@ break a quoted launcher path with spaces and split arguments at `=`.
 ### sbt exporter
 
 `sbt --server --batch -Dsbt.server.autostart=false
---addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The
+-Dsbt.server.forcestart=true --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The
 injected file adds an AutoPlugin source directory to the meta-build and a
 source generator that bakes the meta-build's own plugins and resolvers
 (base64 JSON) into it, so one run exports both the build and its plugins.
@@ -137,7 +138,8 @@ runners.
 A project whose `crossScalaVersions` lists other Scala versions is also
 exported at each of them (`crossBuilds`): like `++`, the command
 re-evaluates the settings once per other Scala version with `scalaVersion`
-set for the projects that list it, and reads `libraryDependencies` again.
+set for the projects that list it, and reads `libraryDependencies` and
+`dependencyOverrides` again.
 Nothing is resolved or compiled. If that evaluation fails, each project is
 tried alone; a project that still fails keeps only its current Scala
 version, with a warning.
@@ -169,13 +171,21 @@ managed by it ([Play](supported-builds.md#versions-from-plays-sbt-plugin)).
 ### Mill exporter
 
 `mill resolve __` lists existing tasks, then `mill showNamed <exact task
-paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`, `bomMvnDeps`,
-`scalaVersion`, `repositories` and `platformSuffix` as JSON (in one `{a,b}`
-selector, where a cross segment that holds a comma, as Mill 1.0.x names a
-cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every value
-of that cross module, since Mill splits the path at that comma; on Windows,
-for a Mill whose version is not known, in one run per task name, see
-below).
+paths>` prints `mvnDeps`, `compileMvnDeps`, `runMvnDeps`,
+`mandatoryMvnDeps`, `bomMvnDeps`, `mandatoryBomMvnDeps`, `depManagement`,
+`scalacPluginMvnDeps`, `scalaDocPluginMvnDeps`, `kotlincPluginMvnDeps`,
+`annotationProcessorsMvnDeps`, `kotlinSymbolProcessors`, `scalaVersion`,
+`kotlinVersion`, `repositories` and `platformSuffix`, those each module has,
+as JSON, in one `{a,b}` selector. There a cross segment that holds a comma,
+as Mill 1.0.x names a cross module of two axes (`cr[a,x].mvnDeps`), becomes
+`[__]`, every value of that cross module, since Mill splits the path at that
+comma, and paths too long for a command line become
+`{__.mvnDeps,__.scalaVersion}` and so on. On Windows, for a Mill whose
+version is not known, each task name gets its own run, see below. Mill
+prints a dependency as a string (`org::name:1.0`), or as an object when it
+has no string form, for example with `.optional()`,
+`.withConfiguration(...)` or `.withDottyCompat(...)`; jvmup reads both, and
+warns of an entry in any other form.
 
 Build plugins and the meta-build's `repositories` come from `mill
 --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show
@@ -194,8 +204,9 @@ a temporary Maven repository put in front of `COURSIER_REPOSITORIES` for
 that run. The plugin evaluates `repositoriesTask` per module (and, for the
 meta-build, its `repositories` followed by the defaults a module of its own
 reads), takes the temporary repository out, puts back the coursier defaults
-it hid, and writes the repositories and their coursier `Authentication` to
-a 0600 file in jvmup's temp dir; the credentials go to the project's
+it hid, and writes the repositories and their coursier `Authentication`,
+and the names of each module's `bomModuleDeps` (no task either), to a 0600
+file in jvmup's temp dir; the credentials go to the project's
 `Build` (never encoded); `jvmup export` asks for them too and keeps none,
 so that they are masked in Mill's output, which is held in jvmup's temp
 dir, one file a run, until the plugin has reported them. A Mill run that
@@ -260,16 +271,26 @@ path when it is the only one of its name (space-separated selectors do not
 do: Mill 1.4.1 takes the second for an argument of the first, Mill 1.0
 shows only the first).
 
+When a task of the build runs jvmup, its Mill holds the lock on `out` until
+jvmup ends, and a second Mill would wait for that lock for ever. jvmup's
+Mill plugin and drop-in name the build in `JVMUP_MILL_BUILD`; when that is
+the build jvmup reads, every Mill task it runs gets `--no-build-lock`,
+which every Mill 1.x knows. Any other run keeps the lock.
+
 So jvmup leaves no Mill process behind (a plain `--version` starts one
 too), and a daemon the user runs in the project is neither used nor
 stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every
 process of the Mill command, the JVM the launcher starts included, which
 would otherwise run on and hold the lock on `out` until its task ended:
-Mill runs in a process group of its own (on Windows, in a Job Object of its
-own: the launcher starts suspended and runs once it is in the job, so that
-every process it starts is in the job too, and ending the job ends them;
-when the job cannot be made or the launcher put in it, `taskkill /T` ends
-its process tree), and the export fails rather than going on to a fallback.
+Mill runs in a session, and so a process group, of its own (on Windows, in
+a Job Object of its own: the launcher starts suspended and runs once it is
+in the job, so that every process it starts is in the job too, and ending
+the job ends them; when the job cannot be made or the launcher put in it,
+`taskkill /T` ends its process tree), and the export fails rather than going
+on to a fallback. sbt, Maven and Gradle run the same way (`extract.Run`).
+In a session the tool has no terminal; in a process group alone, a build
+that asks something on `/dev/tty` would be stopped by the terminal, and
+jvmup would wait for ever.
 That holds too for a cancel during the version probe, and for one that
 comes after the launcher has exited while a process it started still holds
 its output (on Windows only with the Job Object: `taskkill /T` no longer
@@ -347,6 +368,19 @@ declared dependencies, constraints, platforms, the buildscript classpath,
 `plugins {}` requests (as `<id>:<id>.gradle.plugin` markers) and
 repositories, and never resolves a configuration.
 
+A project's buildscript classpath is looked up in its
+`buildscript.repositories`. Where those are not the plugin repositories (URL
+and content filters), its dependencies are in a module of their own, named
+`:app (buildscript)`, with those repositories as its `pluginRepositories`.
+Once a `plugins {}` block applied a plugin, Gradle adds the repositories of
+`pluginManagement` to that list, each in an internal wrapper that is not a
+Maven repository. The script takes the name (which credentials are matched
+by), the URL and the releases or snapshots limit from the repository in it,
+and the content filters from the wrapper, which are the ones Gradle applies:
+an `exclusiveContent {}` of the buildscript excludes its groups from the
+wrapper alone. If it cannot read a wrapper, it leaves the dependencies of that
+classpath unchecked.
+
 Version catalogs give source lines. Dependencies that plugins add to tool
 configurations of their own (binary-compatibility-validator's asm, Dokka's
 own plugins, Kover's agent) are left out: a dependency is dropped only when
@@ -392,8 +426,11 @@ default version and the versionless `junit-platform-launcher` are
 Gradle's).
 
 Repository content filters are read from a copy of each repository's
-descriptor and exported as `content`; see
-[repositories](repositories-and-credentials.md#which-repositories-are-queried).
+descriptor, so that the build's own is not locked, and exported as `content`;
+see [repositories](repositories-and-credentials.md#which-repositories-are-queried).
+`releasesOnly()` and `snapshotsOnly()` are read from the descriptor itself,
+through `mavenContent {}`, which does not lock it: the copy that Gradle 8.5
+and 8.7 make leaves them out.
 The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read
 in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`,
 which is released with every Gradle version.

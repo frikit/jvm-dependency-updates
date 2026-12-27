@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -149,6 +151,220 @@ func TestIntegrationMill10WithoutDaemon(t *testing.T) {
 	}
 	if len(p.Warnings) != 0 || len(p.Modules) == 0 || len(p.Modules[0].Dependencies) != 4 {
 		t.Errorf("warnings %v, modules %+v", p.Warnings, p.Modules)
+	}
+}
+
+// The drop-in command runs the real jvmup, whose Mill runs on the same
+// build while the outer one holds its lock (#263), and fails with jvmup's
+// exit code (#275): without a daemon, and with one that runs it twice.
+func TestIntegrationDropIn(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	jvmup := extracttest.BuildJvmup(t)
+	dropIn, err := os.ReadFile(filepath.Join("..", "..", "..", "plugins", "mill", "drop-in", "jvmup.mill"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			launcher := versionedMill(t, version)
+			// jvmup runs the project's launcher.
+			dir, bin := t.TempDir(), "./mill"
+			name := "mill"
+			if runtime.GOOS == "windows" {
+				name, bin = "mill.bat", filepath.Join(dir, "mill.bat")
+			}
+			data, err := os.ReadFile(launcher)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, name), data, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			extracttest.RealMill(t, dir, bin)
+			writeFiles(t, dir, map[string]string{"build.mill": `package build
+import mill.*, javalib.*
+
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:1.7.36")
+}
+
+` + string(dropIn)})
+			t.Setenv("JVMUP_BIN", jvmup)
+			for _, tc := range []struct {
+				args []string
+				fail string
+			}{
+				{[]string{"--no-daemon", "jvmupUpdates"}, ""},
+				{[]string{"jvmupUpdates", "--fail-on-updates"}, "jvmup: updates available"},
+				{[]string{"jvmupUpdates", "--no-such-flag"}, "jvmup failed (exit 2)"},
+				{[]string{"jvmupUpdates"}, ""},
+			} {
+				// Without --no-build-lock the two wait for each other for ever.
+				ctx, cancel := context.WithTimeout(t.Context(), 8*time.Minute)
+				defer cancel()
+				cmd := extract.Command(ctx, dir, bin, tc.args...)
+				cmd.WaitDelay = 10 * time.Second
+				out, err := cmd.CombinedOutput()
+				if ctx.Err() != nil {
+					t.Fatalf("mill %q did not end:\n%s", tc.args, out)
+				}
+				if (err != nil) != (tc.fail != "") || !strings.Contains(string(out), tc.fail) {
+					t.Errorf("mill %q: %v, want failure %q\n%s", tc.args, err, tc.fail, out)
+				}
+				if tc.fail != "jvmup failed (exit 2)" && !strings.Contains(string(out), "org.slf4j:slf4j-api") {
+					t.Errorf("mill %q shows no report:\n%s", tc.args, out)
+				}
+			}
+		})
+	}
+}
+
+// What Mill prints for the forms of a dependency and for the tasks that not
+// every module or Mill version has: objects (#264), a missing version
+// (#265), compiler plugins, processors and depManagement (#266), and
+// kotlinVersion, BOM modules and the BOMs of module types (#295), and the
+// libraries of test frameworks and Groovy (#297).
+func TestIntegrationDependencyForms(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			bin := versionedMill(t, version)
+			dir := t.TempDir()
+			extracttest.RealMill(t, dir, bin)
+			build := `//| mill-version: ` + version + `
+package build
+import mill.*, scalalib.*, kotlinlib.*
+object app extends JavaModule {
+  def mvnDeps = Seq(mvn"org.slf4j:slf4j-api:2.0.9", mvn"commons-io:commons-io:2.15.0".optional(),
+    mvn"org.a:conf:1".withConfiguration("runtime"), mvn"org.a:cls:1", mvn"org.a:cls:1;classifier=tests",
+    mvn"org.a:managed", mvn"org.a:bom-managed")
+  def bomMvnDeps = Seq(mvn"org.a:bom:1")
+  def depManagement = Seq(mvn"org.a:managed:2", mvn"org.a:none;exclude=x:y")
+  PROCESSORS
+  object test extends JavaTests with TestModule.Junit4 { def junit4Version = "4.13.1" }
+}
+object sc extends ScalaModule {
+  def scalaVersion = "3.3.3"
+  def mvnDeps = Seq(mvn"org.a::compat:1".withDottyCompat(scalaVersion()), mvn"org.a::opt:1".optional())
+  def scalacPluginMvnDeps = Seq(mvn"org.a:::plugin:1")
+  object test extends ScalaTests with TestModule.Munit { def munitVersion = "1.0.0" }
+}
+object ks extends KotlinModule with kotlinlib.ksp.KspModule {
+  def kotlinVersion = "2.0.0"; def kspVersion = "2.0.0-1.0.21"; def kspJvmTarget = "17"
+  def kotlincPluginMvnDeps = Seq(mvn"org.a:kotlinc:1")
+  def kotlinSymbolProcessors = Seq(mvn"org.a:ksp:1")
+  object test extends KotlinTests with TestModule.Junit4
+}
+object platform extends JavaModule with BomModule { def bomMvnDeps = Seq(mvn"org.a:bom:1") }
+object user extends JavaModule {
+  def bomModuleDeps = Seq(platform)
+  def mvnDeps = Seq(mvn"org.a:bom-managed")
+}
+FRAMEWORKS
+`
+			want := map[string][]string{
+				"app": {"slf4j-api:2.0.9 compile ", "commons-io:2.15.0 compile ", "conf:1 compile ", "cls:1 compile ", "managed:2 compile dependencyManagement",
+					"bom-managed: compile bom org.a:bom", "bom:1 import ", "managed:2 dependencyManagement "},
+				"app.test": {"junit:4.13.1 test ", "bom:1 import "},
+				"sc":       {"scala3-library_3:3.3.3 compile ", "compat_2.13:1 compile ", "opt_3:1 compile ", "plugin_3.3.3:1 compiler-plugin "},
+				"ks":       {"kotlin-stdlib:2.0.0 compile ", "kotlinc:1 compiler-plugin ", "ksp:1 ksp "},
+				"sc.test":  {"munit_3:1.0.0 test "},
+				"platform": {"bom:1 import "},
+				"user":     {"bom-managed: compile bom module platform"},
+			}
+			processors, frameworks := "", "" // no such tasks in Mill 1.0.6
+			if version != "1.0.6" {
+				processors = `def annotationProcessorsMvnDeps = Seq(mvn"org.a:ap:1")`
+				want["app"] = append(want["app"], "ap:1 annotationProcessor ")
+				frameworks = `object boot extends mill.javalib.spring.boot.SpringBootModule {
+  def springBootPlatformVersion = "3.5.0"
+  def mvnDeps = Seq(mvn"org.springframework.boot:spring-boot-starter")
+  object test extends JavaTests with TestModule.Junit4
+}
+object quark extends mill.javalib.quarkus.QuarkusModule {
+  def quarkusPlatformVersion = "3.31.2"; def artifactGroupId = "g"; def artifactVersion = "1"
+}
+object groovy extends mill.groovylib.GroovyModule {
+  def groovyVersion = "4.0.24"
+  object test extends GroovyTests with TestModule.Junit5 { def jupiterVersion = "5.11.0" }
+}
+object groovyBom extends mill.groovylib.GroovyModule { def groovyVersion = "4.0.26" }
+`
+				want["boot"] = []string{"spring-boot-starter: compile bom org.springframework.boot:spring-boot-dependencies", "spring-boot-dependencies:3.5.0 import "}
+				want["quark"] = []string{"quarkus-bom:3.31.2 import "}
+				want["groovy"] = []string{"groovy:4.0.24 compile "}
+				want["groovy.test"] = []string{"junit-jupiter-api:5.11.0 test "}
+				want["groovyBom"] = []string{"groovy:4.0.26 compile ", "groovy-bom:4.0.26 import "}
+			}
+			writeFiles(t, dir, map[string]string{"build.mill": strings.NewReplacer("PROCESSORS", processors, "FRAMEWORKS", frameworks).Replace(build)})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for _, m := range p.Modules {
+				for _, d := range m.Dependencies {
+					if m.Name != "mill" {
+						got[m.Name] = append(got[m.Name], d.Artifact+":"+d.Version+" "+d.Scope+" "+d.ManagedBy)
+					}
+				}
+			}
+			if !reflect.DeepEqual(got, want) || len(p.Warnings) != 0 {
+				t.Errorf("got  %q\nwant %q\nwarnings %q", got, want, p.Warnings)
+			}
+		})
+	}
+}
+
+// The paths of a build with many modules are too long for one selector
+// (maxSelector): Mill reads {__.mvnDeps,__.scalaVersion,...} instead (#266).
+func TestIntegrationManyModules(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	const modules, name = 12, "moduleOfABuildWithManyModules"
+	// scalaVersion and at least nine of depTasks for each module and test.
+	if 2*modules*10*len(name) <= maxSelector {
+		t.Fatal("too few modules for the long selector")
+	}
+	for _, version := range []string{"1.0.6", launcherVersion} {
+		t.Run(version, func(t *testing.T) {
+			bin := versionedMill(t, version)
+			dir := t.TempDir()
+			extracttest.RealMill(t, dir, bin)
+			build := "//| mill-version: " + version + "\npackage build\nimport mill.*, scalalib.*\n"
+			for i := range modules {
+				build += fmt.Sprintf(`object %s%d extends ScalaModule {
+  def scalaVersion = "3.3.3"
+  def mvnDeps = Seq(mvn"org.a::lib:%d")
+  object test extends ScalaTests with TestModule.Munit { def munitVersion = "1.0.0" }
+}
+`, name, i, i+1)
+			}
+			writeFiles(t, dir, map[string]string{"build.mill": build})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{Command: bin})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for _, m := range p.Modules {
+				got[m.Name] = rows(m)
+			}
+			for i := range modules {
+				module := fmt.Sprintf("%s%d", name, i)
+				want := []string{"scala3-library_3:3.3.3:compile", fmt.Sprintf("lib_3:%d:compile", i+1)}
+				if !reflect.DeepEqual(got[module], want) || !reflect.DeepEqual(got[module+".test"], []string{"munit_3:1.0.0:test"}) {
+					t.Errorf("%s: %q, and test %q", module, got[module], got[module+".test"])
+				}
+			}
+			if len(p.Warnings) != 0 {
+				t.Errorf("warnings %q", p.Warnings)
+			}
+		})
 	}
 }
 

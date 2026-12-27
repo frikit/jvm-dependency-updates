@@ -13,7 +13,9 @@ import (
 	"fmt"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 	"io"
+	"io/fs"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -161,6 +163,23 @@ func (l *listFlag) Set(v string) error {
 	return nil
 }
 
+// durationFlag is a flag.DurationVar whose error says that the unit is
+// missing (--timeout 5).
+type durationFlag time.Duration
+
+func (d *durationFlag) String() string { return time.Duration(*d).String() }
+func (d *durationFlag) Set(v string) error {
+	t, err := time.ParseDuration(v)
+	if err == nil {
+		*d = durationFlag(t)
+		return nil
+	}
+	if _, err := time.ParseDuration(v + "s"); err == nil {
+		return fmt.Errorf("a duration needs a unit, e.g. %ss", v)
+	}
+	return errors.New("not a duration such as 5s or 1m")
+}
+
 type config struct {
 	tool, command, modelFile, format string
 	failOnUpdates, strict, pre       bool
@@ -221,7 +240,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.Var(&c.include, "include", "only check group:artifact patterns, e.g. 'org.typelevel:*' (repeatable)")
 	fs.Var(&c.exclude, "exclude", "skip group:artifact patterns (repeatable)")
 	fs.IntVar(&c.concurrency, "concurrency", 16, "parallel repository requests")
-	fs.DurationVar(&c.timeout, "timeout", 20*time.Second, "timeout per repository request")
+	c.timeout = 20 * time.Second
+	fs.Var((*durationFlag)(&c.timeout), "timeout", "timeout per repository request, a `duration` with its unit such as 5s or 1m")
 	// Allow flags after the directory: jvmup . --format json
 	var positional []string
 	for {
@@ -230,7 +250,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 				printUsage(stdout)
 				return 0
 			}
-			printUsage(stderr)
+			// The usage text would push the error off the screen.
+			fmt.Fprintln(stderr, "run jvmup --help for the usage")
 			return 2
 		}
 		if fs.NArg() == 0 {
@@ -246,6 +267,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	if len(positional) == 1 {
 		dir = positional[0]
+	}
+	if c.modelFile != "" && (len(positional) > 0 || c.tool != "") {
+		fmt.Fprintln(stderr, "jvmup: --model takes neither a directory nor --tool: the model holds the build and names its tool")
+		return 2
 	}
 	c.export = sub == "export"
 	if sub == "export" {
@@ -276,9 +301,6 @@ func run(args []string, stdout, stderr io.Writer) int {
 	defer errOut.Close()
 	stderr = errOut
 
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
-	defer cancel()
-
 	var p *model.Project
 	var err error
 	tool := c.tool
@@ -287,7 +309,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 			metadata.RegisterSecrets(metadata.Options{Tool: p.Tool, ToolVersion: p.ToolVersion, ProjectDir: p.Root, Build: secretsBuild(p.Tool, c.command)})
 		}
 	} else {
-		p, tool, err = exportCancelable(ctx, dir, &c, stderr)
+		p, tool, err = exportBuild(dir, &c, stderr)
 	}
 	// The build tool failed, but the exporter read part of the build another
 	// way: that part is exported or checked, and the model keeps the error,
@@ -301,7 +323,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		// The build tool's output may quote a repository URL with its
 		// userinfo.
-		fmt.Fprintln(stderr, "jvmup:", redact.Text(err.Error()))
+		fmt.Fprintln(stderr, "jvmup:", report.Message(redact.Text(err.Error())))
 		// A JSON report is printed for every check that got this far, so a
 		// caller parses each run the same way; the exit code says it failed.
 		if sub == "check" && c.format == "json" {
@@ -316,6 +338,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// build's credentials, for the lookups, whether an exporter wrote the
 	// model or --model read it.
 	extract.MoveUserinfo(p)
+	if p.Modules == nil {
+		// A build with nothing to report: null is no list of modules, and
+		// readModel refuses it.
+		p.Modules = []model.Module{}
+	}
 	// A Maven model read with --model has no Maven run behind it: the
 	// global settings come from the installation --command names, and
 	// net.properties from JAVA_HOME, as for a Maven that cannot start.
@@ -329,11 +356,11 @@ func run(args []string, stdout, stderr io.Writer) int {
 	partialModel := len(p.Errors) > 0
 	if sub == "export" || c.format == "json" {
 		for _, e := range p.Errors {
-			fmt.Fprintln(stderr, "jvmup:", e)
+			fmt.Fprintln(stderr, "jvmup:", report.Message(e))
 		}
 		for _, w := range p.Warnings {
 			if !c.warned[w] {
-				fmt.Fprintln(stderr, "jvmup: warning:", w)
+				fmt.Fprintln(stderr, "jvmup: warning:", report.Visible(w))
 			}
 		}
 	}
@@ -356,6 +383,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	// makes what it lacks unchecked, unless the lookups have other
 	// credentials for it (JVMUP_REPO_<ID>_* and the like).
 	extract.QueryReasons(p, client.SendsCredentials)
+	exported := len(p.Warnings)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
 	r := check.Run(ctx, p, check.Options{
 		Concurrency:     c.concurrency,
 		AllowPreRelease: c.pre,
@@ -363,7 +393,23 @@ func run(args []string, stdout, stderr io.Writer) int {
 		Exclude:         c.exclude,
 		MetadataClient:  client,
 	})
+	stopped := ctx.Err()
+	stop()
+	if stopped != nil {
+		// Every lookup that had not ended failed: that is no report.
+		err := errors.New("the check was stopped before every lookup had ended; nothing is reported")
+		fmt.Fprintln(stderr, "jvmup:", err)
+		if c.format == "json" {
+			writeFailure(stdout, p.Tool, dir, c.modelFile, err)
+		}
+		return 2
+	}
 	r.Errors = append(slices.Clone(p.Errors), r.Errors...)
+	if c.format == "json" {
+		for _, w := range p.Warnings[exported:] {
+			fmt.Fprintln(stderr, "jvmup: warning:", report.Visible(w))
+		}
+	}
 	color := !c.noColor && os.Getenv("NO_COLOR") == "" && isTerminal(stdout)
 	if err := writeReport(stdout, r, c.format, report.Options{ShowCurrent: c.showCurrent, Color: color}); err != nil || partialModel {
 		if err != nil {
@@ -438,25 +484,36 @@ func writeReport(stdout io.Writer, r *check.Report, format string, opts report.O
 	return err
 }
 
-// exportBuild exports the build in dir and returns it with the name of the
-// build tool, which is known even when the export fails.
-// exportCancelable is exportBuild, which SIGTERM and a hangup cancel as
-// Ctrl-C does, so that the build tool is stopped: Mill runs in a process
-// group of its own, which the signals a terminal sends to jvmup's group do
-// not reach (#83). Elsewhere they end jvmup at once, as before (a model
-// read from stdin would not see a cancel). A hangup that is ignored (nohup)
-// stays ignored: Notify would turn it on again.
-func exportCancelable(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
-	stops := []os.Signal{syscall.SIGTERM}
+// runsTool are the exporters that run the build tool; the others read files.
+var runsTool = []string{"sbt", "mill", "gradle", "maven"}
+
+// stopGrace is how long a cancelled export may take to stop its build tool
+// and to remove its temporary files before a further signal ends jvmup.
+const stopGrace = 5 * time.Second
+
+// cancelable returns a context that Ctrl-C, SIGTERM and a hangup cancel, so
+// that the build tool is stopped: sbt, Mill, Maven and Gradle run in a session
+// of their own, which the signals a terminal sends to jvmup's group do not
+// reach (#83, #286).
+// Where no build tool runs, the signals end jvmup at once, as nothing that
+// reads a file or stdin would see a cancel (#272). A hangup that is ignored
+// (nohup) stays ignored: Notify would turn it on again.
+func cancelable() (context.Context, context.CancelFunc) {
+	stops := []os.Signal{os.Interrupt, syscall.SIGTERM}
 	if !signal.Ignored(syscall.SIGHUP) {
 		stops = append(stops, syscall.SIGHUP)
 	}
-	ctx, stop := signal.NotifyContext(ctx, stops...)
-	defer stop()
-	return exportBuild(ctx, dir, c, stderr)
+	ctx, stop := signal.NotifyContext(context.Background(), stops...)
+	context.AfterFunc(ctx, func() { time.AfterFunc(stopGrace, stop) })
+	return ctx, stop
 }
 
-func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
+// exportBuild exports the build in dir and returns it with the name of the
+// build tool, which is known even when the export fails.
+func exportBuild(dir string, c *config, stderr io.Writer) (*model.Project, string, error) {
+	if err := checkDir(dir); err != nil {
+		return nil, c.tool, err
+	}
 	var chosen extract.Extractor
 	for _, e := range extractors {
 		if c.tool != "" && e.Name() == c.tool || c.tool == "" && e.Detect(dir) {
@@ -469,12 +526,12 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 			return nil, c.tool, fmt.Errorf("unknown tool %q (choose from %s)", c.tool, toolNames())
 		}
 		return nil, "", fmt.Errorf("no supported build found in %s; nothing was checked\nlooked for:\n%s%s"+
-			"run jvmup in the build root or pass its directory", dir, buildFileList("  "), subdirectoryBuilds(dir))
+			"run jvmup in the build root or pass its directory", report.Visible(dir), buildFileList("  "), subdirectoryBuilds(dir))
 	}
 	// --tool picks between builds that are present; it never runs a build
 	// tool in a folder without its files (sbt and Mill would create some).
 	if c.tool != "" && !chosen.Detect(dir) {
-		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, dir, buildFilesOf(c.tool))
+		return nil, c.tool, fmt.Errorf("no %s build found in %s (looked for %s); nothing was checked", c.tool, report.Visible(dir), buildFilesOf(c.tool))
 	}
 	// The secrets of the settings and option files the build reads are
 	// masked in its output too.
@@ -494,17 +551,64 @@ func exportBuild(ctx context.Context, dir string, c *config, stderr io.Writer) (
 		}
 	}
 	if c.progress {
-		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), dir)
+		fmt.Fprintf(stderr, "jvmup: reading %s build in %s ...\n", chosen.Name(), report.Visible(dir))
+	}
+	ctx := context.Background()
+	// Leiningen's reader may run gpg, which has to end with jvmup.
+	if slices.Contains(runsTool, chosen.Name()) || chosen.Name() == "leiningen" {
+		var stop context.CancelFunc
+		ctx, stop = cancelable()
+		defer stop()
 	}
 	p, err := chosen.Extract(ctx, dir, opts)
 	if log != nil {
 		// A build that failed or was stopped may have been cut short.
 		log.Close(err != nil || ctx.Err() != nil)
 	}
+	// The tool is not installed: that alone is said, but for a build whose
+	// files were read instead (PartialError). Windows gives the same error
+	// for a path, which is not looked up on PATH.
+	var partial *extract.PartialError
+	errors.As(err, &partial)
+	var missing *exec.Error
+	if partial == nil && errors.Is(err, exec.ErrNotFound) && errors.As(err, &missing) && filepath.Base(missing.Name) == missing.Name {
+		err = fmt.Errorf("%s was not found on PATH; install it, or name the executable with --command", missing.Name)
+	}
+	// A signal that came too late to stop the build tool, or that a build
+	// read from its files instead would hide, still stops jvmup.
+	if ctx.Err() != nil && (err == nil || partial != nil) {
+		err = fmt.Errorf("the export was stopped: %w", ctx.Err())
+	}
+	if err != nil && !slices.Contains(runsTool, chosen.Name()) {
+		// It quotes no output of a build tool: a line end is a value's.
+		err = errors.New(report.Visible(redact.Text(err.Error())))
+	}
 	if err != nil {
 		return nil, chosen.Name(), fmt.Errorf("%s build: %w", chosen.Name(), err)
 	}
 	return p, chosen.Name(), nil
+}
+
+// checkDir reports an error for a dir that is no directory. A word without a
+// path separator may have been meant as a command.
+func checkDir(dir string) error {
+	st, err := os.Stat(filepath.Clean(dir)) // "" is the current directory
+	switch {
+	case errors.Is(err, fs.ErrNotExist) && !strings.ContainsAny(dir, `/\`):
+		return fmt.Errorf("%s: no such directory, and no command (commands: check, export, version, help); nothing was checked", report.Visible(dir))
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("%s: no such directory; nothing was checked", report.Visible(dir))
+	case err != nil:
+		// The error without the path, which it holds as it is.
+		var path *fs.PathError
+		if errors.As(err, &path) {
+			err = path.Err
+		}
+		return fmt.Errorf("%s: %w; nothing was checked", report.Visible(dir), err)
+	case !st.IsDir():
+		return fmt.Errorf("%s is not a directory: pass the folder of the build; nothing was checked", report.Visible(dir))
+	}
+	return nil
 }
 
 // Bounds of the search for builds below a directory without one: how deep
@@ -539,7 +643,7 @@ func subdirectoryBuilds(dir string) string {
 			visited++
 			sub := filepath.Join(rel, name)
 			if tool := detectByFiles(filepath.Join(dir, sub)); tool != "" {
-				found = append(found, fmt.Sprintf("  %s (%s)\n", filepath.Join(dir, sub), tool))
+				found = append(found, fmt.Sprintf("  %s (%s)\n", report.Visible(filepath.Join(dir, sub)), tool))
 			} else if depth < belowDepth {
 				walk(sub, depth+1)
 			}
@@ -598,6 +702,17 @@ func readModel(path string) (*model.Project, error) {
 	}
 	if p.SchemaVersion > model.SchemaVersion {
 		return nil, fmt.Errorf("model %s: schemaVersion %d is newer than this jvmup supports (%d)", path, p.SchemaVersion, model.SchemaVersion)
+	}
+	// Anything else that is JSON would pass as a build without dependencies.
+	if p.SchemaVersion < 1 || p.Modules == nil {
+		var report struct{ Project, Results json.RawMessage }
+		if json.Unmarshal(data, &report); report.Project != nil && report.Results != nil {
+			return nil, fmt.Errorf("model %s is not a model but a jvmup report; jvmup export writes the model", path)
+		}
+		if p.SchemaVersion < 1 {
+			return nil, fmt.Errorf("model %s is not a model: schemaVersion must be %d", path, model.SchemaVersion)
+		}
+		return nil, fmt.Errorf("model %s is not a model: it has no modules (an empty list is a build without any)", path)
 	}
 	return &p, nil
 }

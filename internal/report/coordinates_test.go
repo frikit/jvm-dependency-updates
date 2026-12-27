@@ -39,7 +39,7 @@ func TestMarkCoordinates(t *testing.T) {
 	for format, want := range map[string][]string{
 		"text": {"***-app\n", "  io.jenkins.plugins:jenkins-api  " + v1 + "  -> " + v2 + " (moved to io.jenkins.moved:jenkins-moved) (needs Maven 3.9.0) (needs Scala 3.3.1)",
 			"(***-other failed)", "  io.jenkins.gradle  " + v1, "Warning: no answer for ***\n", "Error: 401 as ***\n"},
-		"markdown": {"## ***-app\n", "| io.jenkins.plugins:jenkins-api | library | " + v1 + " |", "| io.jenkins.gradle | plugin |", "Error: 401 as ***\n"},
+		"markdown": {`## \*\*\*-app` + "\n", "| io.jenkins.plugins:jenkins-api | library | " + v1 + " |", "| io.jenkins.gradle | plugin |", `Error: 401 as \*\*\*` + "\n"},
 		"json": {`"group": "io.jenkins.plugins"`, `"artifact": "jenkins-api"`, `"version": "` + v1 + `"`, `"ivyModule": "jenkins-api/scala_2.12"`,
 			`"patch": "` + v2 + `"`, `"artifact": "jenkins-moved"`, `"io.jenkins:jenkins-x_3"`, `"` + v2 + `": "3.9.0"`,
 			`"module": "***-app"`, `"repositoryId": "***-repo"`, `"url": "https://repo.example/***/"`, `"401 as ***"`},
