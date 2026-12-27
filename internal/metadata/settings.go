@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/xml"
 	"errors"
@@ -1002,7 +1003,9 @@ func readMavenSettings(file, home string, required bool) (settings, error) {
 	if err != nil {
 		return s, fmt.Errorf("Maven settings %s: %w", file, err)
 	}
-	if err := xml.Unmarshal(data, &s); err != nil {
+	dec := xml.NewDecoder(bytes.NewReader(data))
+	dec.CharsetReader = knownCharset
+	if err := dec.Decode(&s); err != nil {
 		return s, fmt.Errorf("invalid Maven settings %s", file)
 	}
 	for i := range s.Servers {
