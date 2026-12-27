@@ -477,8 +477,9 @@ checked and the report points at the declaration.
 ## Dynamic versions
 
 Selectors are reported as **unchecked** ("dynamic version"): ranges
-(`[1.0,2.0)`, `(1.0,]`), trailing `+` (`1.+`, `0.11+`), `latest.release`,
-`latest.integration`, `LATEST`, `RELEASE`.
+(`[1.0,2.0)`, `(1.0,]`, `]1.0,2.0[`), trailing `+` (`1.+`, `0.11+`), `latest.`
+and any status (`latest.release`, `latest.integration`, `latest.milestone`),
+`LATEST`, `RELEASE`.
 
 ## Statuses
 

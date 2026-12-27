@@ -12,6 +12,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/frikit/jvm-dependency-updates/internal/check"
+	"github.com/frikit/jvm-dependency-updates/internal/metadata"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/redact"
 )
@@ -164,10 +165,12 @@ func summarize(r *check.Report) (summary, int) {
 
 // collapse merges declarations for a module only in the human-readable view.
 func collapse(rows []check.Result) []check.Result {
-	// Result holds a slice, so the map key carries it joined.
+	// Result holds a slice and a pointer, so the map key carries the one
+	// joined and what the other points to.
 	type rowKey struct {
 		row        check.Result
 		incomplete string
+		relocation metadata.Relocation
 	}
 	var merged []check.Result
 	indices := make(map[string]int)
@@ -182,8 +185,13 @@ func collapse(rows []check.Result) []check.Result {
 		if row.Status == "managed" {
 			key.Dependency.ManagedBy = d.ManagedBy
 		}
-		key.FailedRepositories = nil
-		k := fmt.Sprintf("%#v", rowKey{key, strings.Join(row.FailedRepositories, "\x00")})
+		id := rowKey{incomplete: strings.Join(row.FailedRepositories, "\x00")}
+		if row.Relocation != nil {
+			id.relocation = *row.Relocation
+		}
+		key.FailedRepositories, key.Relocation = nil, nil
+		id.row = key
+		k := fmt.Sprintf("%#v", id)
 		i, ok := indices[k]
 		if !ok {
 			i = len(merged)
