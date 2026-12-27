@@ -1813,11 +1813,27 @@ so it is not offered that release.
 
 A trailing qualifier that names a distribution stays put: `32.0.0-jre` only
 moves to `*-jre`, `-android` to `*-android`. Build stamps such as Jetty's
-`v20231009` and git-describe suffixes are not flavours.
+`v20231009`, revision stamps (`rev20230822`), the commit hash of a Jenkins
+plugin (`1429.v7a_1b_efb_a_f7c5`) and git-describe suffixes are not flavours,
+and no part of a hash counts as the name of a pre-release.
 
 If the only newer versions are hidden by the flavour rule, the dependency is
 reported as **unchecked** with "newer versions use a different qualifier",
 never as current.
+
+## Google API client libraries
+
+A version of a `google-api-services-*` library names the API, the revision of
+its description and the client: `v3-rev20230822-2.0.0`. `jvmup` offers only
+versions of the same API, as `v2` and `v3` (or `v1` and `beta`) are different
+ones published side by side: on the newest `v2-` version the dependency is
+current, whatever `v3-` has. An update has a later revision or client, and
+neither is older. The columns and pre-releases go by the client version, and
+of several versions in a column the one with the latest revision is shown:
+
+```
+com.google.apis:google-api-services-drive  v3-rev20230822-2.0.0  -> v3-rev20261011-2.0.0  -> v3-rev20261211-2.9.4  -
+```
 
 ## Date-numbered releases
 
