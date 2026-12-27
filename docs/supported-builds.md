@@ -84,6 +84,12 @@ version is checked as the compiler plugin `scalajs-compiler`, and
 `scalaNativeVersion` as `nscplugin`. What Mill versions itself, such as
 `jupiter-interface`, is not checked.
 
+For sbt, `dependencyOverrides` are checked as well as `libraryDependencies`,
+in the projects, their cross builds and the meta-build: they have the scope
+`override`, or `compile,override` when `libraryDependencies` has the same
+version too. Left out is the one sbt adds itself to an sbt plugin's project
+(`scripted-plugin`, at the sbt version).
+
 An sbt build that depends on a project of another build
 (`ProjectRef(file("../other"), "core")`) exports that build's projects too.
 The meta-build module (`project (sbt build)`) holds the root build's plugins,

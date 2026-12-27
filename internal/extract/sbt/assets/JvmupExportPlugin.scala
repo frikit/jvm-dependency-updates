@@ -69,6 +69,7 @@ object JvmupExportPlugin extends AutoPlugin {
           "scalaVersion" -> JvmupJson.q(sv),
           "scalaBinaryVersion" -> JvmupJson.q(sbv),
           "dependencies" -> deps.mkString("[", ",", "]"),
+          "overrides" -> JvmupJson.overrides(opt(dependencyOverrides).getOrElse(Nil), sv, sbv),
           "repositories" -> JvmupJson.repos(repos),
           "unsearched" -> JvmupJson.unsearched(repos),
           "crossBuilds" -> cross.getOrElse(ref, Nil).mkString("[", ",", "]"),
@@ -350,7 +351,8 @@ object JvmupCross {
             found += ((r, v) -> JvmupJson.obj(Seq(
               "scalaVersion" -> JvmupJson.q(v),
               "scalaBinaryVersion" -> JvmupJson.q(sbv),
-              "dependencies" -> deps.mkString("[", ",", "]")
+              "dependencies" -> deps.mkString("[", ",", "]"),
+              "overrides" -> JvmupJson.overrides(e2.getOpt(r / dependencyOverrides).getOrElse(Nil), v, sbv)
             )))
           } catch { case NonFatal(t) => warn(Seq(r), v, t) }
         }
@@ -396,6 +398,12 @@ object JvmupJson {
       "attributes" -> obj(m.extraAttributes.toSeq.map { case (k, v) => (k, q(v)) })
     ))
   }
+
+  // dependencyOverrides, but for the one sbt adds to each sbt plugin's
+  // project: scripted-plugin at its own version.
+  def overrides(ms: Iterable[ModuleID], sv: String, sbv: String): String =
+    ms.toSeq.filterNot(m => m.organization == "org.scala-sbt" && m.name == "scripted-plugin")
+      .map(m => module(m, sv, sbv)).mkString("[", ",", "]")
 
   // Maven repositories, plus Ivy repositories that use sbt's ivyStylePatterns
   // (where most sbt 1 plugins outside Maven Central live).

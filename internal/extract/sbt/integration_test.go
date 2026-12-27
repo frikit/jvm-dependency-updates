@@ -223,6 +223,57 @@ func TestIntegrationOverrideBuildRepos(t *testing.T) {
 	}
 }
 
+// dependencyOverrides of the projects, their cross builds and the meta-build
+// are rows, but for the one sbt adds to a plugin's project itself (#276).
+func TestIntegrationDependencyOverrides(t *testing.T) {
+	if os.Getenv("JVMUP_INTEGRATION") != "1" {
+		t.Skip("set JVMUP_INTEGRATION=1")
+	}
+	for _, sbt := range []string{"1.13.2", "2.1.4"} {
+		t.Run(sbt, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFiles(t, dir, map[string]string{
+				"project/build.properties": "sbt.version=" + sbt + "\n",
+				"project/plugins.sbt":      `dependencyOverrides += "commons-io" % "commons-io" % "2.11.0"` + "\n",
+				"build.sbt": `lazy val app = (project in file(".")).settings(
+  scalaVersion := "2.13.16",
+  crossScalaVersions := Seq("2.13.16", "3.3.7"),
+  libraryDependencies += "commons-io" % "commons-io" % "2.11.0",
+  dependencyOverrides ++= Seq("commons-io" % "commons-io" % "2.11.0", "org.typelevel" %% "cats-core" % "2.10.0")
+)
+lazy val plug = project.settings(sbtPlugin := true)
+`,
+			})
+			p, err := Extractor{}.Extract(context.Background(), dir, extract.Options{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			add := func(name string, ds []model.Dependency) {
+				for _, d := range ds {
+					if strings.Contains(d.Scope, "override") {
+						got[name] = append(got[name], d.Artifact+":"+d.Version+" "+d.Scope)
+					}
+				}
+			}
+			for _, m := range p.Modules {
+				add(m.Name, m.Dependencies)
+				for _, c := range m.CrossBuilds {
+					add(m.Name+" "+c.ScalaVersion, c.Dependencies)
+				}
+			}
+			want := map[string][]string{
+				"app":       {"commons-io:2.11.0 compile,override", "cats-core_2.13:2.10.0 override"},
+				"app 3.3.7": {"commons-io:2.11.0 compile,override", "cats-core_3:2.10.0 override"},
+				metaModule:  {"commons-io:2.11.0 override"},
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got  %v\nwant %v", got, want)
+			}
+		})
+	}
+}
+
 // Resolvers that jvmup does not search are named, but for local ones and
 // those sbt adds itself (#277). coursier ignores an sftp resolver.
 func TestIntegrationUnsearchedResolvers(t *testing.T) {
