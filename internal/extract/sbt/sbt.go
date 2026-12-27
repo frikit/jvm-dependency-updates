@@ -206,6 +206,9 @@ func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options
 	if bin == "" {
 		bin = "sbt"
 	}
+	if err := extract.OnPath(ctx, dir, bin); err != nil {
+		return nil, fmt.Errorf("sbt export failed: %w", err)
+	}
 	// Server autostart is off so we never collide with an IDE's sbt.
 	props := []string{"-Dsbt.server.autostart=false", "-Dsbt.supershell=false", "-Dsbt.color=false"}
 	commands := []string{

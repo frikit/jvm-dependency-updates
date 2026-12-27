@@ -65,6 +65,9 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 		return nil, err
 	}
 	command, wrapperDir := gradleCommand(root, opts.Command, runtime.GOOS)
+	if err := extract.OnPath(ctx, root, command); err != nil {
+		return nil, fmt.Errorf("gradle export in %s: %w", root, err)
+	}
 	args := []string{"-q", "--no-configuration-cache", "--no-configure-on-demand",
 		"-Dorg.gradle.unsafe.isolated-projects=false", "-Dorg.gradle.problems.report=false", "--project-cache-dir", filepath.Join(tmp, "cache"),
 		"-I", script, "-Djvmup.out=" + output}
