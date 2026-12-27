@@ -56,7 +56,11 @@ const (
 	depsTask    = "mvnDeps"
 	compileTask = "compileMvnDeps"
 	runTask     = "runMvnDeps"
-	bomTask     = "bomMvnDeps"
+	// What a module type of Mill's adds: the library of a test framework
+	// (munitVersion, jupiterVersion), Groovy (groovyVersion), and others
+	// that have no row (mandatoryRow).
+	mandatoryTask = "mandatoryMvnDeps"
+	bomTask       = "bomMvnDeps"
 	// The BOMs a module type of Mill's adds. Each takes its version from a
 	// member that the build has to set: springBootPlatformVersion,
 	// quarkusPlatformVersion, groovyVersion.
@@ -70,17 +74,17 @@ const (
 )
 
 // depTasks is the order of their rows.
-var depTasks = []string{depsTask, compileTask, runTask, bomTask, frameworkBOMTask, managementTask,
+var depTasks = []string{depsTask, compileTask, runTask, mandatoryTask, bomTask, frameworkBOMTask, managementTask,
 	scalacTask, scaladocTask, kotlincTask, processorsTask, kspTask}
 
 // scopeOf is the scope each one gives.
-var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", bomTask: "import", frameworkBOMTask: "import",
+var scopeOf = map[string]string{depsTask: "compile", compileTask: "provided", runTask: "runtime", mandatoryTask: "compile", bomTask: "import", frameworkBOMTask: "import",
 	managementTask: "dependencyManagement", scalacTask: "compiler-plugin", scaladocTask: "compiler-plugin", kotlincTask: "compiler-plugin",
 	processorsTask: "annotationProcessor", kspTask: "ksp"}
 
 // inheritedTasks are those whose list a test module takes over from the
 // module it belongs to (JavaTests, ScalaTests, KotlinTests).
-var inheritedTasks = []string{frameworkBOMTask, managementTask, scalacTask, scaladocTask, kotlincTask}
+var inheritedTasks = []string{mandatoryTask, frameworkBOMTask, managementTask, scalacTask, scaladocTask, kotlincTask}
 
 func (e Extractor) Extract(ctx context.Context, dir string, opts extract.Options) (_ *model.Project, err error) {
 	dir, err = filepath.Abs(dir)
@@ -957,6 +961,12 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 					continue // it only sets exclusions
 				}
 				md := d.physical(a.scalaVersion, scalaBin, a.platform)
+				if task == mandatoryTask && (!mandatoryRow(d, a.kotlinVersion, a.deps[scalacTask]) ||
+					slices.ContainsFunc(m.Dependencies, func(o model.Dependency) bool {
+						return o.Group == md.Group && o.Artifact == md.Artifact && o.Version == md.Version
+					})) {
+					continue
+				}
 				md.Scope = scopeOf[task]
 				if testModule && md.Scope == "compile" {
 					md.Scope = "test"
@@ -1018,6 +1028,38 @@ func toModules(values map[string]json.RawMessage, buildFile string, warnings []s
 		}
 	}
 	return out, warnings
+}
+
+// mandatoryRow reports whether the entry d of a module's mandatoryMvnDeps
+// has a row: only when the build sets its version and no other row shows
+// it (checked with the source of Mill 1.0.6 and 1.4.2). kotlinVersion is the
+// module's, scalacPlugins its compiler plugins.
+func mandatoryRow(d millDep, kotlinVersion string, scalacPlugins []millDep) bool {
+	if d.unparsed != "" {
+		return true
+	}
+	if d.version == "" {
+		return false // managed by a BOM, such as junit-platform-launcher
+	}
+	switch d.group {
+	case "org.scala-lang":
+		return d.name != "scala-library" && d.name != "scala3-library" // scalaVersion
+	case "org.jetbrains.kotlin":
+		return d.version != kotlinVersion
+	case "org.scala-native":
+		return false // scalaNativeVersion: the compiler plugin's row
+	case "org.scala-js":
+		// scalaJSVersion: the compiler plugin's row, which Scala 3 has not.
+		return d.name == "scalajs-library" &&
+			!slices.ContainsFunc(scalacPlugins, func(p millDep) bool { return p.group == d.group && p.name == "scalajs-compiler" })
+	case "com.github.sbt":
+		return d.name != "junit-interface" // Mill's own version, as the next two
+	case "com.github.sbt.junit":
+		return d.name != "jupiter-interface"
+	case "com.lihaoyi":
+		return d.name != "mill-contrib-testng"
+	}
+	return true
 }
 
 // bomOwner is the owner (model.Dependency.ManagedBy) of a version that a
