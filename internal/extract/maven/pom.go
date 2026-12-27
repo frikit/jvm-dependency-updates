@@ -63,6 +63,7 @@ type pom struct {
 	Plugins            []entry      `xml:"build>plugins>plugin"`
 	ManagedPlugins     []entry      `xml:"build>pluginManagement>plugins>plugin"`
 	Extensions         []entry      `xml:"build>extensions>extension"`
+	Reporting          []entry      `xml:"reporting>plugins>plugin"`
 	Repositories       []repository `xml:"repositories>repository"`
 	PluginRepositories []repository `xml:"pluginRepositories>pluginRepository"`
 	Profiles           []profile    `xml:"profiles>profile"`
@@ -76,6 +77,7 @@ type profile struct {
 	Managed        []entry `xml:"dependencyManagement>dependencies>dependency"`
 	Plugins        []entry `xml:"build>plugins>plugin"`
 	ManagedPlugins []entry `xml:"build>pluginManagement>plugins>plugin"`
+	Reporting      []entry `xml:"reporting>plugins>plugin"`
 }
 
 func effectiveProjects(r io.Reader) ([]pom, error) {
