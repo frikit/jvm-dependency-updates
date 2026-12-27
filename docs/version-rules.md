@@ -12,6 +12,13 @@ a few mixed forms differently, such as `1.0.0-rc.1` against `1.0-rc1`): `1.0-RC1
 1.0-SNAPSHOT < 1.0 < 1.0-sp`. Only versions of the same physical artifact are
 compared (`cats-core_2.13` and `cats-core_3` are different artifacts).
 
+One thing differs from Maven: a [pre-release](#pre-releases) always comes
+before its release. Maven sorts names it does not know, such as `preview`,
+`eap`, `ea`, `snap` or `dev`, above the release (`4.0.0-preview2 > 4.0.0`).
+`jvmup` puts `dev` below every other pre-release and the other names between
+a milestone and a release candidate; Gradle and coursier, too, have `dev`
+first, and the others before a release candidate.
+
 Maven's order is not transitive for some strings that mix letters into
 numbers (`0a0 < 0 < a`, yet `0a0 > a`; also `1alpha00-a1- < 1 < 1.a-RC`,
 yet `1alpha00-a1- > 1.a-RC`). `jvmup` keeps Maven's answers rather than invent
@@ -47,8 +54,11 @@ A stable version is never offered a pre-release unless you pass
 * `a<n>` / `b<n>` anywhere after the version's first number (`1.0a1`, `3.0.1-b12`);
 * git-describe builds such as `1.2.3-4-gabc1234`.
 
-A current pre-release is offered later pre-releases and its own release
-(`0.11.10-dev → 0.11.10`).
+A current pre-release is offered later pre-releases and its own release; the
+release wins over the pre-releases of itself (`3.0.0-SNAP4 → 3.0.0`, not
+`3.0.0-SNAP13`). With `--pre-release`, a release is never offered a
+pre-release of itself. A git-describe build comes after the release it names,
+so it is not offered that release.
 
 ## Flavours
 

@@ -1,6 +1,7 @@
 package check
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -457,6 +458,62 @@ func TestReleaseOfUnknownQualifierPreRelease(t *testing.T) {
 	})})
 	if got := r.Results[0]; got.Status != "outdated" || got.Patch != "0.11.10" {
 		t.Fatalf("%+v", got)
+	}
+}
+
+// permutations calls f with every order of vs.
+func permutations(vs []string, f func([]string)) {
+	var walk func(int)
+	walk = func(k int) {
+		if k == len(vs) {
+			f(vs)
+			return
+		}
+		for i := k; i < len(vs); i++ {
+			vs[k], vs[i] = vs[i], vs[k]
+			walk(k + 1)
+			vs[k], vs[i] = vs[i], vs[k]
+		}
+	}
+	walk(0)
+}
+
+// A release wins over the pre-releases of itself whose name Maven sorts
+// above it, in its column and as the newest version, in whatever order the
+// metadata lists them.
+func TestReleaseWinsOverItsPreReleases(t *testing.T) {
+	for _, tc := range []struct {
+		current, versions   string
+		pre                 bool
+		patch, minor, major string
+	}{
+		{"3.0.0-SNAP4", "3.0.0-SNAP4 3.0.0-SNAP13 3.0.0", false, "3.0.0", "", ""},
+		{"3.0.0-SNAP4", "3.0.0-SNAP4 3.0.0-SNAP13", false, "3.0.0-SNAP13", "", ""},
+		{"1.0-dev", "1.0-dev 1.0-dev2 1.0", false, "1.0", "", ""},
+		{"1.0-dev", "1.0-dev2 1.0.0 1.0-preview1 1.0-SNAPSHOT", false, "1.0.0", "", ""},
+		{"4.0.0-preview1", "4.0.0-preview1 4.0.0-preview2 4.0.0-RC1 4.0.0 4.0.0-sp1", false, "4.0.0-sp1", "", ""},
+		{"4.0.0-preview1", "4.0.0-preview2 4.0.0 4.1.0-eap1 4.1.0", false, "4.0.0", "4.1.0", ""},
+		{"2.1.0-RC1", "2.1.0-RC1 2.1.0-RC2 2.1.0", false, "2.1.0", "", ""},
+		{"3.0.0", "3.0.0-SNAP13 3.0.0", true, "", "", ""},
+		{"1.0", "1.0-dev 1.0-dev2 1.0", true, "", "", ""},
+		{"3.5.0", "3.5.0 4.0.0-preview1 4.0.0-preview2 4.0.0", true, "", "", "4.0.0"},
+		{"3.5.0", "3.5.0 4.0.0-preview1 4.0.0-preview2 4.0.0", false, "", "", "4.0.0"},
+		{"3.5.0", "3.5.0 3.5.1-ea 4.0.0-preview2 4.0-dev", true, "3.5.1-ea", "", "4.0.0-preview2"},
+		{"0.12.17-2-7c55e0", "0.12.16 0.12.17", false, "", "", ""},
+	} {
+		permutations(strings.Fields(tc.versions), func(vs []string) {
+			p := project(model.Dependency{Group: "g", Artifact: "a", Version: tc.current})
+			r := Run(t.Context(), p, Options{AllowPreRelease: tc.pre, MetadataClient: source(func(context.Context, model.Repository, string, string) ([]string, error) {
+				return vs, nil
+			})})
+			latest, status := cmp.Or(tc.major, tc.minor, tc.patch), "outdated"
+			if latest == "" {
+				status = "current"
+			}
+			if got := r.Results[0]; got.Patch != tc.patch || got.Minor != tc.minor || got.Major != tc.major || got.Latest != latest || got.Status != status {
+				t.Errorf("%s in %v (pre-releases %v): %+v", tc.current, vs, tc.pre, got)
+			}
+		})
 	}
 }
 

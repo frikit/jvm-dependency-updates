@@ -50,6 +50,12 @@ func FuzzCompare(f *testing.F) {
 				t.Fatalf("equality not transitive: %q = %q = %q but Compare(a, c) = %d", a, b, c, ac)
 			}
 		}
+		if n := Order(a, b); n != -Order(b, a) || Order(a, a) != 0 {
+			t.Fatalf("Order(%q, %q) = %d and %d", a, b, n, Order(b, a))
+		}
+		if startsNonZero(a) && startsNonZero(b) && startsNonZero(c) && Order(a, b) <= 0 && Order(b, c) <= 0 && Order(a, c) > 0 {
+			t.Fatalf("Order is not transitive: %q, %q, %q", a, b, c)
+		}
 		if k := Classify(a, b); k != "major" && k != "minor" && k != "patch" && k != "other" {
 			t.Fatalf("Classify(%q, %q) = %q", a, b, k)
 		}
