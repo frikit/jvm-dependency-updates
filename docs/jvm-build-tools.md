@@ -46,7 +46,7 @@ local-path dependencies must be reported as unchecked (`uncheckedReason`).
 
 | Tool | Ecosystem | Status, latest release | Declared in | jvmup fit |
 |---|---|---|---|---|
-| [Maven](#maven) | Java, Kotlin, Scala | active; 3.10.2, 2026-11-22; 4.0.0-rc-7, 2026-09-21 | `pom.xml` | **Supported** |
+| [Maven](#maven) | Java, Kotlin, Scala | active; 3.10.3, 2026-12-07; 4.0.0-rc-7, 2026-09-21 | `pom.xml` | **Supported** |
 | [Maven Daemon (mvnd)](#maven-daemon-mvnd) | as Maven | active; 1.0.6, 2026-05-30 | `pom.xml` | **Supported** through `pom.xml`; mvnd as the runner not tested |
 | [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.4, 2026-12-10 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
 | [sbt](#sbt) | Scala, Java | active; 2.1.4, 2026-12-21; 1.13.2, 2026-12-07 | `build.sbt`, `project/*.sbt` | **Supported** |
@@ -78,7 +78,7 @@ That is 24 rows. Nine smaller or niche tools are in [Others](#others).
 ### Maven
 
 * **Ecosystem:** Java, Kotlin, Scala.
-* **Status:** active. Latest stable 3.10.2 (2026-11-22, GitHub release).
+* **Status:** active. Latest stable 3.10.3 (2026-12-07, Maven Central).
   Maven 4 is at 4.0.0-rc-7 (Central directory dated 2026-09-21).
 * **Declared in:** `pom.xml`, XML.
   `<dependency><groupId>com.google.guava</groupId><artifactId>guava</artifactId><version>33.0.0-jre</version></dependency>`

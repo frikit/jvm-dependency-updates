@@ -46,7 +46,7 @@ jobs:
       - name: Release notes from CHANGELOG.md
         if: github.ref_type == 'tag'
         run: scripts/changelog-section.sh "${VERSION#v}" > release-notes.md && cat release-notes.md
-      - run: go test ./...
+      - run: go test -count=1 ./...
       - name: Cross-compile
         run: |
           set -euo pipefail

@@ -45,7 +45,7 @@ internal/yamlite 95
 
 module=$(go list -m)
 status=0
-out=$(go test -cover ./...) || status=$?
+out=$(go test -count=1 -cover ./...) || status=$?
 printf '%s\n' "$out"
 [ "$status" -eq 0 ] || exit "$status"
 

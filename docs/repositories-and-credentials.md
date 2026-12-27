@@ -1341,8 +1341,8 @@ nothing:
   skipped, with a warning.
 * Telling `credentials { }` apart from `credentials(PasswordCredentials::class)`
   needs Gradle internals. They are tested with Gradle 8.5, 8.7, 8.10.1,
-  8.14.4, 9.0.0, 9.3.1, 9.6.0 and 9.9.4, and CI runs these tests on 8.5,
-  8.10.1, 8.14.4, 9.0.0 and 9.9.4. On a Gradle version where they differ,
+  8.14.4, 9.0.0, 9.3.1, 9.6.0 and 9.9.4, and CI runs these tests on the
+  oldest supported and the latest, 8.5 and 9.9.4. On a Gradle version where they differ,
   the export warns instead of reading nothing in silence, for example
   `Gradle 9.10 keeps the credentials of repository corp in a way jvmup does
   not know (...), so they were not read`. The warning names the repository

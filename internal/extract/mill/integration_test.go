@@ -295,7 +295,7 @@ func TestIntegrationOneRefusedLaunch(t *testing.T) {
 	if os.Getenv("JVMUP_INTEGRATION") != "1" {
 		t.Skip("set JVMUP_INTEGRATION=1")
 	}
-	launcher := versionedMill(t, "1.4.1")
+	launcher := versionedMill(t, launcherVersion)
 	bin := filepath.Join(t.TempDir(), "mill-without-version")
 	script := "#!/bin/sh\nfor a in \"$@\"; do [ \"$a\" = --version ] && exit 1; done\nexec '" + launcher + "' \"$@\"\n"
 	if runtime.GOOS == "windows" {
