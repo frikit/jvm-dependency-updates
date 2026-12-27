@@ -49,7 +49,7 @@ docs/                      user and design documentation
 ```sh
 gofmt -l .                     # must print nothing
 go vet ./...
-go test ./...                  # unit tests: no network, no build tools
+go test -count=1 ./...         # unit tests: no network, no build tools
 JVMUP_INTEGRATION=1 go test ./internal/extract/... ./cmd/jvmup/...   # starts real sbt, Mill, Maven and Gradle on testdata/
 ```
 

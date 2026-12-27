@@ -32,8 +32,11 @@ jobs:
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
       - run: go vet ./...
+      # -count=1 in every go test here: to cache a result, go test resolves
+      # each path the tests opened once they have ended. Those of cmd/jvmup
+      # open millions, which took up to 40 minutes on Windows (#259).
       - if: runner.os != 'Linux'
-        run: go test -timeout 5m ./...
+        run: go test -count=1 -timeout 5m ./...
       # Linux runs the tests once, with the per-package coverage floors.
       - if: runner.os == 'Linux'
         run: scripts/coverage.sh
@@ -58,7 +61,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
-        part: [sbt, Mill, "Gradle, Maven and others", command line]
+        part: [sbt, sbt credentials, Mill, "Gradle, Maven and others", command line]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -112,15 +115,18 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
+          # sbt's tests take the longest: two jobs share them, by one pattern.
+          creds='Credentials|Proxy|VerboseLog|LoadFailure' only=()
           case "$PART" in
-            sbt) pkgs=./internal/extract/sbt/... ;;
+            sbt) pkgs=./internal/extract/sbt/... only=(-skip "$creds") ;;
+            "sbt credentials") pkgs=./internal/extract/sbt/... only=(-run "$creds") ;;
             Mill) pkgs=./internal/extract/mill/... ;;
             # Every other package, so that a new one is never left out.
             Gradle*) pkgs=$(go list ./internal/extract/... | grep -Ev '/internal/extract/(sbt|mill)(/|$)') ;;
             "command line") pkgs=./cmd/jvmup/... ;;
             *) echo "no packages for $PART"; exit 1 ;;
           esac
-          go test -timeout 45m $pkgs
+          go test -count=1 -timeout 45m "${only[@]}" $pkgs
       - name: Smoke run on every fixture
         if: matrix.part == 'command line'
         run: |
@@ -166,7 +172,7 @@ jobs:
           gradle --version | grep -qx "Gradle $GRADLE_VERSION"
       # Exports real builds with each kind of credentials and looks the
       # private library up with what Gradle reported.
-      - run: go test -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems' ./internal/extract/gradle/
+      - run: go test -count=1 -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems' ./internal/extract/gradle/
 
   plugins:
     name: Plugin (${{ matrix.tool }})
