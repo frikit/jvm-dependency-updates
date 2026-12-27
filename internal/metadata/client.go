@@ -2757,7 +2757,14 @@ func (c *Client) fetch(ctx context.Context, repo model.Repository, declared bool
 	case http.StatusNotFound:
 		// Some repositories (Artifactory "open" mirrors, plain file servers)
 		// publish no maven-metadata.xml; fall back to the directory listing.
-		return c.listVersions(ctx, repo, declared, dir)
+		vs, err := c.listVersions(ctx, repo, declared, dir)
+		// The tool's own request found nothing. A repository that shows no
+		// listings, as object stores and CDNs do not, says no more (#271).
+		var refused *Error
+		if errors.As(err, &refused) && noListing(refused.StatusCode) {
+			return nil, nil
+		}
+		return vs, err
 	case http.StatusOK:
 		return decode(resp.Body)
 	default:
@@ -2909,6 +2916,17 @@ func (c *Client) notFoundStatus(status int) int {
 	return status
 }
 
+// noListing reports whether a repository that has no maven-metadata.xml for
+// an artifact, and answers status for its folder, shows no listings. A 429
+// or a 5xx is trouble that may pass and stays an error.
+func noListing(status int) bool {
+	switch status {
+	case http.StatusBadRequest, http.StatusUnauthorized, http.StatusForbidden, http.StatusMethodNotAllowed, http.StatusGone:
+		return true
+	}
+	return false
+}
+
 // hrefPattern finds links in a repository directory listing.
 var hrefPattern = regexp.MustCompile(`(?i)href="([^"]+)"`)
 
@@ -2927,8 +2945,8 @@ func (c *Client) listVersions(ctx context.Context, repo model.Repository, declar
 		return nil, nil
 	case http.StatusOK:
 	default:
-		// The listing is jvmup's own request, which no tool makes: its
-		// status is reported (rjeNotFound is for the tool's).
+		// The listing is jvmup's own request, which no tool makes
+		// (rjeNotFound is for the tool's): fetch decides on its status.
 		return nil, &Error{StatusCode: resp.StatusCode, message: fmt.Sprintf("listing request returned HTTP %d", resp.StatusCode) + hint}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
