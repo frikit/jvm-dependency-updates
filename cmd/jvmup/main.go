@@ -441,9 +441,9 @@ func writeReport(stdout io.Writer, r *check.Report, format string, opts report.O
 // exportBuild exports the build in dir and returns it with the name of the
 // build tool, which is known even when the export fails.
 // exportCancelable is exportBuild, which SIGTERM and a hangup cancel as
-// Ctrl-C does, so that the build tool is stopped: Mill runs in a process
-// group of its own, which the signals a terminal sends to jvmup's group do
-// not reach (#83). Elsewhere they end jvmup at once, as before (a model
+// Ctrl-C does, so that the build tool is stopped: sbt, Mill, Maven and
+// Gradle run in a session of their own, which the signals a terminal sends
+// to jvmup's group do not reach (#83, #286). Elsewhere they end jvmup at once, as before (a model
 // read from stdin would not see a cancel). A hangup that is ignored (nohup)
 // stays ignored: Notify would turn it on again.
 func exportCancelable(ctx context.Context, dir string, c *config, stderr io.Writer) (*model.Project, string, error) {

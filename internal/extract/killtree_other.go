@@ -1,6 +1,6 @@
 //go:build !unix && !windows
 
-package mill
+package extract
 
 import "os/exec"
 

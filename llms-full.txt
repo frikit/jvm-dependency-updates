@@ -623,8 +623,19 @@ Before 0.7.0, an incomplete check with `--strict` exited `2`.
 
 While jvmup exports the build, Ctrl-C, SIGTERM and a hangup (SIGHUP; not
 under `nohup`) cancel the export, and jvmup exits `2`; at other times
-SIGTERM and a hangup end jvmup at once. For Mill, a cancel stops every
-process of the Mill command, the JVM its launcher starts included.
+SIGTERM and a hangup end jvmup at once. A cancel stops every process that
+the sbt, Mill, Maven or Gradle command started, such as the JVM that a
+wrapper script starts. On Linux and macOS a Gradle daemon is not stopped,
+also when the command itself started it, nor is what the build started in
+it: Gradle cancels the build there, the daemon then waits for the next one,
+and it ends itself when the build does not stop within about 10 seconds
+(seen with Gradle 8.5 and 9.9.4 on macOS).
+
+On Linux and macOS these tools run without the terminal, so a build cannot
+ask for something there: git or ssh, which sbt runs for a `ProjectRef` to a
+repository, fails at once instead of asking for a password. Give the login
+another way (an SSH agent, a credential helper), or load the build once with
+the tool itself.
 
 ## Exporting and checking models
 
@@ -8667,11 +8678,15 @@ too), and a daemon the user runs in the project is neither used nor
 stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every
 process of the Mill command, the JVM the launcher starts included, which
 would otherwise run on and hold the lock on `out` until its task ended:
-Mill runs in a process group of its own (on Windows, in a Job Object of its
-own: the launcher starts suspended and runs once it is in the job, so that
-every process it starts is in the job too, and ending the job ends them;
-when the job cannot be made or the launcher put in it, `taskkill /T` ends
-its process tree), and the export fails rather than going on to a fallback.
+Mill runs in a session, and so a process group, of its own (on Windows, in
+a Job Object of its own: the launcher starts suspended and runs once it is
+in the job, so that every process it starts is in the job too, and ending
+the job ends them; when the job cannot be made or the launcher put in it,
+`taskkill /T` ends its process tree), and the export fails rather than going
+on to a fallback. sbt, Maven and Gradle run the same way (`extract.Run`).
+In a session the tool has no terminal; in a process group alone, a build
+that asks something on `/dev/tty` would be stopped by the terminal, and
+jvmup would wait for ever.
 That holds too for a cancel during the version probe, and for one that
 comes after the launcher has exited while a process it started still holds
 its output (on Windows only with the Job Object: `taskkill /T` no longer

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/frikit/jvm-dependency-updates/internal/extract/extracttest"
 	"github.com/frikit/jvm-dependency-updates/internal/testcache"
 )
 
@@ -27,6 +28,8 @@ func TestMain(m *testing.M) {
 		os.Exit(7)
 	case "write":
 		os.Exit(fakeWrite())
+	case "tree":
+		extracttest.FakeTree("JVMUP_FAKE_TOOL=sleep")
 	case "sleep":
 		time.Sleep(5 * time.Minute)
 	case "credentials":

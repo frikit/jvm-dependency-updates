@@ -1,9 +1,10 @@
 //go:build unix
 
-package mill
+package extract
 
 import (
 	"errors"
+	"os/exec"
 	"syscall"
 	"testing"
 	"time"
@@ -25,3 +26,13 @@ func processEnds(pid int, d time.Duration) bool {
 // treeStopsAfterExit reports whether killTree stops the processes of a
 // command once its launcher has exited: on Unix, by their process group.
 func treeStopsAfterExit(*testing.T) bool { return true }
+
+// The tool gets a session of its own, not only a process group: a build that
+// reads the terminal would be stopped in one, and jvmup would hang (#286).
+func TestKillTreeSession(t *testing.T) {
+	cmd := exec.Command("true")
+	killTree(cmd)
+	if a := cmd.SysProcAttr; a == nil || !a.Setsid || a.Setpgid {
+		t.Errorf("SysProcAttr %+v, want Setsid alone", a)
+	}
+}

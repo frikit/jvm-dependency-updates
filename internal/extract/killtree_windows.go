@@ -1,4 +1,4 @@
-package mill
+package extract
 
 import (
 	"context"
@@ -48,16 +48,17 @@ type threadEntry32 struct {
 }
 
 // killTree makes a cancelled context end cmd's whole process tree:
-// mill.bat runs through cmd.exe, which starts Mill's launcher, which starts
-// the JVM that runs the build; a kill of cmd.exe alone leaves them running.
+// a batch file (mill.bat, mvn.cmd, gradlew.bat, sbt.bat) runs through
+// cmd.exe, which starts the JVM that runs the build, or Mill's launcher,
+// which starts it; a kill of cmd.exe alone leaves them running.
 //
 // cmd starts suspended and runs once it is in a Job Object of its own, so
 // that every process it starts is in the job too (the job allows no
 // breakaway), even after cmd has exited: ending the job ends them all,
 // which stop does too once the launcher has exited. Closing the job ends
-// nothing: a
-// daemon that Mill 1.0.0 to 1.0.4 start on Windows (see taskArgs) stays, as
-// on Unix. The command line extract.Command set (SysProcAttr) is kept.
+// nothing: a Gradle daemon, or one that Mill 1.0.0 to 1.0.4 start on
+// Windows (see taskArgs), stays, as on Unix. The command line Command set
+// (SysProcAttr) is kept.
 //
 // When the job cannot be made, or cmd cannot be put in it, taskkill /T
 // ends the tree from cmd while it still runs (taskkillTree).

@@ -40,7 +40,7 @@ func effectiveSettings(ctx context.Context, root, command, plugin string, settin
 		}
 		return nil
 	}
-	if err := run(cmd); err != nil {
+	if err := run(ctx, cmd); err != nil {
 		return note(err.Error())
 	}
 	data, err := os.ReadFile(output)

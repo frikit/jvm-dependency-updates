@@ -281,11 +281,15 @@ too), and a daemon the user runs in the project is neither used nor
 stopped. A cancelled export (Ctrl-C, SIGTERM or a hangup) stops every
 process of the Mill command, the JVM the launcher starts included, which
 would otherwise run on and hold the lock on `out` until its task ended:
-Mill runs in a process group of its own (on Windows, in a Job Object of its
-own: the launcher starts suspended and runs once it is in the job, so that
-every process it starts is in the job too, and ending the job ends them;
-when the job cannot be made or the launcher put in it, `taskkill /T` ends
-its process tree), and the export fails rather than going on to a fallback.
+Mill runs in a session, and so a process group, of its own (on Windows, in
+a Job Object of its own: the launcher starts suspended and runs once it is
+in the job, so that every process it starts is in the job too, and ending
+the job ends them; when the job cannot be made or the launcher put in it,
+`taskkill /T` ends its process tree), and the export fails rather than going
+on to a fallback. sbt, Maven and Gradle run the same way (`extract.Run`).
+In a session the tool has no terminal; in a process group alone, a build
+that asks something on `/dev/tty` would be stopped by the terminal, and
+jvmup would wait for ever.
 That holds too for a cancel during the version probe, and for one that
 comes after the launcher has exited while a process it started still holds
 its output (on Windows only with the Job Object: `taskkill /T` no longer
