@@ -117,6 +117,13 @@ type server struct {
 	// resolver from 7.1, this one only where it is bound for the others
 	// (Client.netrcBound).
 	netrcHost bool
+	// unread marks the login of a settings.xml server for a tool that does
+	// not read that file (settings.unreadServer): held back, its headers
+	// too, until the repository asks for a login.
+	unread bool
+	// refusal is why such a login is not sent at all, on a server that
+	// sends nothing (settings.unreadRefusal).
+	refusal string
 }
 
 // String and GoString leave the secrets out of %v.
@@ -786,6 +793,8 @@ func readSettings(opts Options) (s settings, err error) {
 		if rc.unknown != "" && s.credentialScope != "" {
 			s.credentialScope = scopeStrict
 		}
+	} else if !readsServers(opts.Tool) {
+		s.bindServers()
 	}
 	s.decryptPasswords(&mavenMaster{file: mavenSecurityFile(opts.Tool == "maven", opts.ProjectDir, home, mavenEnv), dir: opts.ProjectDir})
 	s.tool = opts.Tool
@@ -1294,7 +1303,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			serverID = k
 		}
 	}
+	refusal := ""
 	for _, v := range s.Servers {
+		if v.ID == serverID && !readsServers(s.tool) && !scalafmt && s.ownLogin(c, sc, u, writtenScheme(repo.URL, u)) {
+			break
+		}
 		if v.ID == serverID && !ivyOnly && !scalafmt {
 			if kotlinScript {
 				// Its resolver takes only the username and the password of a
@@ -1311,6 +1324,11 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 				note = fmt.Sprintf("settings.xml server %s ignored: %s is not defined", serverID, v.unresolved)
 				if v.file != "" {
 					note = fmt.Sprintf("settings.xml server %s (%s) ignored: %s is not defined", serverID, v.file, v.unresolved)
+				}
+			} else if !readsServers(s.tool) {
+				if refusal = s.unreadRefusal(v, u); refusal == "" {
+					c = s.unreadServer(v, u)
+					note, withheld = v.withheld, v.withheld != ""
 				}
 			} else {
 				c = v
@@ -1352,7 +1370,7 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			}
 		}
 		if picked != nil {
-			c, note, withheld = server{}, "", false
+			c, note, withheld, refusal = server{}, "", false, ""
 			_, envUser := os.LookupEnv(envPrefix(id) + "USERNAME")
 			_, envPass := os.LookupEnv(envPrefix(id) + "PASSWORD")
 			if envUser || envPass {
@@ -1373,9 +1391,17 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 			c = server{Username: user.value, Password: pass.value, source: "Gradle properties " + id + "Username and " + id + "Password", afterBasic: true}
 		}
 	}
+	if refusal != "" && note == "" && !c.sends() {
+		c.refusal, note, withheld = refusal, refusal, true
+	}
 	prefix := envPrefix(id)
 	_, hasUser := os.LookupEnv(prefix + "USERNAME")
 	_, hasPass := os.LookupEnv(prefix + "PASSWORD")
+	if c.unread && hasUser && hasPass {
+		// Nothing of the server goes with them; one alone completes its
+		// login, which waits as before.
+		c = server{}
+	}
 	if hasPass && !hasUser && len(c.headers) > 0 && c.Username == "" && c.digestUser == "" {
 		// A password without a username is not sent, and takes no header
 		// away (#240).
@@ -1391,7 +1417,8 @@ func (s *settings) repoCredentials(repo model.Repository, sc credScope, u *url.U
 		if c.digestOnly {
 			c.Username, c.Password, c.unsent, c.digestOnly = c.digestUser, c.digestPassword, false, false
 		}
-		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, false, false, ""
+		c.realm, c.optional, c.coursierRedirects, c.ivy, c.afterBasic, c.netrcHost, c.fails = "", false, false, false, c.unread, false, ""
+		c.refusal = ""
 		c.build, c.settingsServer = false, false
 		c.headers = maps.Clone(c.headers)
 		maps.DeleteFunc(c.headers, func(name, _ string) bool { return strings.EqualFold(name, "Authorization") })

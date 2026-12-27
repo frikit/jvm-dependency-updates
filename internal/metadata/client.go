@@ -1589,7 +1589,8 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	// those the build holds (Leiningen's :username and :password). jvmup's
 	// other sources, which the tool never reads (JVMUP_REPO_<ID>_*, sbt
 	// credentials files, coursier's), go with the first request, as for
-	// every tool (repoCredentials). The user and password of the URL go as
+	// every tool (repoCredentials), but a server's for a tool that does not
+	// read settings.xml, which waits already (settings.unreadServer). The user and password of the URL go as
 	// wire.userinfoAfterBasic says.
 	if w.configuredAfterBasic && !usedUserinfo && cred.Username != "" && !cred.afterBasic && (cred.build || cred.settingsServer) && !strings.HasPrefix(cred.source, "JVMUP_REPO_") {
 		cred.afterBasic, cred.headersFirst = true, true
@@ -1639,8 +1640,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		cred.headers = maps.Clone(cred.headers)
 		maps.DeleteFunc(cred.headers, func(k, _ string) bool { return strings.EqualFold(k, "Authorization") })
 	}
-	if cred.originWarning != "" {
+	if cred.originWarning != "" && !cred.unread {
 		c.met.Store(cred.originWarning, true)
+	}
+	if waits := cred; waits.unread || waits.refusal != "" {
+		// cred is by then what was sent, if anything.
+		defer func() {
+			if err == nil && !cred.sends() {
+				c.unreadAnswered(repo, waits, resp.StatusCode)
+			}
+		}()
 	}
 	if c.opts.Tool != "gradle" {
 		has = cred.sends()
@@ -1652,9 +1661,16 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 	redact.Credentials(cred.Username, cred.Password)
 	if c.coursierLoop(repo) {
 		var unfollowed string
+		own := cred
 		resp, cred, note, unfollowed, err = c.coursierHops(ctx, w, u, writtenScheme(repo.URL, u), cred, note, sc)
 		if err != nil {
 			return nil, "", err
+		}
+		switch {
+		case own.unread && !cred.sends():
+			note = c.settings.unreadNote(repo, own)
+		case own.refusal != "" && cred.sends():
+			note = ""
 		}
 		u = effectiveURL(resp, u)
 		resp, hint, err = c.answered(ctx, w, repo, u, resp, cred, note)
@@ -1908,9 +1924,15 @@ func (c *Client) getOnce(ctx context.Context, repo model.Repository, declared bo
 		for hops := 0; ; hops++ {
 			challenges := resp.Header.Values("WWW-Authenticate")
 			at := effectiveURL(resp, u)
-			if resp.StatusCode != http.StatusUnauthorized || !w0.asksForBasic(challenges, resp.ProtoMajor == 2) || w0.prefersDigest && answersDigest(challenges) {
+			asked := resp.StatusCode == http.StatusUnauthorized && w0.asksForBasic(challenges, resp.ProtoMajor == 2) && !(w0.prefersDigest && answersDigest(challenges))
+			if cred.unread {
+				asked = w0.asksForUnread(resp, cred)
+			}
+			if !asked {
 				if hops == 0 {
-					if held && cred.sends() {
+					if cred.unread {
+						note = c.settings.unreadNote(repo, cred)
+					} else if held && cred.sends() {
 						c.heldAnswered(repo, cred, w0, resp.StatusCode)
 						switch resp.StatusCode {
 						case http.StatusUnauthorized:
@@ -2059,6 +2081,9 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 			w = utf
 		}
 	}
+	if cred.unread && cred.sends() && cred.originWarning != "" {
+		c.met.Store(cred.originWarning, true)
+	}
 	// What the tool cannot send either.
 	replaced := w.replaced(cred, c.http2(u))
 	hint = c.settings.authHintFor(resp.StatusCode, repo, u, cred, note)
@@ -2183,7 +2208,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 	realm, realmKnown := "", false
 	for hops := 0; ; hops++ {
 		sent = server{}
-		if auth.sends() && !auth.optional && (auth.realm == "" || realmKnown && auth.realm == realm) {
+		if auth.sends() && !auth.optional && !auth.afterBasic && (auth.realm == "" || realmKnown && auth.realm == realm) {
 			sent = auth
 		}
 		redact.Credentials(sent.Username, sent.Password)
@@ -2217,8 +2242,14 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		if !c.asksForCredentials(resp.StatusCode, sc) {
 			return resp, sent, note, unfollowedNote(resp, u, scheme), nil
 		}
+		if auth.afterBasic && !w.asksForUnread(resp, auth) {
+			// A settings.xml server's login, which coursier does not read,
+			// waits for more than coursier's own (#291).
+			return resp, sent, note, "", nil
+		}
 		asked, named := coursierRealm(resp.Header.Values("WWW-Authenticate"))
 		next := auth
+		next.afterBasic = false
 		picked := !next.sends()
 		if picked {
 			next, _ = c.settings.autoFor(u, scheme, asked, sc)
@@ -2230,7 +2261,7 @@ func (c *Client) coursierHops(ctx context.Context, w wire, u *url.URL, scheme st
 		}
 		// coursier's nothingLeftToTry: the same credentials as before, which
 		// the repository has already seen with its realm.
-		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional)
+		same := next.sends() == auth.sends() && (!auth.sends() || !auth.optional && !auth.afterBasic)
 		stop := same && (!auth.sends() || !named || realmKnown && realm == asked)
 		if old && same && !auth.sends() && named && (!realmKnown || realm != asked) {
 			// coursier before 2.1.26 asks once more without credentials

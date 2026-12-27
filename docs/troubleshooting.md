@@ -150,6 +150,15 @@ registry's `Private-Token`, gets it from 0.10.3 from the `<httpHeaders>`
 of the `settings.xml` server with the repository's ID, as Maven does (see
 [HTTP headers](repositories-and-credentials.md#4-maven-settingsxml-servers)).
 
+`... does not read settings.xml, and jvmup ...` means that a `settings.xml`
+server has the repository's ID, but the build tool never sends its login, so
+jvmup holds it back: it goes only after a 401 that asks for Basic
+authentication, over `https://`, to an origin that the settings declare for
+the ID, if they declare one. Set `JVMUP_REPO_<ID>_USERNAME` and
+`JVMUP_REPO_<ID>_PASSWORD` to send a login with the first request (see
+[build tools that do not read
+settings.xml](repositories-and-credentials.md#4-maven-settingsxml-servers)).
+
 `Maven does not send its username and password to https://...` means the
 build runs Maven 3.10 (or Maven 4 from 4.0.0-rc-7), which binds server
 credentials to the origins declared for the server's ID; jvmup holds them
