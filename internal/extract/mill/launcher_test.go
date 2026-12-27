@@ -25,14 +25,14 @@ import (
 
 // launcherVersion is the version of Mill's launcher script that
 // versionedMill runs, as CI installs it.
-const launcherVersion = "1.4.1"
+const launcherVersion = "1.4.2"
 
 // launcherSums are the SHA-256 sums of that script on Maven Central, by its
 // extension: a mill on PATH with the same sum is that script, whatever it
 // calls itself. Change them with launcherVersion.
 var launcherSums = map[string]string{
-	"sh":  "a6d3202729b62f8ecaafa5757ee58a8053d0120502d947003fa2c540c45de724",
-	"bat": "b4bd0236d10bf8ebb5987ba026b80d1bb04501bbd2e0a93b44cfe9c566b1a298",
+	"sh":  "1eb8541b2723003556616d9f368f22acd2b6cb1aa8185cf6d875699202a79593",
+	"bat": "9e764bcec5c6b604358dc47645b458d7890aa9ab3c88df94be71c3935ba30dc6",
 }
 
 // versionedMill runs the Mill of version in its tests: it sets MILL_VERSION

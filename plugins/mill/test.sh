@@ -7,7 +7,7 @@ consumer=$(mktemp -d "$PWD/out/jvmup-test.XXXXXX")
 trap 'rm -rf "$consumer"' EXIT
 cd "$consumer"
 cat > build.mill <<'BUILD'
-//| mill-version: 1.4.1
+//| mill-version: 1.4.2
 //| mvnDeps: [io.github.frikit::mill-jvmup::0.1.0-SNAPSHOT]
 package build
 import mill.*
