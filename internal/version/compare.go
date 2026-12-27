@@ -218,5 +218,12 @@ func Compare(a, b string) int { return compare(parse(a, false), parse(b, false))
 // its release, also one named preview, dev, eap, snap or the like, which
 // Maven takes for an unknown qualifier and sorts above it. Gradle and
 // coursier sort them below too (checked with Gradle 9.9.4 and coursier
-// 2.1.24), dev lowest and the others before a release candidate.
-func Order(a, b string) int { return compare(parse(a, true), parse(b, true)) }
+// 2.1.24), dev lowest and the others before a release candidate. A leading v
+// makes no difference (1.2.3 -> v1.2.4), but between two versions that are
+// otherwise equal.
+func Order(a, b string) int {
+	if n := compare(parse(trimV(a), true), parse(trimV(b), true)); n != 0 {
+		return n
+	}
+	return Compare(a, b)
+}
