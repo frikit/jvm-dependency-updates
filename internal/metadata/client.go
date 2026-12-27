@@ -2098,6 +2098,9 @@ func (c *Client) answered(ctx context.Context, w wire, repo model.Repository, u 
 	if why := c.settings.sbtPortNote(repo, u); why != "" && hint != "" && note == "" && !cred.sends() {
 		hint = strings.TrimSuffix(hint, ")") + "; " + why + ")"
 	}
+	if bc, ok := c.settings.fromURL(repo); ok && hint != "" && note == "" && !cred.sends() && w.userinfo == userinfoNone && bc.Username != "" {
+		hint = strings.TrimSuffix(hint, ")") + "; " + w.tool + " does not send the user and password in the repository's URL, and neither does jvmup)"
+	}
 	if hint != "" && note == "" && len(replaced) > 0 {
 		// The build fails the same way.
 		hint = strings.TrimSuffix(hint, ")") + fmt.Sprintf("; %s sends some characters of %s as '?', and so did jvmup)", c.wire.tool, strings.Join(replaced, " and "))

@@ -171,6 +171,7 @@ func readConfig(file string) (*config, error) {
 			cfg.warnings = append(cfg.warnings, "pants.toml: "+err.Error())
 			continue
 		}
+		repo.URL = extract.WithUserinfo(repo.URL, r)
 		if !slices.Contains(cfg.repos, repo) {
 			cfg.repos = append(cfg.repos, repo)
 		}

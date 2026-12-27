@@ -214,9 +214,14 @@ func TestWireForProxyAndUserinfo(t *testing.T) {
 		{tool: "sbt", userinfo: userinfoNone},
 		{tool: "mill", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "scala-cli", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
-		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true},
+		{tool: "pants", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
 		{tool: "bazel", proxy: latin1Bytes, proxyChallenge: true, userinfo: userinfoRaw},
-		{tool: "jeka"},
+		{tool: "jeka", userinfo: userinfoNone},
+		{tool: "bleep", userinfo: userinfoNone},
+		{tool: "amper", userinfo: userinfoNone},
+		{tool: "bld", userinfo: userinfoNone},
+		{tool: "buck2", userinfo: userinfoNone},
+		{tool: "please"},
 		{tool: ""},
 	} {
 		w := wireFor(tc.tool, tc.version, tc.o).forRepo("corp")

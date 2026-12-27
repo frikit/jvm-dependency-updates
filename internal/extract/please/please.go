@@ -103,6 +103,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 						p.Warnings = append(p.Warnings, fmt.Sprintf("%s: %v", rel, err))
 						continue
 					}
+					repo.URL = extract.WithUserinfo(repo.URL, r)
 					m.Repositories = append(m.Repositories, repo)
 				}
 				p.Modules = append(p.Modules, m)

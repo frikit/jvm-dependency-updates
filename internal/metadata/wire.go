@@ -496,13 +496,27 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 			w.query = queryBeforePath
 		}
 		// coursier's proxy Authenticator: the JDK's Basic authentication
-		// (observed with Mill 1.4.1 and scala-cli 1.19.0). Mill and
-		// scala-cli send userinfo as written; their exporters turn it into
-		// credentials, so only a model read with --model gets here with it.
+		// (observed with Mill 1.4.1 and scala-cli 1.19.0). They send userinfo
+		// as written: the exporters of Mill and scala-cli turn it into
+		// credentials, so only a model read with --model gets here with
+		// theirs. Pants gives coursier's launcher the URL as -r
+		// (coursier_setup.py in 2.33.2 and 2.34.0), which reads it as
+		// scala-cli's coursier does (PlatformRepositoryParser in 2.1.24)
+		// (#279).
 		w.proxy, w.proxyChallenge, w.reader = latin1Bytes, true, readURLConnection
-		if tool == "mill" || tool == "scala-cli" {
-			w.userinfo = userinfoRaw
-		}
+		w.userinfo = userinfoRaw
+	case "bleep", "amper", "bld", "buck2":
+		// They leave userinfo out (#279): bleep makes coursier's repository
+		// itself, with the login of its own configuration only (1.0.0-RC2);
+		// the JDK's HttpClient (Amper 0.10.0) and HttpURLConnection (bld
+		// 3.0.1) send none of a URL's (observed with JDK 21), and neither
+		// does hyper 1.13.1 (Buck2 of 2026-12-26; observed).
+		w.userinfo = userinfoNone
+	case "please":
+		// Go's net/http sends it with the first request, percent-decoded, in
+		// UTF-8 (observed), and Please's remote_file, which maven_jar uses,
+		// leaves it in the URL (17.37.1, java-rules 0.4.5) (#279).
+		w.userinfo = userinfoDecoded
 	case "leiningen", "clojure", "scripts":
 		// maven-resolver's Apache transport (Leiningen 2.13.1, tools.deps
 		// 0.33, JBang 0.145.0, Kotlin scripts): ISO-8859-1 after the 401,
@@ -574,6 +588,8 @@ func wireFor(tool, toolVersion string, o wireOptions) wire {
 		// reading of a Location its native engine has (#176).
 		w.basic, w.header = utf8Bytes, jdkBytes
 		w.location = locationJDK
+		// None of a URL's userinfo (observed with 0.11.79).
+		w.userinfo = userinfoNone
 		if o.otherClient {
 			// Its Ivy engine, over HttpURLConnection.
 			w.location = locationURLConnection

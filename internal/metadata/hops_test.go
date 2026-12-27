@@ -376,7 +376,12 @@ func TestURLLoginOverSbtFile(t *testing.T) {
 		{name: "Leiningen", tool: "leiningen", want: "uu"},
 		{name: "scala-cli", tool: "scala-cli", version: "1.20.0", want: "uu"},
 		{name: "Gradle", tool: "gradle", version: "9.9.4", want: "uu"},
-		{name: "JeKa", tool: "jeka", want: "uu"},
+		{name: "Pants", tool: "pants", want: "uu"},
+		{name: "Please", tool: "please", want: "uu"},
+		// They send no user and password of a URL (#279).
+		{name: "JeKa", tool: "jeka", want: "su"},
+		{name: "bleep", tool: "bleep", want: "su"},
+		{name: "Amper", tool: "amper", want: "su"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			clearProxyEnv(t)

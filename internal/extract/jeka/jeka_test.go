@@ -186,11 +186,12 @@ jeka.repos.myRepo.username=me
 `,
 	})
 	want := []model.Repository{
-		{ID: "https://my.company/repo1", URL: "https://my.company/repo1"},
+		{ID: "https://my.company/repo1", URL: "https://my.company/repo1", URLUserinfo: true},
 		model.MavenCentral,
 		jekaGithub,
 		{ID: "myRepo", URL: "https://my.company/repo2"},
 	}
+	extract.MoveUserinfo(p)
 	if r := p.Modules[0].Repositories; !reflect.DeepEqual(r, want) {
 		t.Fatal(r)
 	}

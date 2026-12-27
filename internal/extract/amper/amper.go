@@ -432,7 +432,7 @@ func (r *reader) repositories(file string, n *yamlite.Node) error {
 		r.repos = slices.DeleteFunc(r.repos, func(existing model.Repository) bool { return existing.ID == id })
 		delete(r.creds, id)
 		if resolve {
-			r.repos = append(r.repos, model.Repository{ID: id, URL: u.String()})
+			r.repos = append(r.repos, model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), location)})
 			if r.readCreds && item.Kind == yamlite.Map {
 				r.credential(file, id, u.Host, item)
 			}

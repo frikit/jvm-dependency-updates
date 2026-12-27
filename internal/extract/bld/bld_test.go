@@ -137,8 +137,9 @@ public class AppBuild extends Project {
 	wantRepos := []model.Repository{
 		{ID: "MAVEN_CENTRAL", URL: "https://repo1.maven.org/maven2/"},
 		{ID: "RIFE2_RELEASES", URL: "https://repo.rife2.com/releases/"},
-		{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven"},
+		{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven", URLUserinfo: true},
 	}
+	extract.MoveUserinfo(p)
 	if r := p.Modules[0].Repositories; !reflect.DeepEqual(r, wantRepos) {
 		t.Fatal(r)
 	}
@@ -187,6 +188,7 @@ bld.version=3.0.1
 	if !reflect.DeepEqual(got, want) {
 		t.Fatal(got)
 	}
+	extract.MoveUserinfo(p)
 	for _, m := range p.Modules {
 		switch m.Name {
 		case "bld":
@@ -197,7 +199,7 @@ bld.version=3.0.1
 			want := []model.Repository{
 				{ID: "MAVEN_CENTRAL", URL: "https://repo1.maven.org/maven2/"},
 				{ID: "RIFE2_RELEASES", URL: "https://repo.rife2.com/releases/"},
-				{ID: "company", URL: "https://repo.company.com/maven"},
+				{ID: "company", URL: "https://repo.company.com/maven", URLUserinfo: true},
 			}
 			if !reflect.DeepEqual(m.Repositories, want) {
 				t.Fatal(m.Repositories)

@@ -313,7 +313,7 @@ func TestRepositories(t *testing.T) {
 projects:
   a: {}
 `, []model.Repository{
-			{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven"},
+			{ID: "https://repo.example.com/maven", URL: "https://repo.example.com/maven", URLUserinfo: true},
 			{ID: "company", URL: "https://artifactory.example.com/libs-release"},
 			{ID: "https://ivy.example.com/releases", URL: "https://ivy.example.com/releases", Layout: "ivy"},
 			{ID: "https://repo1.maven.org/maven2/", URL: "https://repo1.maven.org/maven2/"},
@@ -323,6 +323,7 @@ projects:
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := extractYAML(t, tc.yaml)
+			extract.MoveUserinfo(p)
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Fatal(got)
 			}

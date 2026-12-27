@@ -126,6 +126,7 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 	if err != nil {
 		return err
 	}
+	central := false
 	for _, item := range items {
 		var name, uri, layout string
 		if s, ok := item.Text(); ok {
@@ -165,15 +166,14 @@ func (b *build) readResolvers(n *yamlite.Node) error {
 		default:
 			id = u.String()
 		}
-		b.repos = append(b.repos, model.Repository{ID: id, URL: redact.RepositoryURL(location, u), Layout: layout})
+		bare := redact.RepositoryURL(location, u)
+		central = central || strings.TrimSuffix(bare, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/")
+		b.repos = append(b.repos, model.Repository{ID: id, URL: extract.WithUserinfo(bare, location), Layout: layout})
 		b.resolvers = append(b.resolvers, resolver{id: id, uri: uri, host: u.Host, scheme: scheme, line: item.Line})
 	}
-	for _, r := range b.repos {
-		if strings.TrimSuffix(r.URL, "/") == strings.TrimSuffix(model.MavenCentral.URL, "/") {
-			return nil
-		}
+	if !central {
+		b.repos = append(b.repos, model.MavenCentral)
 	}
-	b.repos = append(b.repos, model.MavenCentral)
 	return nil
 }
 
