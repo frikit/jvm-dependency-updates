@@ -215,6 +215,7 @@ func TestCredentialsAndMirrors(t *testing.T) {
 			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				u, p, ok := r.BasicAuth()
 				if !ok || u != source || p != "secret" {
+					w.Header().Set("WWW-Authenticate", "Basic")
 					w.WriteHeader(401)
 					return
 				}
@@ -651,6 +652,7 @@ func TestSettingsInterpolation(t *testing.T) {
 			t.Errorf("placeholder sent: %q %q", r.URL, r.Header.Get("Authorization"))
 		}
 		if !ok || u != "reader" || p != "s3cret" {
+			w.Header().Set("WWW-Authenticate", "Basic")
 			w.WriteHeader(401)
 			return
 		}

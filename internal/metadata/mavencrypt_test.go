@@ -343,6 +343,7 @@ func TestUndecryptablePasswords(t *testing.T) {
 func TestDecryptedPasswordIsSent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if user, pass, ok := r.BasicAuth(); !ok || user != "reader" || pass != testSecret {
+			w.Header().Set("WWW-Authenticate", "Basic")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}

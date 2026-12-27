@@ -55,15 +55,16 @@ Run `jvmup export` to see exactly which repositories each module uses.
 ## Credentials
 
 For each repository, credentials are looked up in this order; a later source
-overrides an earlier one, but source 2 never replaces a login that the build
-tool reads itself:
+overrides an earlier one, but source 2, and source 4 for a build tool that
+does not read `settings.xml`, never replace a login that the build tool reads
+itself:
 
 | # | Source | Matched by | Applies to |
 |---|---|---|---|
 | 1 | `~/.netrc` machine entries | host name | Bazel builds only, as rules_jvm_external reads it (below) |
 | 2 | sbt credentials files in `~/.sbt/` | host | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
 | 3 | coursier credentials (Mill, scala-cli), and scala-cli's `repositories.credentials` for the tools whose coursier reads them | host, scheme and port, as the build tool's coursier matches them | builds that resolve with coursier (Mill, scala-cli, bleep, Pants, Bazel's coursier resolver) and models of other tools jvmup does not know |
-| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | every build, but not the repositories Ivy reads in Ant and Groovy Grape |
+| 4 | Maven `settings.xml` `<servers>` (see below for which files) | repository ID | Maven, the Clojure CLI, JBang, Kotlin scripts and Ant, which read the file, but not the repositories Ivy reads in Ant and Groovy Grape; every other build only [within limits](#servers-other-tools) |
 | 5 | Gradle properties `<name>Username` / `<name>Password` | repository ID | Gradle builds only |
 | 6 | `JVMUP_REPO_<ID>_USERNAME` / `_PASSWORD` | repository ID | every build |
 
@@ -536,11 +537,43 @@ Wagon waits for that 401 anew for each file, and so does Maven
 [Maven's retries](#maven)). In two cases jvmup sends them with the first
 request although Maven waits for the 401: when it does not know the version
 of Maven, and for 4.0.0-alpha-1 and alpha-2. Only the tool's own
-credentials wait: `JVMUP_REPO_<ID>_*`, an sbt credentials file and the
-other sources the tool never reads go with the first request. For a
+credentials wait: `JVMUP_REPO_<ID>_*` and an sbt credentials file, which
+the tool never reads, go with the first request. For a
 repository that offers Digest, set `JVMUP_REPO_<ID>_USERNAME` and
 `JVMUP_REPO_<ID>_PASSWORD`: jvmup sends them as Basic authentication with
 the first request.
+
+<a id="servers-other-tools"></a>**Build tools that do not read `settings.xml`.**
+Only Maven, the Clojure CLI, JBang, Kotlin scripts and the Maven Resolver Ant
+Tasks send a server's login themselves. For every other build tool (sbt, Mill,
+Gradle, scala-cli, bleep, Pants, Bazel, Leiningen, Amper, JeKa, bld, Buck2 and
+Please), and for a model of a tool jvmup does not know, only jvmup matches the
+server's `<id>` to the repository, whose URL the build chooses. So the whole
+login, `<httpHeaders>` included, is held back (from 0.64.0; earlier versions
+sent it with the first request):
+
+* It goes only after a 401 that asks for Basic authentication; a server with
+  headers and no username answers any 401. A 403 or 404 gets nothing.
+* It never goes over plain `http://`, except to this machine (`localhost`,
+  `127.0.0.1`, `::1`), also when the settings declare that URL.
+* It goes only to the origins (scheme, host and port) that the settings
+  declare for the ID, by the rule of [credentials bound to
+  origins](#credentials-bound-to-origins): those of the mirrors with that ID,
+  of the repositories of the active profiles, and the server's
+  `<repositoryOrigins>`. `central` is bound to Maven Central
+  (`https://repo.maven.apache.org`) unless the settings declare another. For
+  an ID with no origin the login goes, and the report warns.
+  `maven.repository.credentialScope` counts only in an active profile of the
+  settings, not in a file of the project.
+* It never replaces a login that the build tool has itself: the user and
+  password in the repository's URL when the tool sends them, coursier's entry
+  for the URL, a `~/.netrc` entry that Bazel's resolver reads, sbt's own.
+
+When it is held back, the error of the lookup (401, 403), or a warning when the
+repository answers only 404, says why. `JVMUP_REPO_<ID>_USERNAME` and
+`_PASSWORD` name the repository on purpose: together they go with the first
+request, over `http://` too, without anything of the server; one of them alone
+completes the server's login, which waits as above.
 
 **Maven's rc files.** Before Maven starts, the `mvn` script sources
 `/usr/local/etc/mavenrc` (Homebrew's script: `$HOMEBREW_PREFIX/etc/mavenrc`
@@ -1179,8 +1212,9 @@ as Maven sends it, and a 401 or 403 names the variable (earlier jvmup
 versions ignored the whole server entry). An undefined variable in a
 header name still makes jvmup ignore the entry, as for a username: Maven
 would send that name as written, which is not a valid HTTP header name.
-Headers are read from Maven's effective settings and from the files, and
-like the username and password they apply to every build.
+Headers are read from Maven's effective settings and from the files. For a
+build tool that does not read `settings.xml` they wait like the username and
+password (see [above](#servers-other-tools)).
 
 Wagon's legacy `<configuration><httpConfiguration>` headers, those of
 `<all>` and of `<get>` requests, are sent too when Maven reaches
@@ -1217,7 +1251,7 @@ one.
 </server>
 ```
 
-**Credentials bound to origins (Maven 3.10 and 4).** Maven 3.10 sends a server's
+<a id="credentials-bound-to-origins"></a>**Credentials bound to origins (Maven 3.10 and 4).** Maven 3.10 sends a server's
 username and password only to the origins (scheme, host and port) declared
 for its ID: those of the mirrors with that ID, of the repositories and
 plugin repositories of the settings profiles that `<activeProfiles>` names
@@ -1303,7 +1337,9 @@ The export does not say whether a repository declares
 `<name>Username` / `<name>Password` whenever both exist.
 
 Gradle properties override a `settings.xml` server with the same ID, because
-they are what Gradle itself sends; `JVMUP_REPO_*` overrides both.
+they are what Gradle itself sends; `JVMUP_REPO_*` overrides both. Gradle does
+not read `settings.xml`, so such a server's login waits (see
+[above](#servers-other-tools)).
 
 **Credentials set in the build script** (`credentials { username =
 providers.gradleProperty("artifactoryUser").get() }`, or from
@@ -2795,15 +2831,15 @@ asks for Digest authentication. A Digest challenge without a `nonce`,
 which they cannot answer, gets Basic (observed with Leiningen 2.13.1,
 Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging server;
 Kotlin scripts use the same maven-resolver transport, from its source).
-Leiningen's `:username` and `:password` and a `settings.xml` server's
-username and password wait for the 401 in the same way, and jvmup holds
+Leiningen's `:username` and `:password` and, for the Clojure CLI and JBang, a
+`settings.xml` server's username and password wait for the 401 in the same way, and jvmup holds
 them back as the tools do: they go after a 401 that asks for Basic
 authentication, not to one that offers Digest too, and not after a 403,
 a 404 or a 401 without a challenge; a `settings.xml` server's
 `<httpHeaders>` go with the first request (observed with Leiningen
 2.13.1, Clojure CLI 1.12.8.1686 and JBang 0.145.0 through a logging
-server). `JVMUP_REPO_<ID>_*`, an sbt credentials file and the other
-sources the tool never reads still go with the first request, also to a
+server). `JVMUP_REPO_<ID>_*` and an sbt credentials file, which the tool
+never reads, still go with the first request, also to a
 repository that offers Digest.
 Once a 401 was answered, the Clojure CLI and JBang send the credentials
 at once with each later request to that repository, other files and
