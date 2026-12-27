@@ -8,7 +8,7 @@
 # with. The jar is compiled from MillRepositories.scala next to it, against
 # Mill 1.0.6 with that Mill's Scala version: Mill keeps plugins binary
 # compatible within 1.x, so it runs on every later Mill 1.x (it was checked
-# on 1.0.0, 1.0.6, 1.3.1 and 1.4.1). The coursier of Mill 1.0.0 has no
+# on 1.0.0, 1.0.6, 1.3.1, 1.4.1 and 1.4.2). The coursier of Mill 1.0.0 has no
 # CoursierEnv, which the plugin uses to put back the default repositories;
 # there that part fails and jvmup falls back unless COURSIER_REPOSITORIES
 # is set.
@@ -43,7 +43,7 @@ trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/plugin/src/jvmup"
 cp "$assets/MillRepositories.scala" "$work/plugin/src/jvmup/"
 cat > "$work/build.mill" <<'EOF'
-//| mill-version: 1.4.1
+//| mill-version: 1.4.2
 package build
 import mill.*, scalalib.*
 

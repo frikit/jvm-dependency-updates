@@ -1,7 +1,7 @@
 # sbt-jvmup
 
 From this directory, run `sbt +publishLocal` to install both plugin variants in
-local Ivy. Run `sbt +scripted` to exercise both variants. The builds target sbt 1.9.9 (Scala 2.12) and sbt 2.1.1 (Scala 3).
+local Ivy. Run `sbt +scripted` to exercise both variants. The builds target sbt 1.9.9 (Scala 2.12) and sbt 2.1.4 (Scala 3).
 
 Add this line to the consuming build's `project/plugins.sbt`:
 

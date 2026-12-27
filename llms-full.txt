@@ -34,7 +34,8 @@ project (sbt build)
 
 * **Every mainstream JVM build tool**: sbt 1.x and 2.x, Mill, Maven, Gradle
   (Groovy and Kotlin DSL, version catalogs) are exported by running the tool.
-  Tested with sbt 1.9.9, 1.11.7, 1.13.0 and 2.1.1, Mill 1.4.1, Maven 3.2.5,
+  Tested with sbt 1.9.9, 1.11.7, 1.13.0, 1.13.2, 2.1.1 and 2.1.4, Mill 1.4.1
+  and 1.4.2, Maven 3.2.5,
   3.5.4, 3.6.0, 3.6.2, 3.6.3, 3.8.8, 3.9.15, 3.10.2 and 3.10.3 (3.2.5 is the
   oldest Maven jvmup runs), Gradle
   8.5, 8.10.1, 8.14.4, 9.0.0, 9.9.3 and 9.9.4.
@@ -234,7 +235,7 @@ by every release.
 check it and put `jvmup` on your `PATH`:
 
 ```sh
-VERSION=0.63.2
+VERSION=0.63.3
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/jvmup_${VERSION}_darwin_arm64.tar.gz"
 curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}/checksums.txt"
 shasum -a 256 -c checksums.txt --ignore-missing
@@ -292,7 +293,7 @@ go build -o jvmup ./cmd/jvmup
 
 or `go install github.com/frikit/jvm-dependency-updates/cmd/jvmup@latest`.
 A build from a clone reports a Go pseudo-version for its commit, such as
-`0.63.3-0.20261226120000-abcdef123456`.
+`0.63.4-0.20261227120000-abcdef123456`.
 
 For sbt, Mill, Maven and Gradle builds you also need the build tool (or the
 project's wrapper) and a JDK, because `jvmup` asks the build tool to read the
@@ -7955,7 +7956,7 @@ jobs:
       # sbt builds: - uses: sbt/setup-sbt@v1
       - name: Install jvmup
         env:
-          VERSION: 0.63.2
+          VERSION: 0.63.3
         run: |
           base="https://github.com/frikit/jvm-dependency-updates/releases/download/v${VERSION}"
           curl -fsSLO "$base/jvmup_${VERSION}_linux_amd64.tar.gz"
@@ -8020,8 +8021,8 @@ dependency-updates:
   rules:
     - if: $CI_PIPELINE_SOURCE == "schedule"
   script:
-    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.2/jvmup_0.63.2_linux_amd64.tar.gz"
-    - tar xzf jvmup_0.63.2_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.63.2_linux_amd64:$PATH"
+    - curl -fsSLO "https://github.com/frikit/jvm-dependency-updates/releases/download/v0.63.3/jvmup_0.63.3_linux_amd64.tar.gz"
+    - tar xzf jvmup_0.63.3_linux_amd64.tar.gz && export PATH="$PWD/jvmup_0.63.3_linux_amd64:$PATH"
     - jvmup --format markdown --show-current > updates.md
     - jvmup --fail-on-updates
   artifacts:
@@ -9029,9 +9030,9 @@ local-path dependencies must be reported as unchecked (`uncheckedReason`).
 |---|---|---|---|---|
 | [Maven](#maven) | Java, Kotlin, Scala | active; 3.10.2, 2026-11-22; 4.0.0-rc-7, 2026-09-21 | `pom.xml` | **Supported** |
 | [Maven Daemon (mvnd)](#maven-daemon-mvnd) | as Maven | active; 1.0.6, 2026-05-30 | `pom.xml` | **Supported** through `pom.xml`; mvnd as the runner not tested |
-| [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.3, 2026-11-27 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
-| [sbt](#sbt) | Scala, Java | active; 2.1.2, 2026-11-30; 1.13.1, 2026-10-28 | `build.sbt`, `project/*.sbt` | **Supported** |
-| [Mill](#mill) | Scala, Java, Kotlin | active; 1.4.1, 2026-12-02 | `build.mill` | **Supported** |
+| [Gradle](#gradle) (incl. Android Gradle Plugin) | Java, Kotlin, Groovy, Scala, Android | active; 9.9.4, 2026-12-10 | `build.gradle(.kts)`, `libs.versions.toml` | **Supported** |
+| [sbt](#sbt) | Scala, Java | active; 2.1.4, 2026-12-21; 1.13.2, 2026-12-07 | `build.sbt`, `project/*.sbt` | **Supported** |
+| [Mill](#mill) | Scala, Java, Kotlin | active; 1.4.2, 2026-12-23 | `build.mill` | **Supported** |
 | [scala-cli](#scala-cli) | Scala, Java | active; 1.19.0, 2026-11-11 | `//> using dep` in sources, `project.scala` | **Supported** since 0.3.0 ([details](supported-builds.md#scala-cli)) |
 | [Bleep](#bleep) | Scala | active, milestones; 1.0.0-M16, 2026-11-16 | `bleep.yaml` | **Supported** since 0.3.0 ([details](supported-builds.md#bleep)) |
 | [Fury](#fury) | Scala | rewrite, cannot build yet; 0.11.0, 2026-11-23 | `build.tel` (per README) | **No** |
@@ -9107,7 +9108,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 * **Ecosystem:** Java, Kotlin, Groovy, Scala; Android through the Android
   Gradle Plugin (AGP), which is a Gradle plugin, so Android builds are
   Gradle builds.
-* **Status:** active; 9.9.3 (2026-11-27).
+* **Status:** active; 9.9.4 (2026-12-10).
 * **Declared in:** `build.gradle` (Groovy) or `build.gradle.kts` (Kotlin),
   `settings.gradle(.kts)`, and version catalogs
   `gradle/libs.versions.toml` (TOML).
@@ -9126,7 +9127,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 ### sbt
 
 * **Ecosystem:** Scala, Java.
-* **Status:** active; 2.1.2 (2026-11-30) and 1.13.1 (2026-10-28).
+* **Status:** active; 2.1.4 (2026-12-21) and 1.13.2 (2026-12-07).
 * **Declared in:** `build.sbt`, `project/*.sbt`, `project/*.scala`.
   `libraryDependencies += "org.typelevel" %% "cats-core" % "2.13.0"`
 * **Repositories:** Maven layout, plus Ivy patterns for sbt 1 plugins.
@@ -9139,7 +9140,7 @@ build with only `pom.yaml` or `pom.kts` is not detected. Polyglot's
 ### Mill
 
 * **Ecosystem:** Scala, Java, Kotlin.
-* **Status:** active; 1.4.1 (2026-12-02). 2.0.0-M2 is a milestone
+* **Status:** active; 1.4.2 (2026-12-23). 2.0.0-M2 is a milestone
   (Central directory dated 2026-09-23).
 * **Declared in:** `build.mill` (Scala), or YAML headers.
   `def mvnDeps = Seq(mvn"com.lihaoyi::os-lib:0.11.4")`
@@ -9614,7 +9615,7 @@ lists the invariants every change must keep.
 |---|---|
 | Go 1.27 (see `go.mod`) | everything |
 | JDK 21 | integration tests, plugins |
-| sbt launcher, Mill 1.4.1, Maven and Gradle (the [README](README.md) lists the tested versions) | integration tests and plugin builds of that tool |
+| sbt launcher, Mill 1.4.2, Maven and Gradle (the [README](README.md) lists the tested versions) | integration tests and plugin builds of that tool |
 
 ```sh
 git clone https://github.com/frikit/jvm-dependency-updates.git
@@ -10020,7 +10021,7 @@ FILE: plugins/sbt/README.md
 # sbt-jvmup
 
 From this directory, run `sbt +publishLocal` to install both plugin variants in
-local Ivy. Run `sbt +scripted` to exercise both variants. The builds target sbt 1.9.9 (Scala 2.12) and sbt 2.1.1 (Scala 3).
+local Ivy. Run `sbt +scripted` to exercise both variants. The builds target sbt 1.9.9 (Scala 2.12) and sbt 2.1.4 (Scala 3).
 
 Add this line to the consuming build's `project/plugins.sbt`:
 
@@ -10127,7 +10128,7 @@ The goal streams the report and fails if jvmup exits with a nonzero status:
 `jvmup: updates available` for exit 1, `jvmup: check incomplete (exit 3)`
 for an incomplete check with `--strict`, `jvmup failed (exit N)` otherwise.
 
-The plugin needs Maven to run on Java 17 or later.
+The plugin needs Maven 3.9.16 or later, running on Java 17 or later.
 
 ## Zero-install alternative
 
@@ -10165,7 +10166,7 @@ FILE: plugins/mill/README.md
 
 # mill-jvmup
 
-From this directory, run `mill publishLocal` with Mill 1.4.1. This installs
+From this directory, run `mill publishLocal` with Mill 1.4.2. This installs
 `io.github.frikit:mill-jvmup_mill1_3:0.1.0-SNAPSHOT` in local Ivy.
 Run `./test.sh` to test a consumer against that installation.
 
@@ -10211,6 +10212,16 @@ All notable changes are listed here. Versions follow
 change behaviour.
 
 ## Unreleased
+
+## 0.63.3 — 2026-12-27
+
+### Changed
+
+- jvmup is built with Go 1.27.5, a security release (#256).
+- The plugins in `plugins/` build with the latest tools: sbt 2.1.4, Mill 1.4.2,
+  Gradle 9.9.4 and JUnit 6.1.3, and newer Maven plugins. The Maven plugin still
+  runs on Maven 3.9.16 and the sbt plugin on sbt 1.9.9; the tests also cover
+  Mill 1.4.2 (#256).
 
 ## 0.63.2 — 2026-12-26
 
