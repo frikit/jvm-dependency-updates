@@ -94,6 +94,29 @@ func TestToModules(t *testing.T) {
 	}
 }
 
+// Dependencies without a string form keep their rows, with the artifact Mill
+// resolves: .withDottyCompat takes the Scala 2.13 one, also in a module whose
+// platform has a suffix (#264).
+func TestDependenciesWithoutStringForm(t *testing.T) {
+	object := func(name, cross string) string { return noStringForm("o", name, "1", cross) }
+	mods := modulesFrom(t, `{"core.scalaVersion":"3.3.3","core.platformSuffix":"_sjs1","core.mvnDeps":["o:first:1",`+
+		object("optional", `{"$type":"Constant","value":"","platformed":false}`)+`,`+
+		object("binary", `{"$type":"Binary","platformed":true}`)+`,`+
+		object("full", `{"$type":"Full","platformed":false}`)+`,`+
+		object("compat", `{"$type":"Constant","value":"_2.13","platformed":false}`)+`,`+
+		object("platform", `{"$type":"Constant","value":"_2.13","platformed":true}`)+`,"o:last:1"],
+		"java.mvnDeps":[`+object("compat", `{"$type":"Constant","value":"_2.13","platformed":false}`)+`]}`)
+	var got []string
+	for _, d := range slices.Concat(mods["core"].Dependencies[1:], mods["java"].Dependencies) {
+		got = append(got, d.Name+" "+d.Artifact+" "+d.CrossVersion+" "+d.UncheckedReason)
+	}
+	want := []string{"first first none ", "optional optional none ", "binary binary_sjs1_3 binary ", "full full_3.3.3 full ",
+		"compat compat_2.13 constant ", "platform platform_sjs1_2.13 constant ", "last last none ", "compat compat_2.13 constant "}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
 func TestDeclaredScalaLibraryIsNotDuplicated(t *testing.T) {
 	raw := `{"core.mvnDeps":["org.scala-lang:scala-library:2.13.10"],"core.scalaVersion":"2.13.12"}`
 	var values map[string]json.RawMessage

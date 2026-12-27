@@ -8513,7 +8513,10 @@ selector, where a cross segment that holds a comma, as Mill 1.0.x names a
 cross module of two axes (`cr[a,x].mvnDeps`), becomes `[__]`, every value
 of that cross module, since Mill splits the path at that comma; on Windows,
 for a Mill whose version is not known, in one run per task name, see
-below).
+below). Mill prints a dependency as a string (`org::name:1.0`), or as an
+object when it has no string form, for example with `.optional()`,
+`.withConfiguration(...)` or `.withDottyCompat(...)`; jvmup reads both, and
+warns of an entry in any other form.
 
 Build plugins and the meta-build's `repositories` come from `mill
 --meta-level 1 showNamed {mvnDeps,repositories}`; Mill 1.0.x cannot show

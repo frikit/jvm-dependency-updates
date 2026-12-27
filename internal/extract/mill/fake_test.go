@@ -377,6 +377,7 @@ func TestExtractWithFakeMill(t *testing.T) {
 		"core.test: org.scalameta:munit_3:1.0.0:test",
 		"core.test: :not a dependency:: (unparsed dependency not a dependency)",
 		"mill-build: com.goyeau:mill-scalafix_mill1_3:0.5.0:build plugin",
+		"mill-build: :bad:: plugin (unparsed dependency bad)",
 		"mill: com.lihaoyi:mill-dist:1.4.1: build",
 	}
 	if got := summarize(p); !reflect.DeepEqual(got, want) {
@@ -486,11 +487,11 @@ func TestExtractFallbacks(t *testing.T) {
 			calls:    3,
 		},
 		{
-			name: "old object form",
-			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "mvnDeps\nscalaVersion\n", "meta": `{}`, "show": `{"scalaVersion":"2.13.16","mvnDeps":[
-			  {"dep":{"module":{"organization":"o","name":"plain"},"version":"1"},"cross":{"$type":"mill.scalalib.CrossVersion.Constant"}},
-			  {"dep":{"module":{"organization":"o","name":"bin"},"version":"2"},"cross":{"$type":"mill.scalalib.CrossVersion.Binary"}},
-			  {"dep":{"module":{"organization":"o","name":"full"},"version":"3"},"cross":{"$type":"mill.scalalib.CrossVersion.Full"}}]}`},
+			name: "a form jvmup does not know",
+			answers: map[string]string{"version": "Mill Build Tool version 1.4.1\n", "resolve": "core.mvnDeps\n",
+				"show": `{"core.mvnDeps":["o:n:1",{"module":"o:m"}]}`, "meta": `{"mvnDeps":[{"module":"o:m"}, 1]}`},
+			warnings: []string{"could not read 1 dependency of core.mvnDeps: Mill printed a form jvmup does not know",
+				"could not read 2 dependencies of the Mill build plugins: Mill printed a form jvmup does not know"},
 			modules: 1, calls: 5,
 		},
 	} {
@@ -534,22 +535,41 @@ func TestExtractFallbacks(t *testing.T) {
 	}
 }
 
-func TestDepStrings(t *testing.T) {
+// noStringForm is the object Mill prints for a dependency that has no string
+// form (Mill 1.0.6 and 1.4.2; the parts jvmup does not read are cut).
+func noStringForm(group, name, version, cross string) string {
+	return `{"dep":{"module":{"organization":{"value":"` + group + `"},"name":{"value":"` + name + `"},"attributes":{}},
+		"versionConstraint":"` + version + `","variantSelector":{"$type":"ConfigurationBased","configuration":{"value":""}},
+		"publication":{"name":"","type":{"value":""},"ext":{"value":""},"classifier":{"value":""}},"optional0":true},
+		"cross":` + cross + `,"force":false}`
+}
+
+// A dependency with .optional(), .withConfiguration(...) or
+// .withDottyCompat(...) is an object next to the strings of the others; each
+// is read, and one of another form is counted, not dropped (#264).
+func TestReadDeps(t *testing.T) {
+	slf4j := millDep{group: "o", name: "s", version: "1", cross: "none"}
+	object := func(cross string) string { return noStringForm("o", "n", "2", cross) }
 	for _, tc := range []struct {
-		raw  string
-		want []string
+		raw    string
+		want   []millDep
+		unread int
 	}{
-		{`["a:b:1","c::d:2"]`, []string{"a:b:1", "c::d:2"}},
-		{`[]`, []string{}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Binary"}}]`, []string{"o::n:1"}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"},"cross":{"$type":"x.Full"}}]`, []string{"o:::n:1"}},
-		{`[{"dep":{"module":{"organization":"o","name":"n"},"version":"1"}}]`, []string{"o:n:1"}},
-		{`{"a":1}`, nil},
-		{`"a:b:1"`, nil},
-		{`[1]`, nil},
+		{`["o:s:1"]`, []millDep{slf4j}, 0},
+		{`[]`, nil, 0},
+		{`["o:s:1",` + object(`{"$type":"Constant","value":"","platformed":false}`) + `,"o:s:1"]`,
+			[]millDep{slf4j, {group: "o", name: "n", version: "2", cross: "none"}, slf4j}, 0},
+		{`[` + object(`{"$type":"Binary","platformed":true}`) + `,` + object(`{"$type":"Full","platformed":false}`) + `]`,
+			[]millDep{{group: "o", name: "n", version: "2", cross: "binary", platform: true}, {group: "o", name: "n", version: "2", cross: "full"}}, 0},
+		{`[` + object(`{"$type":"Constant","value":"_2.13","platformed":true}`) + `]`,
+			[]millDep{{group: "o", name: "n", version: "2", cross: "constant", suffix: "_2.13", platform: true}}, 0},
+		{`["not a dependency","o:s:1"]`, []millDep{{unparsed: "not a dependency"}, slf4j}, 0},
+		{`["o:s:1",1,{"a":1},` + object(`{"$type":"New"}`) + `,null]`, []millDep{slf4j}, 4},
+		{`{"a":1}`, nil, 1},
+		{`"a:b:1"`, nil, 1},
 	} {
-		if got := depStrings(json.RawMessage(tc.raw)); !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("%s: %q, want %q", tc.raw, got, tc.want)
+		if got, unread := readDeps(json.RawMessage(tc.raw)); !reflect.DeepEqual(got, tc.want) || unread != tc.unread {
+			t.Errorf("%s: %+v and %d unread, want %+v and %d", tc.raw, got, unread, tc.want, tc.unread)
 		}
 	}
 }
