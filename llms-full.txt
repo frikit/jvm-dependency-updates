@@ -8682,7 +8682,7 @@ break a quoted launcher path with spaces and split arguments at `=`.
 ### sbt exporter
 
 `sbt --server --batch -Dsbt.server.autostart=false
---addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The
+-Dsbt.server.forcestart=true --addPluginSbtFile=<tmp>/jvmup-inject.sbt "jvmupExport <out>"`. The
 injected file adds an AutoPlugin source directory to the meta-build and a
 source generator that bakes the meta-build's own plugins and resolvers
 (base64 JSON) into it, so one run exports both the build and its plugins.
