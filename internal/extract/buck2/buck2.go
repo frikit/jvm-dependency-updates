@@ -108,6 +108,7 @@ func (Extractor) Extract(ctx context.Context, dir string, opts extract.Options) 
 						p.Warnings = append(p.Warnings, fmt.Sprintf("%s:%d: %v", rel, u.Line, err))
 						r.ID = redact.URL(server)
 					} else {
+						r.URL = extract.WithUserinfo(r.URL, server)
 						m.Repositories = []model.Repository{r}
 					}
 					if server != repo {

@@ -223,9 +223,13 @@ corp.pass=s3cret-b
 			if err != nil {
 				t.Fatal(err)
 			}
+			extract.MoveUserinfo(p)
 			var got []string
 			if p.Build != nil {
 				for _, c := range p.Build.Credentials {
+					if c.FromURL != "" {
+						continue // a URL's, which the lookups do not send
+					}
 					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
 					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
 						line += " " + k + "=" + c.Headers[k]
@@ -277,6 +281,7 @@ corp.pass=s3cret-b
 			if skipped.Build != nil || len(skipped.Warnings) > len(p.Warnings) {
 				t.Errorf("SkipBuildConfig: build %v, warnings %q", skipped.Build, skipped.Warnings)
 			}
+			extract.MoveUserinfo(skipped)
 			if !reflect.DeepEqual(skipped.Modules, p.Modules) {
 				t.Errorf("SkipBuildConfig changed the modules")
 			}

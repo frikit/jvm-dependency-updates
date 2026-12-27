@@ -153,9 +153,13 @@ authentications:
 			if err != nil {
 				t.Fatal(err)
 			}
+			extract.MoveUserinfo(p)
 			var got []string
 			if p.Build != nil {
 				for _, c := range p.Build.Credentials {
+					if c.FromURL != "" {
+						continue // a URL's, which the lookups do not send
+					}
 					line := c.RepositoryID + " " + c.Host + " " + c.Username + ":" + c.Password
 					for _, k := range slices.Sorted(maps.Keys(c.Headers)) {
 						line += " " + k + "=" + c.Headers[k]
@@ -212,8 +216,12 @@ authentications:
 			if err != nil {
 				t.Fatal(err)
 			}
-			if skipped.Build != nil || len(skipped.Warnings) > 0 || !reflect.DeepEqual(skipped.Modules, p.Modules) {
+			if skipped.Build != nil || len(skipped.Warnings) > 0 {
 				t.Errorf("SkipBuildConfig: build %v, warnings %q", skipped.Build, skipped.Warnings)
+			}
+			extract.MoveUserinfo(skipped)
+			if !reflect.DeepEqual(skipped.Modules, p.Modules) {
+				t.Errorf("SkipBuildConfig changed the modules")
 			}
 		})
 	}

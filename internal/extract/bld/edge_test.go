@@ -120,7 +120,8 @@ func TestRepositoriesExpression(t *testing.T) {
   this.repositories = List.of(SONATYPE_SNAPSHOTS);
 } }`,
 	})
-	if len(got) != 1 || len(p.Modules[0].Repositories) != 2 || p.Modules[0].Repositories[1].URL != "https://r.example.com/m2" {
+	extract.MoveUserinfo(p)
+	if len(got) != 1 || len(p.Modules[0].Repositories) != 2 || !p.Modules[0].Repositories[1].URLUserinfo || p.Modules[0].Repositories[1].URL != "https://r.example.com/m2" {
 		t.Fatalf("modules %+v", p.Modules)
 	}
 	if len(p.Warnings) != 2 || !strings.Contains(p.Warnings[0], `repository "x" is not a remote URL`) ||

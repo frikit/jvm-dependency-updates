@@ -729,7 +729,7 @@ func (b *builder) location(file string, line int, v value) (model.Repository, bo
 		b.warn(fmt.Sprintf("%s:%d: repository %q is not a remote URL; it is not searched", file, line, buildfiles.Redact(v.text)))
 		return model.Repository{}, false
 	}
-	return model.Repository{ID: u.String(), URL: u.String()}, true
+	return model.Repository{ID: u.String(), URL: extract.WithUserinfo(u.String(), v.text)}, true
 }
 
 // repository resolves a name or location as bld's Repository does: a
@@ -764,7 +764,7 @@ func (b *builder) repository(file string, line int, nameOrURL string, ext bool) 
 	if id == location {
 		id = u.String()
 	}
-	r := model.Repository{ID: id, URL: u.String()}
+	r := model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), location)}
 	if named && b.readCreds {
 		// bld sends credentials only when both are set.
 		user, _ := property(key + ".username")

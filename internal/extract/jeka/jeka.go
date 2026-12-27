@@ -430,7 +430,7 @@ func (x *extractor) repositories(p *props) []model.Repository {
 		if hasScheme(item) {
 			id = u.String()
 		}
-		repos = append(repos, model.Repository{ID: id, URL: u.String()})
+		repos = append(repos, model.Repository{ID: id, URL: extract.WithUserinfo(u.String(), location)})
 		x.credential(p, credentials, id, u.Host)
 	}
 	if len(repos) == 0 && !refused {

@@ -4945,8 +4945,7 @@ URLs are removed from error messages, and IDs never contain userinfo, so
 credentials do not appear in reports. The model never carries the userinfo
 of a repository URL either, whichever build tool it comes from (sbt,
 Gradle and Maven models used to keep it, and `jvmup export` printed it):
-one rule (but for the readers of bleep, Pants, Amper, bld, Please, Buck2 and
-JeKa files, which drop it; see the table below) takes it out of every
+one rule takes it out of every
 repository and plugin repository URL of every exported model and of every model `jvmup check --model` reads,
 and keeps the user and password, as written, with jvmup's other build
 credentials, which are never encoded. They go to that repository alone
@@ -5024,9 +5023,10 @@ whose `from` is the URL with its query still stands in for the
 repository, and gets none of the query.
 
 A user and password written into the URL (`https://user:pass@host/m2`) go
-to that repository as the tool sends them, whether jvmup exported the
-build or read a model with the userinfo still in its URLs (observed on the
-wire):
+to that repository as the tool sends them, or not at all, whether jvmup read
+the build or a model with the userinfo still in its URLs (observed on the
+wire, but for the rows that say otherwise). When a repository refuses a request
+without them, the error says that the tool does not send them:
 
 | Tool | Userinfo |
 |---|---|
@@ -5040,7 +5040,10 @@ wire):
 | Leiningen (2.13.1), Clojure CLI (1.12.8), Kotlin scripts (2.5.0) | percent-decoded, ISO-8859-1, after the 401; it wins over Leiningen's `:username` and `:password`, the `options` of a Kotlin script's `@file:Repository` and a `settings.xml` server for the repository |
 | JBang (0.145.0) | percent-decoded, ISO-8859-1, after the 401; a `settings.xml` server for the repository wins |
 | Bazel (rules_jvm_external 6.7 on Bazel 7.7.3 and 8.9.0) | as written, UTF-8 |
-| bleep, Pants, Amper, bld, Please, Buck2 | not sent: jvmup drops it when it reads the build's files (what these tools do with it was not checked; a model that still has it sends it). Give the login as `JVMUP_REPO_<ID>_*` or in the tool's own credential source |
+| Pants (2.33.2, 2.34.0) | as written, UTF-8, with the first request: Pants hands the URL to coursier (from the source of Pants and coursier 2.1.24) |
+| Please (17.37.1, java-rules 0.4.5) | percent-decoded, UTF-8, with the first request (from the source, and Go's `net/http` observed) |
+| bleep (1.0.0-RC1, 1.0.0-RC2) | not sent, only the login of its own configuration (from the source, with coursier 2.1.26) |
+| Amper (0.10.0), bld (3.0.1), Buck2 (2026-12-26) | not sent (from the source, and the HTTP clients they use observed: the JDK's `HttpClient` and `HttpURLConnection` on JDK 21, hyper 1.13.1) |
 
 The `<httpHeaders>` of the repository's `settings.xml` server go with
 every request, whichever user and password win, in Maven, the Clojure CLI

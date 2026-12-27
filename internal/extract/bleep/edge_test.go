@@ -89,6 +89,7 @@ projects:
 	if got := modules(p); !reflect.DeepEqual(got, want) {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
+	extract.MoveUserinfo(p)
 	repos := p.Modules[0].Repositories
 	if len(repos) != 2 || repos[0].ID != "secret" || repos[0].URL != "https://repo.example.com/m2" || repos[1].ID != "central" {
 		t.Errorf("repositories %+v", repos)

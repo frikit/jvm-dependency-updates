@@ -265,7 +265,7 @@ func TestRepositories(t *testing.T) {
 			{ID: "https://repo.spring.io/release", URL: "https://repo.spring.io/release"},
 			{ID: "https://dl.google.com/dl/android/maven2/", URL: "https://dl.google.com/dl/android/maven2/"},
 			{ID: "jitpack", URL: "https://jitpack.io"},
-			{ID: "https://repo.company.com/maven", URL: "https://repo.company.com/maven"},
+			{ID: "https://repo.company.com/maven", URL: "https://repo.company.com/maven", URLUserinfo: true},
 		}},
 		{"override and disable defaults", `repositories:
   - id: mavenCentral
@@ -280,6 +280,7 @@ func TestRepositories(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p, _ := extractFiles(t, map[string]string{"module.yaml": tc.yaml})
+			extract.MoveUserinfo(p)
 			if got := p.Modules[0].Repositories; !reflect.DeepEqual(got, tc.want) {
 				t.Fatal(got)
 			}
