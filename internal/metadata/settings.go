@@ -567,7 +567,7 @@ func readSettings(opts Options) (s settings, err error) {
 		if s.bazel != nil {
 			cget = s.bazel.coursierGetenv
 		}
-		file := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(opts.Tool, opts.ProjectDir, home, cget))
+		file := s.scalaCliConfig(opts.Tool, opts.ProjectDir, home, cget)
 		cli, dropped, notes, warning := readScalaCliCredentials(file, opts.ProjectDir, lookupEnv)
 		s.coursier = append(cli, s.coursier...)
 		s.ignoredCoursier = append(s.ignoredCoursier, dropped...)
@@ -670,7 +670,7 @@ func readSettings(opts Options) (s settings, err error) {
 		s.coursierMirrors, w = readCoursierMirrors(runtime.GOOS, home, env)
 		s.warnings = append(s.warnings, w...)
 		if s.bazel == nil || !s.bazel.before("5.0") {
-			cli, w := readScalaCliMirrors(scalaCliConfigFile(runtime.GOOS, home, env))
+			cli, w := readScalaCliMirrors(s.scalaCliConfig(opts.Tool, opts.ProjectDir, home, getenv))
 			s.coursierMirrors = append(s.coursierMirrors, cli...)
 			s.warnings = append(s.warnings, w...)
 		}
@@ -2159,7 +2159,7 @@ func (s *settings) readProxies(opts Options, home string) error {
 	switch {
 	case !coursierProxyTools[tool]:
 	case runsCoursierProxySetup(tool, opts.ToolVersion):
-		cli := scalaCliConfigFile(runtime.GOOS, home, coursierEnv(tool, opts.ProjectDir, home, getenv))
+		cli := s.scalaCliConfig(tool, opts.ProjectDir, home, getenv)
 		notes, err := coursierProxySetup(props, home, opts.ProjectDir, lookupEnv, cli)
 		if err != nil {
 			return fmt.Errorf("%s stops when it starts: %w", setupToolName(tool), err)

@@ -33,7 +33,8 @@ project (sbt build)
 * **Every other file-based build**: Bazel (`rules_jvm_external`), Pants,
   Please, Buck2, Kotlin Toolchain (Amper), Bleep, JeKa, bld, Leiningen,
   Clojure CLI, Ant with Ivy or Maven Resolver, scala-cli, JBang, Kotlin and
-  Groovy scripts are read from their files without running anything. See
+  Groovy scripts are read from their files without running anything (still, do
+  not check a build you do not trust: [security](SECURITY.md)). See
   [supported builds](docs/supported-builds.md) and the
   [examples repository](https://github.com/frikit/jvm-dependency-updates-examples).
 * **What you declared**, including build plugins and the build tool itself,

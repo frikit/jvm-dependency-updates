@@ -21,6 +21,9 @@ type optionSource struct {
 	env    map[string]string // the variable each key came from, for env
 	// root is the build root, which @file paths are relative to.
 	root string
+	// project is set for a file of the build root: not the user's own
+	// environment, home folder or system files.
+	project bool
 	// unread are the keys whose value jvmup dropped as past its limits,
 	// with the warning.
 	unread map[string]unreadValue
@@ -85,7 +88,9 @@ func optionSources(file string, environ []string) ([]optionSource, []string, err
 			w, unread = interpolate(name, m, seeds)
 			warnings = append(warnings, w...)
 		}
-		return optionSource{name: name, values: m, root: root, unread: unread, noScope: noScope}, err
+		rel, relErr := filepath.Rel(root, path)
+		project := relErr == nil && filepath.IsLocal(rel)
+		return optionSource{name: name, values: m, root: root, project: project, unread: unread, noScope: noScope}, err
 	}
 	env := optionSource{name: "the environment", values: map[string]tomlValue{}, env: map[string]string{}, root: root}
 	for name, key := range envOptions {

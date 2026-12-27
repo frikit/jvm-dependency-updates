@@ -10,9 +10,14 @@ to reproduce and the version (`jvmup version`).
 ## What jvmup does with your data
 
 * For sbt, Mill, Maven and Gradle it runs your build tool on your build, as
-  you would. Do not run it on builds you do not trust: build files are
-  code. The other builds are read from their files without running the
-  tool. A Leiningen build may run `gpg`, to decrypt `credentials.clj.gpg`.
+  you would: build files are code. The other builds are read from their files
+  without running the tool. A Leiningen build may run `gpg`, to decrypt
+  `credentials.clj.gpg`.
+* Do not run it on builds you do not trust, whichever tool they use. A build
+  file names the repositories and proxies that are asked, and may name what is
+  sent to them as a login: the ID of a `settings.xml` server, an environment
+  variable or a local file. jvmup follows it as the build tool would. A
+  scala-cli configuration that only a file of the project names is not read.
 * It asks for version lists (`maven-metadata.xml` or a directory listing) and
   for the POMs of the versions it offers and their parents, only from the repositories your
   build declares, the build tool's default repositories, and the mirrors
