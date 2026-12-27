@@ -1,12 +1,11 @@
 # mill-jvmup
 
-From this directory, run `mill publishLocal` with Mill 1.4.2. This installs
+The plugin runs on every Mill 1.x (tested with 1.0.6 and 1.4.2).
+From this directory, run `mill publishLocal`. This installs
 `io.github.frikit:mill-jvmup_mill1_3:0.1.0-SNAPSHOT` in local Ivy.
 Run `./test.sh` to test a consumer against that installation, with a stand-in
-for `jvmup` and with the real one (needs Go).
-
-Mill 1.0.6 cannot load the plugin (its Scala is older); use the
-[drop-in](drop-in/jvmup.mill) there.
+for `jvmup` and with the real one (needs Go, and as `mill` on PATH Mill's
+launcher script, which runs both versions; Homebrew's runs only its own).
 
 Add the dependency to the header of the consuming `build.mill`:
 

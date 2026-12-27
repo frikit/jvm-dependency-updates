@@ -3,17 +3,28 @@ set -eu
 cd "$(dirname "$0")"
 mill publishLocal
 mkdir -p out
+
+# One published plugin serves every Mill 1.x: the oldest and the newest one
+# that CI tests.
+test_consumer() (
+version=$1
 consumer=$(mktemp -d "$PWD/out/jvmup-test.XXXXXX")
 trap 'rm -rf "$consumer"' EXIT
 cd "$consumer"
-cat > build.mill <<'BUILD'
-//| mill-version: 1.4.2
+cat > build.mill <<BUILD
+//| mill-version: $version
 //| mvnDeps: [io.github.frikit::mill-jvmup::0.1.0-SNAPSHOT]
 package build
 import mill.*
 import io.github.frikit.mill.jvmup.JvmupModule
-object `package` extends JvmupModule
+object \`package\` extends JvmupModule
 BUILD
+# Mill's launcher script takes this before the build's own mill-version.
+export MILL_VERSION="$version"
+if ! mill --no-daemon --version | grep -Fqx "Mill Build Tool version $version"; then
+  echo "mill on PATH does not run Mill $version: put Mill's launcher script there (mill-dist-<version>-mill.sh)" >&2
+  exit 1
+fi
 cat > jvmup <<'STUB'
 #!/bin/sh
 pwd -P > cwd
@@ -63,5 +74,10 @@ for daemon in no yes; do
   if [ "$daemon" = no ]; then set -- --no-daemon "$@"; fi
   mill "$@" > log 2>&1 || { cat log; exit 1; }
   cat log
-  grep -F 'com.lihaoyi:mill' log >/dev/null
+  grep -E "com.lihaoyi:mill +$version " log >/dev/null
+done
+)
+
+for version in 1.0.6 1.4.2; do
+  test_consumer "$version"
 done
