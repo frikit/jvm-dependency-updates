@@ -129,21 +129,30 @@ func leiningenProxy(getenv func(string) string) (d proxyDef, warnings []string, 
 // as written, and matches no host: jvmup cannot tell which hosts Leiningen
 // sends direct for it (#183).
 func leiningenNonProxy(getenv func(string) string) (match func(string) bool, bad string, unread []string) {
-	// Each entry as written, with the parts maven-resolver reads of it.
-	type entry struct {
-		written string
-		parts   []string
-	}
-	var entries []entry
+	var entries []directEntry
 	if list := getenv("http_no_proxy"); list != "" || getenv("no_proxy") == "" {
 		for _, p := range strings.Split(list, "|") {
-			entries = append(entries, entry{p, []string{p}})
+			entries = append(entries, directEntry{p, []string{p}})
 		}
 	} else {
 		for _, e := range leinSplit(getenv("no_proxy"), ",") {
-			entries = append(entries, entry{e, strings.Split("*"+e, "|")})
+			entries = append(entries, directEntry{e, strings.Split("*"+e, "|")})
 		}
 	}
+	return resolverNonProxy(entries)
+}
+
+// directEntry is an entry of a list of hosts that go direct, as written,
+// with the parts maven-resolver reads of it.
+type directEntry struct {
+	written string
+	parts   []string
+}
+
+// resolverNonProxy matches a host as maven-resolver matches nonProxyHosts,
+// for Leiningen and for the proxies of settings.xml. bad and unread are
+// those of leiningenNonProxy.
+func resolverNonProxy(entries []directEntry) (match func(string) bool, bad string, unread []string) {
 	var patterns []*regexp.Regexp
 	for _, e := range entries {
 		for _, p := range e.parts {

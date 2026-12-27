@@ -111,6 +111,7 @@ func mavenVersionThroughProxy(t *testing.T, p *httptest.Server, version string) 
 // three repositories, two of them on one host, a pom and a jar each)
 // (#139).
 func TestProxyChallengeMaven4(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	const meta = "GET http://repo.example.invalid/"
 	corp := model.Repository{ID: "corp", URL: "http://repo.example.invalid/corp"}
 	other := model.Repository{ID: "other", URL: "http://repo.example.invalid/other"}
@@ -146,6 +147,7 @@ func TestProxyChallengeMaven4(t *testing.T) {
 // when it rejects them (AuthenticationStrategyImpl: only a Basic scheme is
 // cached, on success, and removed on failure) (#44).
 func TestProxyChallengeSchemes(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	const meta = "GET http://repo.example.invalid/maven/g/"
 	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}
 	for _, tc := range []struct {
@@ -444,6 +446,7 @@ func TestProxyConnectTunnelClosed(t *testing.T) {
 // The same through a proxy that forwards http requests and closes a
 // kept-alive connection as it is reused (#66).
 func TestProxyConnectionClosedAsReused(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	p, seen := closingRepository(t, false, true)
 	c := mavenThroughProxy(t, p)
 	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}
@@ -502,6 +505,7 @@ func TestChallengeSchemesQuoted(t *testing.T) {
 // JDK transport refuses the URL's query, waits for the proxy's 407 as
 // that transport does (#139).
 func TestProxyChallengeMaven4QueryRepository(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	p, seen := schemeProxy(t, `Basic realm="p"`, false, 0)
 	c := mavenVersionThroughProxy(t, p, "4.0.0-rc-5")
 	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/corp?x=1"}

@@ -57,13 +57,14 @@ func TestProxySelection(t *testing.T) {
 	}
 }
 
-func TestNonProxyHost(t *testing.T) {
+// The answers of maven-resolver's DefaultProxySelector (1.9 and 2.0).
+func TestMavenNonProxyHosts(t *testing.T) {
 	for _, tc := range []struct {
 		patterns, host string
 		want           bool
 	}{
 		{"localhost|127.*|[::1]", "127.0.0.1", true},
-		{"localhost|127.*|[::1]", "::1", true},
+		{"localhost|127.*|[::1]", "::1", false},
 		{"LOCALHOST", "localhost", true},
 		{"*.example.com", "repo.example.com", true},
 		{"*.example.com", "example.org", false},
@@ -77,10 +78,26 @@ func TestNonProxyHost(t *testing.T) {
 		{"*", "anything", true},
 		{"|  |", "x", false},
 		{"repo.example.com", "repo.example.com.evil", false},
+		// Only the whole value is trimmed, and an entry is a regular expression.
+		{"\n  repo.example.com  ", "repo.example.com", true},
+		{"localhost | repo.example.com", "repo.example.com", false},
+		{"localhost|\n  repo.example.com|\n  x", "repo.example.com", false},
+		{"[r]epo.example.com", "repo.example.com", true},
 	} {
-		if got := nonProxyHost(splitNonProxyHosts(tc.patterns), tc.host); got != tc.want {
-			t.Errorf("nonProxyHost(%q, %q) = %v", tc.patterns, tc.host, got)
+		match, stops, unread := (&settings{}).mavenNonProxy(mavenProxy{NonProxyHosts: tc.patterns})
+		if got := match != nil && match(tc.host); got != tc.want || stops != "" || unread != "" {
+			t.Errorf("%q, %q: %v, %q, %q", tc.patterns, tc.host, got, stops, unread)
 		}
+	}
+	// Maven stops at an entry that is no regular expression, and jvmup says
+	// when it cannot read one. Neither shows the entry.
+	s := &settings{tool: "maven", Proxies: []mavenProxy{{ID: "bad", Host: "p.example", NonProxyHosts: "localhost|(x"}, {ID: "java", Host: "q.example", NonProxyHosts: "localhost|(?=x)x"}}}
+	defs := s.mavenProxies()
+	if want := "Maven cannot read entry 2 of the nonProxyHosts of settings.xml proxy bad as a regular expression, so it stops"; len(defs) != 2 || defs[0].err != want || defs[0].bypasses("localhost") {
+		t.Errorf("got %+v", defs)
+	}
+	if want := "entry 2 of the nonProxyHosts of settings.xml proxy java"; defs[1].unreadNonProxy != want || !defs[1].bypasses("localhost") || len(s.proxyNotes) != 1 || !strings.HasPrefix(s.proxyNotes[0], want) {
+		t.Errorf("got %+v, notes %q", defs[1], s.proxyNotes)
 	}
 }
 
@@ -841,7 +858,7 @@ func TestMavenProxies(t *testing.T) {
 	if d := defs[0]; d.scheme != "http" || d.proxy.Host != "a.example:8080" || d.source != "settings.xml proxy noport" {
 		t.Errorf("defaults: %+v", d)
 	}
-	if d := defs[1]; d.scheme != "https" || d.proxy.String() != "http://u:p@c.example:3128" || !nonProxyHost(d.nonProxy, "x.corp") {
+	if d := defs[1]; d.scheme != "https" || d.proxy.String() != "http://u:p@c.example:3128" || !d.bypasses("x.corp") {
 		t.Errorf("full: %+v", d)
 	}
 	// A Maven proxy never becomes the JVM's socket SOCKS proxy.
@@ -946,6 +963,7 @@ func clearProxyEnv(t *testing.T) {
 }
 
 func TestClientUsesBuildProxy(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	repo := model.Repository{ID: "corp", URL: "http://repo.example.invalid/maven"}
 	t.Run("maven settings.xml proxy with credentials", func(t *testing.T) {
@@ -1154,6 +1172,7 @@ func TestMavenSOCKS(t *testing.T) {
 // nothing (observed with 3.8.8, 3.9.11, 3.10.2, 3.10.3 and 4.0.0-rc-7
 // through a logging proxy, for http:// and https:// repositories) (#35).
 func TestMavenJVMProxyCredentials(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("MAVEN_ARGS", "")
@@ -1336,6 +1355,7 @@ func TestNetPropertiesTunneling(t *testing.T) {
 // settings.xml mirror (checked with Maven 3.9.11 and 3.10.3 through a
 // logging proxy) (#44).
 func TestMavenUseSystemPropertiesPerRepository(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	const proxy = "-Dhttp.proxyHost=p.example -Dhttp.proxyPort=3128 -Dhttp.proxyUser=hu -Dhttp.proxyPassword=hp "
@@ -1439,6 +1459,7 @@ func TestMavenSettingsProxyJVMCredentials(t *testing.T) {
 // repository and then go with each of its requests (observed with Maven
 // 3.10.3 through a logging proxy) (#44).
 func TestMavenProxyChallenges(t *testing.T) {
+	isolateMaven(t) // its settings block external http:// repositories
 	clearProxyEnv(t)
 	t.Setenv("JAVA_TOOL_OPTIONS", "")
 	t.Setenv("MAVEN_ARGS", "")

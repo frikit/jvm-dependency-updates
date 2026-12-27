@@ -3237,9 +3237,13 @@ never mirrored. `${env.NAME}` and `${user.home}` are expanded in a mirror's
 lookup with an error; the mirrored repository is not used in its place.
 
 **Maven's rule** (repository ID). `mirrorOf` supports an exact ID, `*`,
-`external:*` (anything that is not `file:` or localhost) and `!id`
-exclusions, with comma-separated lists. An exact ID match wins over a
-wildcard.
+`external:*` (anything that is not `file:` or localhost), `external:http:*`
+(of these, only `http://`) and `!id` exclusions, with comma-separated lists.
+An exact ID match wins over a wildcard. A mirror whose `mirrorOfLayouts`
+leaves out `default` is not used. A repository whose mirror is `blocked`
+fails with an error, as in Maven 3.8.1 and later, whose own settings block
+external `http://` repositories so (JBang and the Clojure CLI refuse it too, Ant's
+Resolver tasks do not).
 
 **coursier's rule** (sbt, scala-cli, bleep). coursier repositories have no
 ID, so `mirrorOf` names a repository by its root URL
@@ -3389,8 +3393,10 @@ With a proxy it can use, jvmup takes the one the build tool would:
   its effective settings). As in Maven, an https repository uses the first
   `https` proxy, else the first `http` one (`http` is the default
   `protocol`); an http repository uses the first `http` proxy. A proxy whose
-  `nonProxyHosts` (`|`-separated, `*` matches any text) names the host is
-  skipped for the next. Its `username` and `password` are sent to the
+  `nonProxyHosts` names the host is skipped for the next. As in Maven, its
+  entries are separated by `|` alone, `*` matches any text and `.` a dot, and
+  the rest is a regular expression; an entry with a space or a line break
+  beside its `|` names no host. Its `username` and `password` are sent to the
   proxy, decrypted if it is encrypted (see [encrypted
   passwords](#4-maven-settingsxml-servers)): by Wagon (Maven 3.8, and
   later with `maven.resolver.transport=wagon`) with every request; by the

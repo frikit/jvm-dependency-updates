@@ -21,6 +21,7 @@ import (
 	"github.com/frikit/jvm-dependency-updates/internal/javaprops"
 	"github.com/frikit/jvm-dependency-updates/internal/model"
 	"github.com/frikit/jvm-dependency-updates/internal/netrc"
+	"github.com/frikit/jvm-dependency-updates/internal/version"
 )
 
 type server struct {
@@ -315,6 +316,8 @@ type settings struct {
 	// scopes server credentials to origins (Maven 3.10), else "";
 	// origins are the origins declared per server ID (mavenSession).
 	credentialScope string
+	// ignoresBlocked: the tool uses a mirror that is <blocked> (blocked).
+	ignoresBlocked bool
 	// mavenResolver are the resolver configuration properties of a Maven
 	// build (those of the requested settings profiles, then
 	// mavenResolverProperties), mavenWagon the system properties of its
@@ -801,6 +804,7 @@ func readSettings(opts Options) (s settings, err error) {
 	s.tool = opts.Tool
 	s.jekaJDK = opts.Tool == "jeka" && opts.JekaEngine != "ivy"
 	s.mirrorMode = settingsMirrorMode(opts.Tool, opts.ToolVersion, os.Getenv)
+	s.ignoresBlocked = opts.Tool == "ant" || opts.Tool == "maven" && opts.ToolVersion != "" && version.Compare(opts.ToolVersion, "3.8.1") < 0
 	if s.mirrorMode == coursierMirrors {
 		s.coursierSettingsMirrors(home)
 	}
@@ -1052,23 +1056,64 @@ func readProperties(path string) (string, server, error) {
 	return get("host", "hostname"), c, nil
 }
 
-func mirrorMatches(pattern string, repo model.Repository) bool {
+// mirrorMatches reports whether Maven takes m for repo, but for an exact ID,
+// which goes first (mirrored): DefaultMirrorSelector of maven-resolver, read
+// and called with its versions 1.9 and 2.0 (#280).
+func mirrorMatches(m mirror, repo model.Repository) bool {
+	return m.servesDefaultLayout() && mirrorOfMatches(m.MirrorOf, repo)
+}
+
+func mirrorOfMatches(pattern string, repo model.Repository) bool {
+	scheme, host := "", ""
+	if u, err := url.Parse(repo.URL); err == nil {
+		scheme, host = strings.ToLower(u.Scheme), u.Hostname()
+	}
+	external := host != "" && host != "localhost" && host != "127.0.0.1" && scheme != "file"
 	match := false
 	for _, entry := range strings.Split(pattern, ",") {
-		entry = strings.TrimSpace(entry)
-		switch {
+		switch entry = strings.TrimSpace(entry); {
+		case entry == "":
+		case entry == repo.ID:
+			return true
 		case entry == "!"+repo.ID:
 			return false
-		case entry == "*" || (entry != "" && entry == repo.ID):
+		case entry == "*",
+			entry == "external:*" && external,
+			entry == "external:http:*" && external && (scheme == "http" || scheme == "dav" || scheme == "dav+http"):
 			match = true
-		case entry == "external:*":
-			u, err := url.Parse(repo.URL)
-			if err == nil && u.Scheme != "file" && u.Hostname() != "" && !strings.EqualFold(u.Hostname(), "localhost") && !net.ParseIP(u.Hostname()).IsLoopback() {
-				match = true
-			}
 		}
 	}
 	return match
+}
+
+// servesDefaultLayout reports whether mirrorOfLayouts admits the default
+// layout, the one of every Maven repository jvmup reads. Maven trims the
+// entries of mirrorOf, not these.
+func (m mirror) servesDefaultLayout() bool {
+	layouts := strings.TrimSpace(m.MirrorOfLayouts)
+	if layouts == "" {
+		return true
+	}
+	match := false
+	for _, layout := range strings.Split(layouts, ",") {
+		switch layout {
+		case "!default":
+			return false
+		case "default":
+			return true
+		case "*":
+			match = true
+		}
+	}
+	return match
+}
+
+// blocked reports whether the tool refuses the repositories m stands in for
+// (Maven's own settings.xml blocks external http:// ones so). The resolver
+// Ant tasks do not read <blocked> (their sources), nor does Maven before
+// 3.8.1, which brought it; JBang and the Clojure CLI do, through MIMA.
+func (s *settings) blocked(m mirror) bool {
+	return !s.ignoresBlocked && strings.EqualFold(strings.TrimSpace(m.Blocked), "true")
 }
 
 // effective returns the repository that serves r: its mirror, if any. A
@@ -1098,6 +1143,9 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 		if m.unresolved != "" {
 			return r, fmt.Errorf("settings.xml mirror %s: %s is not defined", m.ID, m.unresolved)
 		}
+		if s.blocked(m) {
+			return r, fmt.Errorf("settings.xml mirror %s blocks this repository", m.ID)
+		}
 		return model.Repository{ID: m.ID, URL: m.URL}, nil
 	}
 	if s.mirrorMode == coursierMirrors && !wrapperCheck(r) {
@@ -1115,12 +1163,12 @@ func (s *settings) mirrored(r model.Repository) (model.Repository, error) {
 	}
 	// Maven gives an exact repository ID precedence over the first wildcard.
 	for _, m := range s.Mirrors {
-		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID {
+		if r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID && m.servesDefaultLayout() {
 			return use(m)
 		}
 	}
 	for _, m := range s.Mirrors {
-		if mirrorMatches(m.MirrorOf, r) {
+		if mirrorMatches(m, r) {
 			return use(m)
 		}
 	}
@@ -1169,7 +1217,7 @@ func (s *settings) unusedMirror(r model.Repository) string {
 		who = ivyName(s.tool)
 	}
 	for _, m := range s.Mirrors {
-		if m.unresolved == "" && (r.ID != "" && strings.TrimSpace(m.MirrorOf) == r.ID || mirrorMatches(m.MirrorOf, r)) {
+		if m.unresolved == "" && mirrorMatches(m, r) {
 			return "settings.xml mirror " + m.ID + " not used: " + who + " does not read settings.xml mirrors"
 		}
 	}
