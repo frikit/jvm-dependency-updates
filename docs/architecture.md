@@ -425,8 +425,11 @@ default version and the versionless `junit-platform-launcher` are
 Gradle's).
 
 Repository content filters are read from a copy of each repository's
-descriptor and exported as `content`; see
-[repositories](repositories-and-credentials.md#which-repositories-are-queried).
+descriptor, so that the build's own is not locked, and exported as `content`;
+see [repositories](repositories-and-credentials.md#which-repositories-are-queried).
+`releasesOnly()` and `snapshotsOnly()` are read from the descriptor itself,
+through `mavenContent {}`, which does not lock it: the copy that Gradle 8.5
+and 8.7 make leaves them out.
 The wrapper version in `gradle/wrapper/gradle-wrapper.properties` is read
 in Go and checked as `org.gradle:gradle-tooling-api` on `repo.gradle.org`,
 which is released with every Gradle version.

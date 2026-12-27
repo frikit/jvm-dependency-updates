@@ -179,8 +179,9 @@ jobs:
           gradle --version | grep '^Gradle'
           gradle --version | grep -qx "Gradle $GRADLE_VERSION"
       # Exports real builds with each kind of credentials and looks the
-      # private library up with what Gradle reported.
-      - run: go test -count=1 -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems' ./internal/extract/gradle/
+      # private library up with what Gradle reported; exports the
+      # repositories' content filters, which Gradle 8.5 holds differently.
+      - run: go test -count=1 -timeout 20m -run 'TestIntegrationBuildCredentials|TestIntegrationCredentialProblems|TestIntegrationContent|TestContentFilterRepositories|TestBuildscriptPluginRepositories|TestUnsearchedRepositories' ./internal/extract/gradle/
 
   plugins:
     name: Plugin (${{ matrix.tool }})

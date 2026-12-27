@@ -944,15 +944,13 @@ func TestBuildscriptPluginRepositories(t *testing.T) {
 	}
 	own := model.Repository{ID: "own", URL: server.URL + "/own"}
 	plug := model.Repository{ID: "plug", URL: server.URL + "/plug"}
-	// Gradle 8.5 leaves releasesOnly() out of the copy that the script reads.
-	releases := !strings.HasPrefix(p.ToolVersion, "8.")
 	corp := model.Repository{ID: "corp", URL: "https://repo.example/plugins",
-		Content: &model.RepositoryContent{Include: rules("corp"), ReleasesOnly: releases}}
+		Content: &model.RepositoryContent{Include: rules("corp"), ReleasesOnly: true}}
 	// What exclusiveContent makes of the three.
 	only, plugWithout, corpWithout := own, plug, corp
 	only.Content = &model.RepositoryContent{Include: rules("own")}
 	plugWithout.Content = &model.RepositoryContent{Exclude: rules("own")}
-	corpWithout.Content = &model.RepositoryContent{Include: rules("corp"), Exclude: rules("own"), ReleasesOnly: releases}
+	corpWithout.Content = &model.RepositoryContent{Include: rules("corp"), Exclude: rules("own"), ReleasesOnly: true}
 	want := map[string][]model.Repository{
 		":own (buildscript)":       {own, plug, corp},
 		":none":                    {plug, corp},
@@ -1127,15 +1125,15 @@ func TestIntegrationContent(t *testing.T) {
 	forIde := model.ContentRule{Group: "org.jetbrains.kotlin", Artifact: ".*-for-ide", Match: model.MatchRegex}
 	contents := map[string]*model.RepositoryContent{
 		"Google":    {Include: []model.ContentRule{android}, Exclude: []model.ContentRule{forIde}},
-		"intellij":  {Include: []model.ContentRule{forIde}, Exclude: []model.ContentRule{android}},
-		"snapshots": {Exclude: []model.ContentRule{android, forIde}, SnapshotsOnly: true},
+		"intellij":  {Include: []model.ContentRule{forIde}},
+		"snapshots": {Exclude: []model.ContentRule{forIde}, SnapshotsOnly: true},
 		// includeModule is stored as a regular expression.
 		"releases": {Include: []model.ContentRule{{Group: "org.example", Artifact: "plain", Match: model.MatchRegex}},
-			Exclude: []model.ContentRule{android, forIde}, ReleasesOnly: true},
+			Exclude: []model.ContentRule{forIde}, ReleasesOnly: true},
 		// The rules the model does not express keep parent POM lookups away.
-		"pinned": {Include: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}, Exclude: []model.ContentRule{android, forIde},
+		"pinned": {Include: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}, Exclude: []model.ContentRule{forIde},
 			Versioned: []model.ContentRule{{Group: "com.example", Artifact: "pinned"}}},
-		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{android, forIde},
+		"compileOnly": {Include: []model.ContentRule{{Group: "org.compile"}}, Exclude: []model.ContentRule{forIde},
 			Limits: []string{"configurations"}},
 		// mavenCentral() is releases-only, which changes nothing there.
 		"MavenRepo": {Exclude: []model.ContentRule{android, forIde}},

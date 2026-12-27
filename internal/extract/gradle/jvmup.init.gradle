@@ -81,6 +81,22 @@ gradle.beforeSettings { settings ->
     }
 }
 
+// Which versions a Maven repository supplies (releasesOnly(), snapshotsOnly()),
+// as [releases:, snapshots:], or null for another kind of repository. The copy
+// that Gradle 8.5 and 8.7 make of a descriptor leaves this out, so ask the
+// descriptor itself, which mavenContent { } hands to its action: reading does
+// not lock it. The copy answers where that fails.
+def suppliedVersions(repo) {
+    def copy = repo.repositoryDescriptorCopy
+    if (!copy.class.name.endsWith('MavenRepositoryContentDescriptor')) return null
+    def supplied = [releases: copy.@releases, snapshots: copy.@snapshots]
+    try {
+        repo.mavenContent { descriptor -> supplied = [releases: descriptor.@releases, snapshots: descriptor.@snapshots] }
+    } catch (Throwable ignored) {
+    }
+    supplied
+}
+
 // Gradle's content DSL (content { }, mavenContent { }, exclusiveContent { },
 // which adds include rules to its repositories and exclude rules to the
 // others) is write-only. Read the rules from a copy of each repository's
@@ -124,12 +140,12 @@ def repositoryContent(repo, filtered = repo) {
             content.versioned = result.versioned.unique(false).sort(false) { a, b -> a.group <=> b.group ?: a.artifact <=> b.artifact ?: a.match <=> b.match }
         }
         if (result.limits) content.limits = result.limits
-        def own = repo.repositoryDescriptorCopy
-        if (own.class.name.endsWith('MavenRepositoryContentDescriptor')) {
+        def supplied = suppliedVersions(repo)
+        if (supplied) {
             // Gradle makes mavenCentral() releases-only; Maven Central has no snapshots.
             def central = repo.url.toString() ==~ 'https?://(repo1\\.maven\\.org|repo\\.maven\\.apache\\.org)/maven2/?'
-            if (!own.@snapshots && !central) content.releasesOnly = true
-            if (!own.@releases) content.snapshotsOnly = true
+            if (!supplied.snapshots && !central) content.releasesOnly = true
+            if (!supplied.releases) content.snapshotsOnly = true
         }
         if (content) result.content = content
     } catch (Throwable ignored) {
