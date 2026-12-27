@@ -10,7 +10,16 @@ tool=$1
 cd "$(dirname "$0")/.."
 root=$PWD
 dir=$(mktemp -d)
-trap 'rm -rf "$dir"' EXIT
+# An sbt server that is shutting down may still write to the folder, which makes
+# rm fail: try again for a while, and leave the result to the checks.
+cleanup() {
+  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do
+    if rm -rf "$dir" 2>/dev/null; then return; fi
+    sleep 1
+  done
+  echo "could not delete $dir" >&2
+}
+trap cleanup EXIT
 go build -o "$dir/bin/" ./cmd/jvmup
 export JVMUP_BIN="$dir/bin/jvmup"
 mkdir "$dir/build"
